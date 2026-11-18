@@ -1,0 +1,16 @@
+{
+  "slug": "demo-vector",
+  "input": {"kind": "seed_demo"},
+  "scale": {"pixels_per_foot": 18.75, "source": "preset"},
+  "source": "vector",
+  "truth": "seed_demo",
+  "expected": {
+    "total_lf": 912.3,
+    "total_lf_tolerance_pct": 2.0,
+    "wall_count": 29,
+    "wall_count_tolerance": 3,
+    "spans_opening_max": 0
+  },
+  "measured_by": "computed from the seed's wall list (app/seed.py DEMO_WALLS, doors cut out)",
+  "notes": "demo plan shipped with the seed script, drawn as a CAD export"
+}

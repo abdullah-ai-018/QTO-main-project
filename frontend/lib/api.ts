@@ -1,0 +1,111 @@
+"use client";
+
+import { useEffect, useState } from "react";
+
+export const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+/** The login lives in an HttpOnly cookie the API sets; page scripts never see the token.
+ *  Older builds kept it in localStorage, so drop any copy left there. */
+function forgetOldToken() {
+  try {
+    localStorage.removeItem("dw_token");
+  } catch {
+    /* storage blocked: nothing to remove */
+  }
+}
+
+export async function logout() {
+  forgetOldToken();
+  try {
+    await api("/auth/logout", { method: "POST" });
+  } finally {
+    window.location.href = "/login";
+  }
+}
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+type Opts = { method?: string; body?: unknown; form?: FormData };
+
+async function request(path: string, opts: Opts = {}): Promise<Response> {
+  const headers: Record<string, string> = {};
+  let body: BodyInit | undefined;
+  if (opts.form) body = opts.form;
+  else if (opts.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(opts.body);
+  }
+  const res = await fetch(API_URL + path, {
+    method: opts.method || (body ? "POST" : "GET"), headers, body, credentials: "include",
+  });
+  if (res.status === 401 && !path.startsWith("/auth/")) window.location.href = "/login";
+  if (!res.ok) {
+    let msg = res.statusText;
+    try {
+      const j = await res.json();
+      msg = typeof j.detail === "string" ? j.detail : j.detail?.[0]?.msg || JSON.stringify(j.detail);
+    } catch {
+      /* keep status text */
+    }
+    throw new ApiError(res.status, msg);
+  }
+  return res;
+}
+
+export async function api<T = unknown>(path: string, opts: Opts = {}): Promise<T> {
+  const res = await request(path, opts);
+  if (res.status === 204) return undefined as T;
+  return res.json();
+}
+
+export async function apiBlob(path: string): Promise<Blob> {
+  return (await request(path)).blob();
+}
+
+export async function downloadFile(path: string, fallbackName: string) {
+  const res = await request(path);
+  const cd = res.headers.get("Content-Disposition") || "";
+  const name = /filename="([^"]+)"/.exec(cd)?.[1] || fallbackName;
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Loads an authenticated image as an object URL (keeps the token out of URLs). */
+export function useAuthedImage(path: string | null): string | null {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!path) return;
+    let objectUrl: string | null = null;
+    let cancelled = false;
+    apiBlob(path)
+      .then((b) => {
+        if (cancelled) return;
+        objectUrl = URL.createObjectURL(b);
+        setUrl(objectUrl);
+      })
+      .catch(() => setUrl(null));
+    return () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [path]);
+  return url;
+}
+
+/** Sends the user to /login unless the session cookie is valid. Returns true once checked. */
+export function useRequireAuth(): boolean {
+  const [ok, setOk] = useState(false);
+  useEffect(() => {
+    forgetOldToken();
+    api("/auth/me").then(() => setOk(true)).catch(() => { window.location.href = "/login"; });
+  }, []);
+  return ok;
+}

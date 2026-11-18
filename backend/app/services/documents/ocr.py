@@ -1,0 +1,166 @@
+"""Read text on scanned sheets with PaddleOCR (PP-OCRv5, Apache-2.0).
+
+Vector PDFs carry their own text layer; scans do not, so without OCR a scanned sheet has no
+sheet number, no scale, no wall tags and no room names. We OCR the rendered sheet image in
+overlapping tiles (small plan text survives; PaddleOCR would otherwise shrink a big sheet to
+4000 px), merge the tiles, and cache the words next to the sheet image.
+
+Words are [x, y, text] in sheet-image pixels (centre of the text box), the same shape that
+page_words() returns for vector sheets, so wall tags and room names work the same way.
+"""
+
+import json
+import logging
+import os
+import threading
+
+import numpy as np
+
+from app.core.config import settings
+
+log = logging.getLogger(__name__)
+
+TILE = 2000
+OVERLAP = 240
+MIN_SCORE = 0.6
+
+_engine = None
+_lock = threading.Lock()
+
+
+def ocr_enabled() -> bool:
+    return settings.ocr_enabled
+
+
+def _get_engine():
+    global _engine
+    with _lock:
+        if _engine is None:
+            from paddleocr import PaddleOCR
+
+            # MKL-DNN crashes PaddlePaddle on ARM (Apple silicon Docker); the plain CPU path is stable.
+            _engine = PaddleOCR(
+                use_doc_orientation_classify=False, use_doc_unwarping=False, use_textline_orientation=False,
+                text_detection_model_name="PP-OCRv5_mobile_det", text_recognition_model_name="PP-OCRv5_mobile_rec",
+                enable_mkldnn=False, cpu_threads=settings.ocr_threads,
+            )
+        return _engine
+
+
+def _tiles(w: int, h: int):
+    step = TILE - OVERLAP
+    for y in range(0, max(1, h - OVERLAP), step):
+        for x in range(0, max(1, w - OVERLAP), step):
+            yield x, y, min(w, x + TILE), min(h, y + TILE)
+
+
+def ocr_image(img: np.ndarray) -> list[dict]:
+    """img: RGB uint8. Returns [{text, score, box: [x0, y0, x1, y1]}] in image px."""
+    if img.ndim == 2:
+        img = np.stack([img] * 3, axis=-1)
+    h, w = img.shape[:2]
+    engine = _get_engine()
+    found: list[dict] = []
+    for x0, y0, x1, y1 in _tiles(w, h):
+        tile = img[y0:y1, x0:x1]
+        if tile.size == 0 or tile.min() > 245:  # blank paper
+            continue
+        # Same input size every time: PaddlePaddle keeps a cache per input shape, so ragged edge
+        # tiles would grow memory page after page. Pad with white paper instead.
+        if tile.shape[0] != TILE or tile.shape[1] != TILE:
+            padded = np.full((TILE, TILE, 3), 255, np.uint8)
+            padded[: tile.shape[0], : tile.shape[1]] = tile
+            tile = padded
+        tile = np.ascontiguousarray(tile)
+        with _lock:  # one inference at a time per process
+            res = engine.predict(tile)
+        if not res:
+            continue
+        r = res[0]
+        for text, score, box in zip(r["rec_texts"], r["rec_scores"], r["rec_boxes"]):
+            text = str(text).strip()
+            if not text or float(score) < MIN_SCORE:
+                continue
+            bx = [float(box[0]) + x0, float(box[1]) + y0, float(box[2]) + x0, float(box[3]) + y0]
+            found.append({"text": text, "score": round(float(score), 3), "box": [round(v, 1) for v in bx]})
+    return _dedupe(found)
+
+
+def _iou(a, b) -> float:
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = ix * iy
+    if inter <= 0:
+        return 0.0
+    area = lambda r: (r[2] - r[0]) * (r[3] - r[1])  # noqa: E731
+    return inter / min(area(a), area(b))
+
+
+def _dedupe(words: list[dict]) -> list[dict]:
+    """Text in a tile overlap is read twice; keep the copy with the higher score."""
+    out: list[dict] = []
+    for w in sorted(words, key=lambda w: -w["score"]):
+        if not any(_iou(w["box"], o["box"]) > 0.5 for o in out):
+            out.append(w)
+    out.sort(key=lambda w: (w["box"][1], w["box"][0]))
+    return out
+
+
+# ------------------------------------------------------------------ per-sheet cache
+
+def cache_path(image_path: str) -> str:
+    return os.path.splitext(image_path)[0] + "_ocr.json"
+
+
+def sheet_ocr(image_path: str, run: bool = True) -> list[dict] | None:
+    """OCR words for a sheet image, from cache or (if run) by reading it now."""
+    path = cache_path(image_path)
+    if os.path.exists(path):
+        with open(path) as fh:
+            return json.load(fh)
+    if not run or not ocr_enabled():
+        return None
+    import cv2
+
+    img = cv2.imread(image_path, cv2.IMREAD_COLOR)
+    if img is None:
+        return None
+    words = ocr_image(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        json.dump(words, fh)
+    os.replace(tmp, path)
+    return words
+
+
+def as_points(words: list[dict] | None) -> list[tuple[float, float, str]]:
+    """OCR lines -> [(x, y, word)], like page_words() for vector sheets.
+
+    OCR returns whole text lines ("A1 CONF 114"). Split each line into words and place every word
+    at its share of the box width, by character position (fine for plan fonts, which are near
+    monospace), so a tag sitting next to a room name is still found on its own.
+    """
+    out = []
+    for w in words or []:
+        x0, y0, x1, y1 = w["box"]
+        text = w["text"]
+        cy, n = (y0 + y1) / 2, max(1, len(text))
+        pos = 0
+        for word in text.split():
+            start = text.index(word, pos)
+            pos = start + len(word)
+            cx = x0 + (x1 - x0) * (start + len(word) / 2) / n
+            out.append((cx, cy, word))
+    return out
+
+
+def title_block_info(words: list[dict], width: int, height: int) -> tuple[str, str, str]:
+    """(sheet number, title, all title-block text) from OCR words in the bottom-right corner."""
+    from app.services.documents.pdf_processing import SHEET_NUMBER, TITLE_WORDS
+
+    corner = [w for w in words if w["box"][0] > width * 0.6 and w["box"][1] > height * 0.6]
+    corner.sort(key=lambda w: -(w["box"][3] - w["box"][1]))  # tallest text first
+    number = next((w["text"].replace(" ", "") for w in corner if SHEET_NUMBER.match(w["text"].replace(" ", ""))), "")
+    texts = [w["text"] for w in corner if len(w["text"]) > 4 and not SHEET_NUMBER.match(w["text"].replace(" ", ""))]
+    title = next((t for t in texts if TITLE_WORDS.search(t)), texts[0] if texts else "")
+    return number[:50], title[:255], " ".join(w["text"] for w in words)

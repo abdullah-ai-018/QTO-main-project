@@ -1,0 +1,16 @@
+{
+  "slug": "demo-scan-2deg",
+  "input": {"kind": "seed_demo_scan", "tilt_deg": 2.0},
+  "scale": {"pixels_per_foot": 18.75, "source": "preset"},
+  "source": "raster",
+  "truth": "seed_demo",
+  "expected": {
+    "total_lf": 912.3,
+    "total_lf_tolerance_pct": 6.0,
+    "wall_count": 29,
+    "wall_count_tolerance": 4,
+    "spans_opening_max": 0
+  },
+  "measured_by": "computed from the seed's wall list (app/seed.py DEMO_WALLS, doors cut out)",
+  "notes": "the demo plan rendered at 150 dpi, tilted 2 degrees, blurred and noisy like a scan; the diagonal wall is not expected (raster finds axis walls only)"
+}

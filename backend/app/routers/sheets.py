@@ -1,0 +1,111 @@
+import json
+import os
+
+import cv2
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
+from sqlalchemy.orm import Session
+
+from app.core.auth import get_current_user, require_editor
+from app.core.db import get_db
+from app.core.deps import get_project, get_sheet
+from app.models import PlanFile, Sheet, TakeoffItem, User
+from app.schemas import SheetOut, SheetPatch
+from app.services.documents.compare import affected_items, compare
+from app.services.documents.search import search_sheets
+from app.services.takeoff.geometry import compute_quantity
+
+router = APIRouter(tags=["sheets"])
+IMAGE_HEADERS = {"Cache-Control": "private, max-age=86400"}
+
+
+@router.get("/projects/{project_id}/sheets", response_model=list[SheetOut])
+def list_sheets(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    get_project(db, project_id, user)
+    return db.query(Sheet).filter(Sheet.project_id == project_id).order_by(Sheet.sort_order).all()
+
+
+@router.get("/projects/{project_id}/search")
+def search_text(project_id: str, q: str = Query(max_length=100), db: Session = Depends(get_db),
+                user: User = Depends(get_current_user)):
+    """Text on the project's sheets matching q: [{sheet_id, number, title, text, box}], box in sheet pixels."""
+    get_project(db, project_id, user)
+    if len(q.strip()) < 2:
+        raise HTTPException(400, "Type at least 2 characters")
+    sheets = db.query(Sheet).filter(Sheet.project_id == project_id).order_by(Sheet.sort_order).all()
+    paths = {f.id: f.path for f in db.query(PlanFile).filter(PlanFile.project_id == project_id)}
+    return search_sheets(sheets, paths, q)
+
+
+@router.get("/sheets/{sheet_id}", response_model=SheetOut)
+def read_sheet(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    return get_sheet(db, sheet_id, user)
+
+
+@router.patch("/sheets/{sheet_id}", response_model=SheetOut)
+def update_sheet(sheet_id: str, body: SheetPatch, db: Session = Depends(get_db),
+                 user: User = Depends(require_editor)):
+    s = get_sheet(db, sheet_id, user)
+    data = body.model_dump(exclude_unset=True)
+    scale_changed = "pixels_per_foot" in data and data["pixels_per_foot"] != s.pixels_per_foot
+    for k, v in data.items():
+        setattr(s, k, v)
+    if scale_changed:
+        for it in db.query(TakeoffItem).filter(TakeoffItem.sheet_id == s.id):
+            it.quantity = compute_quantity(it.kind, it.points, s.pixels_per_foot, it.holes)
+    db.commit()
+    return s
+
+
+@router.get("/sheets/{sheet_id}/image")
+def sheet_image(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    s = get_sheet(db, sheet_id, user)
+    return FileResponse(s.image_path, media_type="image/png", headers=IMAGE_HEADERS)
+
+
+@router.get("/sheets/{sheet_id}/thumbnail")
+def sheet_thumbnail(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    s = get_sheet(db, sheet_id, user)
+    return FileResponse(s.thumb_path, media_type="image/png", headers=IMAGE_HEADERS)
+
+
+def _comparison(db: Session, old_id: str, new_id: str, user: User) -> tuple[Sheet, dict, str]:
+    """Old vs new version of a drawing, cached next to the old sheet's image (sheet images never change)."""
+    old, new = get_sheet(db, old_id, user), get_sheet(db, new_id, user)
+    if old.project_id != new.project_id or old.id == new.id:
+        raise HTTPException(400, "Pick two different sheets from the same project")
+    base = os.path.splitext(old.image_path)[0] + f"_vs_{new.id}"
+    if not os.path.exists(base + ".json"):
+        a, b = cv2.imread(old.image_path, cv2.IMREAD_GRAYSCALE), cv2.imread(new.image_path, cv2.IMREAD_GRAYSCALE)
+        if a is None or b is None:
+            raise HTTPException(409, "A sheet image is missing")
+        ppf = old.pixels_per_foot or old.dpi / 8  # merge changes within about a foot
+        try:
+            res = compare(a, b, merge_px=max(8, int(ppf)))
+        except ValueError as e:
+            raise HTTPException(422, str(e))
+        with open(base + ".png", "wb") as fh:
+            fh.write(res.pop("png"))
+        with open(base + ".json.tmp", "w") as fh:
+            json.dump(res, fh)
+        os.replace(base + ".json.tmp", base + ".json")
+    with open(base + ".json") as fh:
+        return old, json.load(fh), base + ".png"
+
+
+@router.get("/sheets/{old_id}/compare/{new_id}")
+def compare_sheets(old_id: str, new_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """What changed from the old sheet to the new one, in old-sheet pixels, and which takeoff on the old
+    sheet sits in a changed area."""
+    old, res, _ = _comparison(db, old_id, new_id, user)
+    items = db.query(TakeoffItem).filter(TakeoffItem.sheet_id == old.id, TakeoffItem.deleted_at.is_(None)).all()
+    hit = set(affected_items(items, res["regions"], (old.pixels_per_foot or old.dpi / 8) * 0.5))
+    res["affected"] = [{"id": i.id, "classification_id": i.classification_id, "kind": i.kind,
+                        "quantity": i.quantity, "at": i.points[0]} for i in items if i.id in hit]
+    return res
+
+
+@router.get("/sheets/{old_id}/compare/{new_id}/image")
+def compare_image(old_id: str, new_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    _, _, png = _comparison(db, old_id, new_id, user)
+    return FileResponse(png, media_type="image/png", headers=IMAGE_HEADERS)

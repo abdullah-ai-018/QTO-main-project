@@ -1,0 +1,83 @@
+name: drywall-takeoff
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: drywall
+      POSTGRES_PASSWORD: drywall
+      POSTGRES_DB: drywall
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U drywall -d drywall"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build:
+      context: ./backend
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.org/simple}
+    image: drywall-takeoff-backend:dev  # worker runs the same image; build it once
+    env_file: .env
+    environment:
+      PYTHONPATH: /app
+    volumes:
+      - ./backend:/app  # code, tests, scripts, pytest.ini (hot reload)
+      - ./data/plansets:/app/data/plansets:ro  # client plan sets (git-ignored)
+      - ./data/benchmark:/app/data/benchmark     # benchmark output (git-ignored)
+      - storage:/data/storage
+      - ocr_models:/root/.paddlex
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  worker:
+    image: drywall-takeoff-backend:dev
+    env_file: .env
+    volumes:
+      - ./backend:/app
+      - storage:/data/storage
+      - ocr_models:/root/.paddlex
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=2
+
+  frontend:
+    build: ./frontend
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:8000
+      WATCHPACK_POLLING: "true"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+      - /app/.next
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+
+volumes:
+  pgdata:
+  storage:
+  ocr_models:

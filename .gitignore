@@ -1,0 +1,13 @@
+.env
+node_modules/
+.next/
+__pycache__/
+*.pyc
+.DS_Store
+*.tsbuildinfo
+
+# Client plan sets and benchmark outputs (never commit)
+data/
+docs/*.pdf
+backend/evals/report.json
+.coverage

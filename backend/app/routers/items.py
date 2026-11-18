@@ -1,0 +1,116 @@
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from sqlalchemy.orm import Session
+
+from app.core.auth import get_current_user, require_editor
+from app.core.db import get_db
+from app.core.deps import get_classification, get_item, get_sheet
+from app.models import Sheet, TakeoffItem, User
+from app.schemas import ItemIn, ItemOut, ItemPatch
+from app.services.takeoff.geometry import compute_quantity, validate_holes, validate_points
+
+router = APIRouter(tags=["takeoff"])
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _check(kind: str, points: list[list[float]]):
+    err = validate_points(kind, points)
+    if err:
+        raise HTTPException(400, err)
+
+
+def _log(it: TakeoffItem, user: User, action: str) -> None:
+    """Keep the proof honest: record who changed what after approval."""
+    ev = dict(it.evidence or {"source": "unknown"})
+    ev["history"] = list(ev.get("history", [])) + [{"at": _now(), "by": user.email, "action": action}]
+    it.evidence = ev
+
+
+@router.get("/sheets/{sheet_id}/items", response_model=list[ItemOut])
+def list_items(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    get_sheet(db, sheet_id, user)
+    return (db.query(TakeoffItem).filter(TakeoffItem.sheet_id == sheet_id, TakeoffItem.deleted_at.is_(None))
+            .order_by(TakeoffItem.created_at).all())
+
+
+@router.post("/sheets/{sheet_id}/items", response_model=ItemOut, status_code=201)
+def create_item(sheet_id: str, body: ItemIn, db: Session = Depends(get_db),
+                user: User = Depends(require_editor)):
+    s = get_sheet(db, sheet_id, user)
+    c = get_classification(db, body.classification_id, user)
+    if c.project_id != s.project_id:
+        raise HTTPException(400, "Classification belongs to another project")
+    _check(c.kind, body.points)
+    now = _now()
+    it = TakeoffItem(sheet_id=s.id, classification_id=c.id, kind=c.kind, points=body.points,
+                     quantity=compute_quantity(c.kind, body.points, s.pixels_per_foot), created_by=user.id,
+                     evidence={"source": "manual", "approved_by": user.email, "approved_at": now,
+                               "history": [{"at": now, "by": user.email, "action": "drawn by hand"}]})
+    db.add(it)
+    db.commit()
+    return it
+
+
+@router.patch("/items/{item_id}", response_model=ItemOut)
+def update_item(item_id: str, body: ItemPatch, db: Session = Depends(get_db),
+                user: User = Depends(require_editor)):
+    it = get_item(db, item_id, user)
+    if it.deleted_at:
+        raise HTTPException(400, "This item was deleted. Undo the delete first.")
+    s = db.get(Sheet, it.sheet_id)
+    changes = []
+    if body.classification_id is not None and body.classification_id != it.classification_id:
+        c = get_classification(db, body.classification_id, user)
+        if c.project_id != s.project_id or c.kind != it.kind:
+            raise HTTPException(400, "Pick a condition of the same type in this project")
+        it.classification_id = c.id
+        changes.append(f"type changed to {c.tag or c.name}")
+    old = it.quantity
+    points = body.points if body.points is not None else it.points
+    holes = body.holes if body.holes is not None else (it.holes or [])
+    if body.points is not None and body.points != it.points:
+        _check(it.kind, body.points)
+        changes.append("reshaped")
+    if body.holes is not None and body.holes != (it.holes or []):
+        if it.kind != "area":
+            raise HTTPException(400, "Only areas can have cutouts")
+        changes.append(f"cutouts: {len(it.holes or [])} -> {len(body.holes)}")
+    if holes and (body.points is not None or body.holes is not None):
+        err = validate_holes(points, holes)
+        if err:
+            raise HTTPException(400, err)
+    it.points, it.holes = points, (holes or None)
+    it.quantity = compute_quantity(it.kind, points, s.pixels_per_foot, holes)
+    if changes:
+        if it.quantity != old and it.kind != "count":
+            changes.append(f"{old or 0:.1f} -> {it.quantity or 0:.1f}")
+        _log(it, user, "; ".join(changes))
+    db.commit()
+    return it
+
+
+@router.delete("/items/{item_id}", status_code=204)
+def delete_item(item_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)):
+    it = get_item(db, item_id, user)
+    if not it.deleted_at:
+        it.deleted_at = datetime.now(timezone.utc)
+        _log(it, user, "deleted")
+        db.commit()
+    return Response(status_code=204)
+
+
+@router.post("/items/{item_id}/restore", response_model=ItemOut)
+def restore_item(item_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)):
+    """Undo a delete. The item comes back with the same id, proof and history."""
+    it = get_item(db, item_id, user)
+    if it.deleted_at:
+        it.deleted_at = None
+        s = db.get(Sheet, it.sheet_id)
+        it.quantity = compute_quantity(it.kind, it.points, s.pixels_per_foot, it.holes)  # scale may have changed
+        _log(it, user, "restored")
+        db.commit()
+    return it

@@ -1,0 +1,122 @@
+import csv
+import io
+import re
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from sqlalchemy.orm import Session
+
+from app.core.auth import get_current_user
+from app.core.db import get_db
+from app.core.deps import get_project
+from app.models import AiRun, Classification, PlanFile, Sheet, TakeoffItem, User
+from app.services.takeoff.export import build_workbook
+from app.services.takeoff.markup_pdf import build_markup_pdf
+from app.services.takeoff.materials import UNITS, summarize
+
+router = APIRouter(tags=["reports"])
+
+
+def _load(db: Session, project_id: str):
+    classes = (db.query(Classification).filter(Classification.project_id == project_id)
+               .order_by(Classification.sort_order, Classification.created_at).all())
+    items = (db.query(TakeoffItem).join(Sheet, Sheet.id == TakeoffItem.sheet_id)
+             .filter(Sheet.project_id == project_id, TakeoffItem.deleted_at.is_(None)).all())
+    ppf = {sid: v for sid, v in db.query(Sheet.id, Sheet.pixels_per_foot).filter(Sheet.project_id == project_id)}
+    return classes, items, ppf
+
+
+@router.get("/projects/{project_id}/summary")
+def project_summary(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    p = get_project(db, project_id, user)
+    classes, items, ppf = _load(db, p.id)
+    return summarize(classes, items, p.settings or {}, ppf)
+
+
+@router.get("/projects/{project_id}/export.xlsx")
+def export_xlsx(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    p = get_project(db, project_id, user)
+    classes, items, ppf = _load(db, p.id)
+    summary = summarize(classes, items, p.settings or {}, ppf)
+
+    sheets = {s.id: s for s in db.query(Sheet).filter(Sheet.project_id == p.id)}
+    cmap = {c.id: c for c in classes}
+    rows = []
+    for it in sorted(items, key=lambda i: (sheets[i.sheet_id].sort_order, i.created_at)):
+        s, c = sheets[it.sheet_id], cmap.get(it.classification_id)
+        rows.append([s.number, s.title, c.name if c else "", it.kind,
+                     round(it.quantity, 2) if it.quantity is not None else "No scale", UNITS[it.kind]])
+
+    data = build_workbook(p, summary, rows)
+    return Response(
+        data,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{_filename(p, "xlsx")}"'},
+    )
+
+
+def _filename(p, ext: str) -> str:
+    return (re.sub(r"[^A-Za-z0-9_-]+", "_", p.name).strip("_") or "project") + f"_drywall_takeoff.{ext}"
+
+
+CSV_COLUMNS = [("Condition", "name"), ("Kind", "kind"), ("Quantity", "quantity"), ("Unit", "unit"),
+               ("Items", "item_count"), ("Wall SF", "wall_sqft"), ("Board SF", "board_sqft"),
+               ("Board sheets", "board_sheets"), ("Board size", "board_size"), ("Studs", "studs"),
+               ("Track LF", "track_lf"), ("Screws", "screws"), ("Tape LF", "tape_lf"), ("Mud buckets", "mud_buckets"),
+               ("Openings deducted SF", "openings_deducted_sqft"), ("Above doors added SF", "headers_added_sqft")]
+
+
+@router.get("/projects/{project_id}/export.csv")
+def export_csv(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """One row per condition with its quantity and materials, for estimating software."""
+    p = get_project(db, project_id, user)
+    classes, items, ppf = _load(db, p.id)
+    summary = summarize(classes, items, p.settings or {}, ppf)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow([h for h, _ in CSV_COLUMNS])
+    for r in summary["rows"]:
+        if r["item_count"] or r["opening_qty"]:
+            w.writerow([r[k] for _, k in CSV_COLUMNS])
+    # BOM so Excel opens it as UTF-8 (names with accents or inch marks)
+    return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{_filename(p, "csv")}"'})
+
+
+@router.get("/projects/{project_id}/export.pdf")
+def export_markup_pdf(project_id: str, walls_only: bool = False, db: Session = Depends(get_db),
+                      user: User = Depends(get_current_user)):
+    """The plan pages that have takeoff on them, with every item drawn in its condition's color.
+    walls_only=true leaves ceilings and counts off, for a walls-only bid markup."""
+    p = get_project(db, project_id, user)
+    classes, items, _ = _load(db, p.id)
+    sheets = db.query(Sheet).filter(Sheet.project_id == p.id).order_by(Sheet.sort_order).all()
+    paths = {f.id: f.path for f in db.query(PlanFile).filter(PlanFile.project_id == p.id)}
+    by_sheet: dict[str, list] = {}
+    for it in items:
+        by_sheet.setdefault(it.sheet_id, []).append(it)
+    try:
+        data = build_markup_pdf(p.name, sheets, paths, by_sheet, {c.id: c for c in classes},
+                                walls_only=walls_only)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return Response(data, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="{_filename(p, "pdf")}"'})
+
+
+@router.get("/projects/{project_id}/ai/cost")
+def ai_cost(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """What this project's AI runs cost, in USD, by task, by model and by UTC day. Runs that used tokens
+    but whose model has no listed price are counted in unpriced_runs and left out of the sums."""
+    p = get_project(db, project_id, user)
+    runs = db.query(AiRun).filter(AiRun.project_id == p.id, AiRun.input_tokens + AiRun.output_tokens > 0).all()
+    total, by_kind, by_model, by_day, unpriced = 0.0, {}, {}, {}, 0
+    for r in runs:
+        if r.cost_usd is None:
+            unpriced += 1
+            continue
+        total += r.cost_usd
+        for table, key in ((by_kind, r.kind), (by_model, r.model or "unknown"), (by_day, r.created_at.date().isoformat())):
+            table[key] = table.get(key, 0.0) + r.cost_usd
+    rnd = lambda d: {k: round(v, 4) for k, v in sorted(d.items())}  # noqa: E731
+    return {"total_usd": round(total, 4), "runs": len(runs), "unpriced_runs": unpriced,
+            "by_kind": rnd(by_kind), "by_model": rnd(by_model), "by_day": rnd(by_day)}

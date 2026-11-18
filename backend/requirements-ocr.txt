@@ -1,0 +1,3 @@
+# Heavy and slow to download; its own Docker layer so app dependency changes don't reinstall it.
+paddlepaddle==3.2.1
+paddleocr==3.6.0

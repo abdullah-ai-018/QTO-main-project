@@ -1,0 +1,38 @@
+"""Tiny additive migrations for columns added after a table was first created.
+
+create_all() creates missing tables but never adds columns to existing ones.
+Each statement is idempotent. Replace with Alembic before production.
+"""
+
+from sqlalchemy import text
+
+from app.core.db import Base, engine
+
+STATEMENTS = [
+    "ALTER TABLE classifications ADD COLUMN IF NOT EXISTS tag VARCHAR(30) NOT NULL DEFAULT ''",
+    "ALTER TABLE classifications ADD COLUMN IF NOT EXISTS notes TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE classifications ADD COLUMN IF NOT EXISTS source VARCHAR(10) NOT NULL DEFAULT 'manual'",
+    "ALTER TABLE classifications ADD COLUMN IF NOT EXISTS opening_width_ft DOUBLE PRECISION",
+    "ALTER TABLE classifications ADD COLUMN IF NOT EXISTS opening_height_ft DOUBLE PRECISION",
+    "ALTER TABLE classifications ADD COLUMN IF NOT EXISTS deduct_from_id VARCHAR(36)",
+    "ALTER TABLE classifications ADD COLUMN IF NOT EXISTS schedule_qty INTEGER",
+    "ALTER TABLE classifications ADD COLUMN IF NOT EXISTS is_drywall BOOLEAN",
+    "ALTER TABLE classifications ADD COLUMN IF NOT EXISTS drywall_prob DOUBLE PRECISION",
+    "ALTER TABLE classifications ADD COLUMN IF NOT EXISTS drywall_proof JSON",
+    "ALTER TABLE sheets ADD COLUMN IF NOT EXISTS discipline VARCHAR(30)",
+    "ALTER TABLE sheets ADD COLUMN IF NOT EXISTS sheet_type VARCHAR(40)",
+    "ALTER TABLE sheets ADD COLUMN IF NOT EXISTS walls_complete BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE ai_runs ADD COLUMN IF NOT EXISTS parent_id VARCHAR(36)",
+    "ALTER TABLE ai_runs ADD COLUMN IF NOT EXISTS cost_usd DOUBLE PRECISION",
+    "ALTER TABLE takeoff_items ADD COLUMN IF NOT EXISTS evidence JSON",
+    "ALTER TABLE takeoff_items ADD COLUMN IF NOT EXISTS holes JSON",
+    "ALTER TABLE takeoff_items ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ",
+    "CREATE INDEX IF NOT EXISTS ix_takeoff_items_deleted_at ON takeoff_items (deleted_at)",
+]
+
+
+def migrate() -> None:
+    Base.metadata.create_all(engine)
+    with engine.begin() as conn:
+        for s in STATEMENTS:
+            conn.execute(text(s))

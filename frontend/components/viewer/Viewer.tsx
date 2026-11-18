@@ -1,0 +1,541 @@
+"use client";
+
+import type Konva from "konva";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Circle, Image as KImage, Layer, Line, Shape, Stage, Text } from "react-konva";
+import Icon from "@/components/layout/Icon";
+import { dist, formatQty, polygonArea, polylineLength } from "@/lib/geometry";
+import type { Classification, Point, TakeoffItem } from "@/lib/types";
+
+export type Tool = "select" | "pan" | "linear" | "area" | "count" | "calibrate" | "region" | "cutout";
+
+const rectPoints = (a: Point, b: Point) => [a[0], a[1], b[0], a[1], b[0], b[1], a[0], b[1]];
+
+const SNAP_PX = 10; // screen pixels
+const MIN_SCALE = 0.02;
+const MAX_SCALE = 20;
+
+interface Props {
+  imageUrl: string | null;
+  width: number;
+  height: number;
+  ppf: number | null;
+  items: TakeoffItem[];
+  classifications: Classification[];
+  active: Classification | null;
+  tool: Tool;
+  selectedId: string | null;
+  onSelect: (id: string | null) => void;
+  onCreate: (points: Point[]) => void;
+  onDelete: (id: string) => void;
+  onCalibrate: (pixelLength: number) => void;
+  onRegion: (rect: [number, number, number, number]) => void;
+  region: [number, number, number, number] | null; // a picked region to keep highlighted
+  fitSignal: number;
+  /** Phase 3: walls found by detection, shown for review. Click one to skip/include it. */
+  detected?: { points: Point[]; color: string; excluded: boolean; flag?: boolean; label?: string }[];
+  onToggleDetected?: (index: number) => void;
+  /** A point to highlight, e.g. where a wall's tag was found (proof). */
+  marker?: Point | null;
+  /** Rooms and doors found by detection, shown for review. Click one to skip/include it. */
+  detectedRooms?: { points: Point[]; color: string; excluded: boolean; label?: string }[];
+  onToggleRoom?: (index: number) => void;
+  detectedDoors?: { point: Point; color: string; excluded: boolean; label?: string }[];
+  onToggleDoor?: (index: number) => void;
+  /** Select tool: drag corners, drag a mid-point to add a corner, Alt+click a corner to remove it. */
+  onUpdate?: (id: string, patch: { points?: Point[]; holes?: Point[][] }) => void;
+  /** Cutout tool: a polygon to cut out of the selected area. */
+  onCutout?: (points: Point[]) => void;
+}
+
+/** Outer ring + holes in one path. Holes are wound the other way so the non-zero fill leaves them empty. */
+function ringPath(ctx: { moveTo: (x: number, y: number) => void; lineTo: (x: number, y: number) => void; closePath: () => void },
+  ring: Point[], reverse: boolean) {
+  const pts = reverse ? [...ring].reverse() : ring;
+  pts.forEach((p, i) => (i ? ctx.lineTo(p[0], p[1]) : ctx.moveTo(p[0], p[1])));
+  ctx.closePath();
+}
+const signedArea = (pts: Point[]) => pts.reduce((s, p, i) => {
+  const q = pts[(i + 1) % pts.length];
+  return s + p[0] * q[1] - q[0] * p[1];
+}, 0);
+
+function isTyping() {
+  const el = document.activeElement;
+  return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT");
+}
+
+export default function Viewer(props: Props) {
+  const { imageUrl, width, height, ppf, items, classifications, active, tool, selectedId } = props;
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ w: 800, h: 600 });
+  const [img, setImg] = useState<HTMLImageElement | null>(null);
+  const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
+  const [draft, setDraft] = useState<Point[]>([]);
+  const [cursor, setCursor] = useState<Point | null>(null);
+  const [shift, setShift] = useState(false);
+  const [space, setSpace] = useState(false);
+
+  const classMap = useMemo(() => new Map(classifications.map((c) => [c.id, c])), [classifications]);
+  // Live corner drag: the item's points while dragging; saved on drop.
+  const [edit, setEdit] = useState<{ id: string; points: Point[]; index: number } | null>(null);
+  const editRef = useRef(edit);
+  editRef.current = edit;
+  const commitEdit = () => {
+    const ed = editRef.current;
+    if (ed && props.onUpdate) props.onUpdate(ed.id, { points: ed.points });
+    setEdit(null);
+  };
+
+  // Keep the stage the size of its container.
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    setSize({ w: el.clientWidth, h: el.clientHeight });
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!imageUrl) return;
+    const i = new window.Image();
+    i.onload = () => setImg(i);
+    i.src = imageUrl;
+  }, [imageUrl]);
+
+  const fit = useCallback(() => {
+    if (!width || !height || !size.w) return;
+    const s = Math.min(size.w / width, size.h / height) * 0.96;
+    setView({ scale: s, x: (size.w - width * s) / 2, y: (size.h - height * s) / 2 });
+  }, [width, height, size.w, size.h]);
+
+  // Fit once when the image first appears, and whenever the parent asks.
+  const fitted = useRef(false);
+  useEffect(() => {
+    if (img && !fitted.current && size.w > 100) {
+      fit();
+      fitted.current = true;
+    }
+  }, [img, fit, size.w]);
+  useEffect(() => {
+    if (props.fitSignal) fit();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.fitSignal]);
+  // Bring a marked point (search hit, tag) into the middle of the screen, close enough to read.
+  useEffect(() => {
+    if (!props.marker || !img || !width || !size.w) return;
+    const s = Math.max(view.scale, Math.min(size.w / width, size.h / height) * 4);
+    setView({ scale: s, x: size.w / 2 - props.marker[0] * s, y: size.h / 2 - props.marker[1] * s });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.marker, img, size.w]);
+
+  // Drop the unfinished shape when the tool changes.
+  useEffect(() => setDraft([]), [tool, active?.id]);
+
+  const drawing = tool === "linear" || tool === "area" || tool === "calibrate" || tool === "region" || tool === "cutout";
+  const polyTool = tool === "area" || tool === "cutout";
+
+  // Read the latest draft even from handlers created before the last render.
+  const draftRef = useRef<Point[]>([]);
+  draftRef.current = draft;
+  const lastClick = useRef({ t: 0, x: 0, y: 0 });
+
+  const finish = useCallback(() => {
+    const d = draftRef.current;
+    const pts = d.filter((p, i) => i === 0 || dist(p, d[i - 1]) > 0.5);
+    if (tool === "linear" && pts.length >= 2) props.onCreate(pts);
+    if (tool === "area" && pts.length >= 3) props.onCreate(pts);
+    if (tool === "cutout" && pts.length >= 3) props.onCutout?.(pts);
+    draftRef.current = [];
+    setDraft([]);
+  }, [tool, props]);
+
+  // Keyboard: Enter finish, Esc cancel, Backspace undo point / delete selection, Shift ortho, Space pan.
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => {
+      if (isTyping()) return;
+      if (e.key === "Shift") setShift(true);
+      if (e.key === " ") {
+        setSpace(true);
+        e.preventDefault();
+      }
+      if (e.key === "Enter") finish();
+      if (e.key === "Escape") {
+        if (draft.length) setDraft([]);
+        else props.onSelect(null);
+      }
+      if (e.key === "Backspace" || e.key === "Delete") {
+        if (draft.length) setDraft((d) => d.slice(0, -1));
+        else if (selectedId) props.onDelete(selectedId);
+        e.preventDefault();
+      }
+    };
+    const up = (e: KeyboardEvent) => {
+      if (e.key === "Shift") setShift(false);
+      if (e.key === " ") setSpace(false);
+    };
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+    };
+  }, [finish, draft.length, selectedId, props]);
+
+  const vertices = useMemo(() => {
+    const v: Point[] = [];
+    for (const it of items) if (it.kind !== "count") v.push(...it.points);
+    return v;
+  }, [items]);
+
+  /** Pointer position in image pixels, with ortho (Shift) and vertex snapping. */
+  const pointerToImage = (stage: Konva.Stage): Point | null => {
+    const p = stage.getPointerPosition();
+    if (!p) return null;
+    let pt: Point = [(p.x - view.x) / view.scale, (p.y - view.y) / view.scale];
+    const last = draft[draft.length - 1];
+    if (shift && last) {
+      const dx = Math.abs(pt[0] - last[0]);
+      const dy = Math.abs(pt[1] - last[1]);
+      pt = dx > dy ? [pt[0], last[1]] : [last[0], pt[1]];
+      return pt;
+    }
+    const snapDist = SNAP_PX / view.scale;
+    let best: Point | null = null;
+    let bestD = snapDist;
+    for (const v of polyTool && draft.length >= 3 ? [draft[0], ...vertices] : vertices) {
+      const d = dist(v, pt);
+      if (d < bestD) {
+        best = v;
+        bestD = d;
+      }
+    }
+    return best ? [best[0], best[1]] : pt;
+  };
+
+  /** Zoom around the middle of the canvas (buttons). */
+  const zoomBy = (factor: number) => {
+    const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, view.scale * factor));
+    const cx = size.w / 2, cy = size.h / 2;
+    const mx = (cx - view.x) / view.scale, my = (cy - view.y) / view.scale;
+    setView({ scale, x: cx - mx * scale, y: cy - my * scale });
+  };
+
+  const onWheel = (e: Konva.KonvaEventObject<WheelEvent>) => {
+    e.evt.preventDefault();
+    const stage = e.target.getStage();
+    const p = stage?.getPointerPosition();
+    if (!p) return;
+    const delta = e.evt.ctrlKey ? e.evt.deltaY * 8 : e.evt.deltaY; // pinch on trackpads sends ctrl+wheel
+    const factor = Math.pow(1.0015, -delta);
+    const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, view.scale * factor));
+    const mx = (p.x - view.x) / view.scale;
+    const my = (p.y - view.y) / view.scale;
+    setView({ scale, x: p.x - mx * scale, y: p.y - my * scale });
+  };
+
+  const onClick = (e: Konva.KonvaEventObject<MouseEvent>) => {
+    if (e.evt.button !== 0 || space || tool === "pan") return;
+    const stage = e.target.getStage();
+    if (!stage) return;
+    if (tool === "select") {
+      if (e.target === stage) props.onSelect(null);
+      return;
+    }
+    const pt = pointerToImage(stage);
+    const screen = stage.getPointerPosition();
+    if (!pt || !screen) return;
+
+    // Our own double-click: second click within 350 ms on (almost) the same spot finishes the shape.
+    const now = Date.now();
+    const lc = lastClick.current;
+    const isDouble = now - lc.t < 350 && Math.hypot(screen.x - lc.x, screen.y - lc.y) < 6;
+    lastClick.current = { t: isDouble ? 0 : now, x: screen.x, y: screen.y };
+    if (isDouble && (tool === "linear" || polyTool)) {
+      finish();
+      return;
+    }
+
+    if (tool === "count") {
+      props.onCreate([pt]);
+      return;
+    }
+    if (tool === "region") {
+      if (draft.length === 0) setDraft([pt]);
+      else {
+        const a = draft[0];
+        setDraft([]);
+        if (Math.abs(a[0] - pt[0]) > 10 && Math.abs(a[1] - pt[1]) > 10) {
+          props.onRegion([Math.min(a[0], pt[0]), Math.min(a[1], pt[1]), Math.max(a[0], pt[0]), Math.max(a[1], pt[1])]);
+        }
+      }
+      return;
+    }
+    if (tool === "calibrate") {
+      if (draft.length === 0) setDraft([pt]);
+      else {
+        const d = dist(draft[0], pt);
+        setDraft([]);
+        if (d > 2) props.onCalibrate(d);
+      }
+      return;
+    }
+    if (polyTool && draft.length >= 3 && dist(pt, draft[0]) < 0.01) {
+      finish(); // clicked back on the first point: close the polygon
+      return;
+    }
+    setDraft((d) => [...d, pt]);
+  };
+
+  const onMouseMove = (e: Konva.KonvaEventObject<MouseEvent>) => {
+    const stage = e.target.getStage();
+    if (stage && drawing) setCursor(pointerToImage(stage));
+  };
+
+  const sw = (px: number) => px / view.scale; // constant on-screen stroke width
+
+  // ---------- HUD text ----------
+  let hud = "";
+  const preview: Point[] = cursor && draft.length ? [...draft, cursor] : draft;
+  if (tool === "region") {
+    hud = draft.length ? "Click the opposite corner of the legend or schedule" : "AI Read: click one corner of a wall type legend or door schedule";
+  } else if (tool === "calibrate") {
+    hud = draft.length ? "Click the second point of a known length" : "Calibrate: click the first point of a known length (e.g. a dimension line)";
+  } else if (tool === "linear") {
+    hud = draft.length
+      ? `Length: ${ppf ? formatQty("linear", polylineLength(preview) / ppf) : "set scale first"}  ·  Double-click or Enter to finish · Shift = straight`
+      : "Click to start a wall run";
+  } else if (tool === "area") {
+    hud = draft.length >= 2
+      ? `Area: ${ppf ? formatQty("area", polygonArea(preview) / ppf ** 2) : "set scale first"}  ·  Click first point, double-click or Enter to close`
+      : "Click the corners of the ceiling area";
+  } else if (tool === "cutout") {
+    hud = draft.length >= 2
+      ? `Cutout: ${ppf ? formatQty("area", polygonArea(preview) / ppf ** 2) : ""}  ·  Click first point, double-click or Enter to close`
+      : "Cutout: click the corners of the part to remove from the selected area (shaft, column, open-to-above)";
+  } else if (tool === "count") hud = "Click each item to count it";
+  else if (tool === "select") hud = selectedId ? "Drag corners to edit · drag a small dot to add a corner · Alt+click a corner to remove it · Delete removes · Esc deselects" : "Click an item to select it";
+  else hud = "Drag to move around · scroll to zoom";
+
+  const selected = items.find((i) => i.id === selectedId);
+  const cursorStyle = space || tool === "pan" ? "grab" : tool === "select" ? "default" : "crosshair";
+  const color = tool === "calibrate" ? "#ef4444" : tool === "region" ? "#7c3aed" : tool === "cutout" ? "#111827" : active?.color || "#2563eb";
+
+  return (
+    <div ref={wrapRef} className="canvas-wrap" style={{ cursor: cursorStyle }}>
+      <Stage
+        width={size.w}
+        height={size.h}
+        scaleX={view.scale}
+        scaleY={view.scale}
+        x={view.x}
+        y={view.y}
+        draggable={tool === "pan" || space}
+        onDragMove={(e) => e.target === e.target.getStage() && setView((v) => ({ ...v, x: e.target.x(), y: e.target.y() }))}
+        onDragEnd={(e) => e.target === e.target.getStage() && setView((v) => ({ ...v, x: e.target.x(), y: e.target.y() }))}
+        onWheel={onWheel}
+        onClick={onClick}
+        onMouseMove={onMouseMove}
+        onMouseLeave={() => setCursor(null)}
+      >
+        <Layer listening={false}>
+          {img && <KImage image={img} width={width} height={height} />}
+        </Layer>
+
+        <Layer>
+          {items.map((it0) => {
+            const it = edit && edit.id === it0.id ? { ...it0, points: edit.points } : it0;
+            const c = classMap.get(it.classification_id);
+            const col = c?.color || "#888";
+            const isSel = it.id === selectedId;
+            const select = (e: Konva.KonvaEventObject<MouseEvent>) => {
+              if (tool !== "select") return; // let drawing tools receive the click
+              e.cancelBubble = true;
+              props.onSelect(it.id);
+            };
+            if (it.kind === "count") {
+              const [x, y] = it.points[0];
+              return (
+                <Circle key={it.id} x={x} y={y} radius={sw(isSel ? 10 : 7)} fill={col}
+                  stroke={isSel ? "#111" : "#fff"} strokeWidth={sw(2)} onClick={select} />
+              );
+            }
+            if (it.kind === "area" && it.holes?.length) {
+              const outerCw = signedArea(it.points) > 0;
+              return (
+                <Shape key={it.id} stroke={col} strokeWidth={sw(isSel ? 6 : 4)} opacity={isSel ? 1 : 0.85}
+                  fill={`${col}40`} lineJoin="round" hitStrokeWidth={sw(14)} dash={isSel ? [sw(10), sw(6)] : undefined}
+                  onClick={select}
+                  sceneFunc={(ctx, shape) => {
+                    ctx.beginPath();
+                    ringPath(ctx, it.points, false);
+                    for (const h of it.holes || []) ringPath(ctx, h, (signedArea(h) > 0) === outerCw);
+                    ctx.fillStrokeShape(shape);
+                  }} />
+              );
+            }
+            return (
+              <Line key={it.id} points={it.points.flat()} closed={it.kind === "area"}
+                stroke={col} strokeWidth={sw(isSel ? 6 : 4)} opacity={isSel ? 1 : 0.85}
+                fill={it.kind === "area" ? `${col}40` : undefined}
+                lineCap="round" lineJoin="round" hitStrokeWidth={sw(14)}
+                dash={isSel ? [sw(10), sw(6)] : undefined} onClick={select} />
+            );
+          })}
+        </Layer>
+
+        {tool === "select" && selected && selected.kind !== "count" && props.onUpdate && (
+          <Layer>
+            {(() => {
+              const pts = edit && edit.id === selected.id ? edit.points : selected.points;
+              const closed = selected.kind === "area";
+              const mids: { at: Point; after: number }[] = [];
+              for (let i = 0; i < pts.length - (closed ? 0 : 1); i++) {
+                const a = pts[i], b = pts[(i + 1) % pts.length];
+                mids.push({ at: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], after: i });
+              }
+              const minPts = closed ? 3 : 2;
+              return (
+                <>
+                  {mids.map((m, k) => (
+                    <Circle key={`m${k}`} x={m.at[0]} y={m.at[1]} radius={sw(4)} fill="#fff" stroke="#6b7280"
+                      strokeWidth={sw(1.5)} draggable
+                      onDragStart={() => {
+                        const next = [...pts];
+                        next.splice(m.after + 1, 0, m.at);
+                        setEdit({ id: selected.id, points: next, index: m.after + 1 });
+                      }}
+                      onDragMove={(e) => setEdit((ed) => ed && ({
+                        ...ed, points: ed.points.map((p, j) => (j === ed.index ? [e.target.x(), e.target.y()] as Point : p)),
+                      }))}
+                      onDragEnd={() => commitEdit()} />
+                  ))}
+                  {pts.map((p, i) => (
+                    <Circle key={`v${i}`} x={p[0]} y={p[1]} radius={sw(6)} fill="#fff" stroke="#111"
+                      strokeWidth={sw(2)} draggable
+                      onClick={(e) => {
+                        e.cancelBubble = true;
+                        if (e.evt.altKey && pts.length > minPts) {
+                          props.onUpdate!(selected.id, { points: pts.filter((_, j) => j !== i) });
+                        }
+                      }}
+                      onDragStart={() => setEdit({ id: selected.id, points: pts, index: i })}
+                      onDragMove={(e) => setEdit((ed) => ed && ({
+                        ...ed, points: ed.points.map((q, j) => (j === i ? [e.target.x(), e.target.y()] as Point : q)),
+                      }))}
+                      onDragEnd={() => commitEdit()} />
+                  ))}
+                </>
+              );
+            })()}
+          </Layer>
+        )}
+
+        {props.detectedRooms && (
+          <Layer>
+            {props.detectedRooms.map((r, i) => (
+              <Line key={`r${i}`} points={r.points.flat()} closed stroke={r.excluded ? "#9ca3af" : r.color}
+                strokeWidth={sw(r.excluded ? 2 : 3)} fill={r.excluded ? "#9ca3af22" : `${r.color}35`}
+                dash={[sw(10), sw(6)]}
+                onClick={(e) => {
+                  if (!props.onToggleRoom || tool !== "select") return;
+                  e.cancelBubble = true;
+                  props.onToggleRoom(i);
+                }} />
+            ))}
+            {props.detectedRooms.map((r, i) => r.label && (
+              <Text key={`rl${i}`} text={r.label} listening={false} fontSize={sw(13)} fill={r.excluded ? "#6b7280" : "#111"}
+                x={Math.min(...r.points.map((p) => p[0])) + sw(8)} y={Math.min(...r.points.map((p) => p[1])) + sw(8)} />
+            ))}
+          </Layer>
+        )}
+
+        {props.detectedDoors && (
+          <Layer>
+            {props.detectedDoors.map((d, i) => (
+              <Circle key={`d${i}`} x={d.point[0]} y={d.point[1]} radius={sw(9)}
+                fill={d.excluded ? "#e5e7eb" : d.color} stroke={d.excluded ? "#9ca3af" : "#fff"} strokeWidth={sw(2)}
+                opacity={d.excluded ? 0.7 : 0.95}
+                onClick={(e) => {
+                  if (!props.onToggleDoor || tool !== "select") return;
+                  e.cancelBubble = true;
+                  props.onToggleDoor(i);
+                }} />
+            ))}
+            {props.detectedDoors.map((d, i) => d.label && !d.excluded && (
+              <Text key={`dl${i}`} text={d.label} listening={false} fontSize={sw(11)} fill="#111"
+                x={d.point[0] + sw(11)} y={d.point[1] - sw(6)} />
+            ))}
+          </Layer>
+        )}
+
+        {props.detected && (
+          <Layer>
+            {/* Walls the AI wants a human to look at get an orange halo under them. */}
+            {props.detected.map((d, i) => d.flag && (
+              <Line key={`f${i}`} points={d.points.flat()} stroke="#f59e0b" strokeWidth={sw(16)} opacity={0.45}
+                lineCap="round" listening={false} />
+            ))}
+            {props.detected.map((d, i) => (
+              <Line key={i} points={d.points.flat()} stroke={d.excluded ? "#9ca3af" : d.color}
+                strokeWidth={sw(d.excluded ? 3 : 6)} opacity={d.excluded ? 0.5 : 0.9}
+                dash={d.excluded ? [sw(4), sw(6)] : [sw(14), sw(6)]} lineCap="round" hitStrokeWidth={sw(16)}
+                onClick={(e) => {
+                  if (!props.onToggleDetected || tool !== "select") return;
+                  e.cancelBubble = true;
+                  props.onToggleDetected(i);
+                }} />
+            ))}
+            {props.detected.map((d, i) => d.label && (
+              <Text key={`t${i}`} text={d.label} listening={false} fontSize={sw(14)} fontStyle="bold" fill="#b45309"
+                x={(d.points[0][0] + d.points[1][0]) / 2 + sw(6)} y={(d.points[0][1] + d.points[1][1]) / 2 + sw(6)} />
+            ))}
+          </Layer>
+        )}
+
+        <Layer listening={false}>
+          {props.marker && (
+            <Circle x={props.marker[0]} y={props.marker[1]} radius={sw(18)} stroke="#7c3aed" strokeWidth={sw(3)}
+              fill="#7c3aed22" />
+          )}
+          {props.region && (
+            <Line points={rectPoints([props.region[0], props.region[1]], [props.region[2], props.region[3]])} closed
+              stroke="#7c3aed" strokeWidth={sw(3)} fill="#7c3aed22" dash={[sw(10), sw(6)]} />
+          )}
+          {tool === "region" && draft.length === 1 && cursor && (
+            <Line points={rectPoints(draft[0], cursor)} closed stroke="#7c3aed" strokeWidth={sw(2)}
+              fill="#7c3aed18" dash={[sw(8), sw(5)]} />
+          )}
+          {tool !== "region" && preview.length > 0 && (
+            <Line points={preview.flat()} stroke={color} strokeWidth={sw(3)}
+              closed={polyTool && preview.length >= 3}
+              fill={tool === "area" ? `${color}30` : tool === "cutout" ? "#ffffffaa" : undefined}
+              dash={[sw(8), sw(5)]} lineCap="round" lineJoin="round" />
+          )}
+          {draft.map((p, i) => (
+            <Circle key={i} x={p[0]} y={p[1]} radius={sw(i === 0 && polyTool ? 6 : 4)} fill="#fff"
+              stroke={color} strokeWidth={sw(2)} />
+          ))}
+          {selected && selected.quantity !== null && (
+            <Text x={selected.points[0][0] + sw(10)} y={selected.points[0][1] - sw(24)}
+              text={formatQty(selected.kind, selected.quantity)} fontSize={sw(14)} fill="#111"
+              padding={sw(4)} fontStyle="bold" />
+          )}
+        </Layer>
+      </Stage>
+
+      {!ppf && tool !== "calibrate" && tool !== "region" && img && <div className="banner">This sheet has no scale. Pick one from the scale menu or use Calibrate.</div>}
+      {(tool === "count" || tool === "linear" || tool === "area") && !active && (
+        <div className="banner">Pick a condition on the right first.</div>
+      )}
+      <div className="hud">{hud}</div>
+      <div className="zoomctl" role="group" aria-label="Zoom">
+        <button onClick={() => zoomBy(1.25)} title="Zoom in" aria-label="Zoom in"><Icon name="plus" size={16} /></button>
+        <div className="z">{Math.round(view.scale * 100)}%</div>
+        <button onClick={() => zoomBy(0.8)} title="Zoom out" aria-label="Zoom out"><Icon name="minus" size={16} /></button>
+        <button onClick={fit} title="Fit sheet (F)" aria-label="Fit sheet"><Icon name="fit" size={16} /></button>
+      </div>
+    </div>
+  );
+}
