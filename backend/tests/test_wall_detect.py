@@ -300,3 +300,37 @@ def test_demo_truth_matches_seed_total():
     from evals.fixtures import PPF, demo_walls_px
     lf = sum(((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5 for a, b in (w["points"] for w in demo_walls_px())) / PPF
     assert lf == pytest.approx(DEMO_EXPECTED_LF, abs=0.01)
+
+
+def test_scope_by_tags_drops_untagged_walls_unlike_the_tagged_ones():
+    from app.services.detection.wall_detect import Wall, scope_by_tags
+
+    ppf = 10.0  # 10 px per ft; thickness px = inches / 12 * ppf
+    def wall(thk_in, len_ft, tag=""):
+        return Wall(angle=0, off=0, t0=0, t1=len_ft * ppf, thickness=thk_in / 12 * ppf, tag=tag)
+    tagged = [wall(4.75, 20, "2a") for _ in range(6)] + [wall(6.5, 20, "1") for _ in range(6)]
+    keep = wall(4.5, 10)                 # like a tagged wall
+    thick = wall(12, 10)                 # exterior: unlike every tagged thickness
+    long_ = wall(6.5, 45)                # right thickness, but a 45 ft untagged run
+    long_tagged = wall(6.5, 45, "4")     # a tag always wins, however long
+    stats = {}
+    kept = scope_by_tags(tagged + [keep, thick, long_, long_tagged], ppf, stats)
+    assert keep in kept and long_tagged in kept and thick not in kept and long_ not in kept
+    assert stats["tag_scope_removed"] == 2 and [r for _, r in stats["rejected"]] == ["thickness_not_like_tagged", "long_untagged"]
+
+
+def test_scope_by_tags_keeps_everything_without_tags():
+    from app.services.detection.wall_detect import Wall, scope_by_tags
+
+    walls = [Wall(angle=0, off=0, t0=0, t1=500, thickness=10)]
+    assert scope_by_tags(walls, 10.0, {}) == walls
+
+
+def test_scope_by_tags_stays_off_with_only_a_few_tags():
+    """The demo plan tags 3 walls: too little to learn the drywall thickness from."""
+    from app.services.detection.wall_detect import Wall, scope_by_tags
+
+    ppf = 10.0
+    walls = [Wall(angle=0, off=0, t0=0, t1=200, thickness=4, tag="A1") for _ in range(3)]
+    walls += [Wall(angle=0, off=0, t0=0, t1=1200, thickness=10)]  # 120 ft, 12 in: kept
+    assert scope_by_tags(walls, ppf, {}) == walls

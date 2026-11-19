@@ -84,3 +84,46 @@ def test_jev_splits_walls_into_small_batches(monkeypatch):
     assert sorted(i for b in seen for i in b) == list(range(20))
     assert [w["n"] for w in out["walls"]] == list(range(20))
     assert usage["input_tokens"] == len(seen)
+
+
+def test_cut_off_answer_is_retried_on_each_half():
+    from app.services.ai import llm
+    from app.services.ai.wall_ai import ask_split
+
+    asked = []
+
+    def ask_ids(ids):
+        asked.append(list(ids))
+        if len(ids) > 10:  # the model runs out of output room on big tiles
+            raise llm.AnswerCutOff("cut off")
+        return {"walls": [{"n": i} for i in ids]}, {"model": "m", "input_tokens": 10, "output_tokens": len(ids)}
+
+    out, usage = ask_split(ask_ids, list(range(30)))
+    assert sorted(w["n"] for w in out["walls"]) == list(range(30))
+    assert asked[0] == list(range(30)) and all(len(a) <= 10 for a in asked if a not in (list(range(30)), list(range(15)), list(range(15, 30))))
+    assert usage["output_tokens"] == 30
+
+
+def test_cut_off_on_a_tiny_tile_is_still_an_error():
+    import pytest
+
+    from app.services.ai import llm
+    from app.services.ai.wall_ai import ask_split
+
+    def ask_ids(ids):
+        raise llm.AnswerCutOff("cut off")
+
+    with pytest.raises(llm.AnswerCutOff):
+        ask_split(ask_ids, [1, 2, 3])
+
+
+def test_confident_second_look_settles_a_split_vote():
+    from app.services.ai.wall_ai import _checker_decides
+
+    w = {"classification_id": "t1"}
+    claude = lambda **k: {"is_wall": True, "is_drywall": True, "type_id": None, "confidence": "medium", **k}  # noqa: E731
+    assert _checker_decides(w, claude(is_wall=False), "review", "x", "t1")[0] == "not_wall"
+    assert _checker_decides(w, claude(is_drywall=False, confidence="high"), "review", "x", "t1")[0] == "not_drywall"
+    assert _checker_decides(w, claude(), "review", "x", "t1") == ("wall", "checker is sure it is a drywall wall", "t1")
+    assert _checker_decides(w, claude(confidence="low", is_wall=False), "review", "x", "t1")[0] == "review"
+    assert _checker_decides(w, claude(type_id="t2"), "review", "x", "t1")[0] == "review"  # contradicts the tag

@@ -131,8 +131,6 @@ check(s == 200 and head[:4] == ["Condition", "Kind", "Quantity", "Unit"] and len
 check(body and float(body[0][head.index("Board SF")]) == 400, "csv carries the wall's board SF (after re-scale)")
 s, x = call("GET", f"/projects/{pid}/export.pdf", token=tok, raw=True)
 pdf = fitz.open(stream=x, filetype="pdf")
-print("DEBUG TEXT IN PDF:\n", repr(pdf[0].get_text()))
-print("DEBUG NEEDLE:\n", repr(wall["name"][:40]))
 check(s == 200 and len(pdf) == 1 and wall["name"][:40] in pdf[0].get_text(), "marked-up PDF: the measured sheet with its legend")
 
 # An oversized upload is refused from its Content-Length, before the body is read (Task 4).

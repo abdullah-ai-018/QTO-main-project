@@ -15,7 +15,7 @@ import uuid
 import httpx
 
 from app.core.config import settings
-from app.services.ai.llm import AIError
+from app.services.ai.llm import AIError, AnswerCutOff
 
 TIMEOUT = httpx.Timeout(240.0, connect=20.0)
 
@@ -74,7 +74,7 @@ def ask_deepseek(system: str, prompt: str, schema: dict, images: list[bytes]) ->
                   "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]})
     choice = (data.get("choices") or [{}])[0]
     if choice.get("finish_reason") == "length":
-        raise AIError("DeepSeek's answer was cut off. Box a smaller area.")
+        raise AnswerCutOff("DeepSeek's answer was cut off. Box a smaller area.")
     u = data.get("usage") or {}
     return _json_from_text(choice.get("message", {}).get("content", ""), "DeepSeek"), {
         "model": data.get("model", settings.deepseek_model),
@@ -83,17 +83,28 @@ def ask_deepseek(system: str, prompt: str, schema: dict, images: list[bytes]) ->
 
 # ------------------------------------------------------------------ Gemini (Interactions API)
 
+def gemini_generation_config() -> dict:
+    """Output limit plus thinking level. Without a level Gemini can spend the whole output budget thinking
+    and return no answer (seen on the wall audit: 31,997 of 32,000 tokens spent thinking)."""
+    cfg = {"max_output_tokens": 16000}
+    if settings.gemini_thinking_level.strip():
+        cfg["thinking_level"] = settings.gemini_thinking_level.strip()
+    return cfg
+
+
 def ask_gemini(system: str, prompt: str, schema: dict, images: list[bytes], need: str = "walls") -> tuple[dict, dict]:
     parts = [{"type": "image", "data": _b64(b), "mime_type": "image/png"} for b in images]
     parts.append({"type": "text", "text": f"{prompt}\n\nAnswer with only one JSON object matching this schema:\n{json.dumps(schema)}"})
     data = _post("Gemini", "https://generativelanguage.googleapis.com/v1beta/interactions",
                  {"x-goog-api-key": settings.gemini_api_key},
                  {"model": settings.gemini_model, "system_instruction": system, "input": parts,
-                  "generation_config": {"max_output_tokens": 16000}})
+                  "generation_config": gemini_generation_config()})
     text = "".join(c.get("text", "") for st in data.get("steps", []) if st.get("type") == "model_output"
                    for c in st.get("content", []) if c.get("type") == "text")
     if not text:
-        raise AIError(f"Gemini returned no answer (status {data.get('status')}).")
+        u = data.get("usage") or {}
+        raise AIError(f"Gemini returned no answer (status {data.get('status')}, "
+                      f"{u.get('total_thought_tokens', 0)} thinking tokens). Lower GEMINI_THINKING_LEVEL.")
     u = data.get("usage") or {}
     return _json_from_text(text, "Gemini", need), {
         "model": settings.gemini_model, "input_tokens": u.get("total_input_tokens", 0),

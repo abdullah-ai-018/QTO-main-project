@@ -212,6 +212,23 @@ def ask(provider: str, png: bytes, prompt: str, ids: list[int], types: list[Clas
     raise llm.AIError(f"Unknown AI provider {provider!r}")
 
 
+def ask_split(ask_ids, ids: list[int], min_ids: int = 4) -> tuple[dict, dict]:
+    """ask_ids(ids) -> (answer, usage). When the answer is cut off (the model ran out of output room on a
+    tile with many walls), ask again about each half of the walls, same image, and join the answers.
+    Seen on a 117-wall sheet: one DeepSeek tile hit its 16k limit and its walls got no vote at all."""
+    try:
+        return ask_ids(ids)
+    except llm.AnswerCutOff:
+        if len(ids) < 2 * min_ids:
+            raise
+    half = len(ids) // 2
+    (a, ua), (b, ub) = ask_split(ask_ids, ids[:half], min_ids), ask_split(ask_ids, ids[half:], min_ids)
+    usage = {"model": ua.get("model") or ub.get("model"),
+             "input_tokens": ua.get("input_tokens", 0) + ub.get("input_tokens", 0),
+             "output_tokens": ua.get("output_tokens", 0) + ub.get("output_tokens", 0)}
+    return {"walls": (a.get("walls") or []) + (b.get("walls") or [])}, usage
+
+
 def mock_answer(provider: str, walls: list[dict], ids: list[int], types: list[Classification]) -> tuple[dict, dict]:
     """AI_MOCK: plausible, slightly different answers per provider, so the review flow can be tried."""
     tags = [c.tag for c in types if c.tag]
@@ -299,6 +316,24 @@ def _decide(w: dict, votes: list[dict]) -> tuple[str, str, str | None]:
     return "wall", ("Tag on drawing, AI agrees" if geo_type else "All models agree"), geo_type or ai_type
 
 
+def _checker_decides(w: dict, v: dict, verdict: str, why: str, cid: str | None) -> tuple[str, str, str | None]:
+    """The second-look model alone decides when it is at least medium sure. Measured on a 117-wall sheet
+    against an estimator's takeoff: round 1 (DeepSeek) said "drywall wall" on all 61 walls left unsure,
+    while Claude's medium/high "not a wall" was right 9 times in 10. Letting the checker settle took 15
+    walls out of review, 12 correctly, with the auto "wall" precision unchanged at 90%. A low-confidence
+    checker, or a type that contradicts the printed tag, stays in review."""
+    if v["confidence"] not in ("medium", "high"):
+        return verdict, why, cid
+    geo = w.get("classification_id")
+    if not v["is_wall"]:
+        return "not_wall", "checker is sure it is not a wall", None
+    if not v["is_drywall"]:
+        return "not_drywall", "checker is sure it is not drywall", geo
+    if geo and v["type_id"] and v["type_id"] != geo:
+        return verdict, why, cid
+    return "wall", "checker is sure it is a drywall wall", geo or v["type_id"]
+
+
 # ------------------------------------------------------------------ job
 
 def run_check(run: AiRun, db) -> None:
@@ -337,7 +372,8 @@ def run_check(run: AiRun, db) -> None:
         png, chunk, prompt = job
         if settings.ai_mock:
             return mock_answer(provider, walls, chunk, types)
-        return ask(provider, png, prompt, chunk, types, claude_model)
+        return ask_split(lambda ids: ask(provider, png, _prompt(sheet, walls, ids, types, 1) if ids != chunk
+                                          else prompt, ids, types, claude_model), chunk)
 
     def account(p: str, usage: dict):
         models[p] = usage.get("model", p)
@@ -379,10 +415,10 @@ def run_check(run: AiRun, db) -> None:
 
     # Round 2: Claude looks only at the walls round 1 left for review.
     esc = escalation_model()
-    # Second look for every unsure wall, and for any rejection that rests on a single cheap model:
-    # dropping a real wall loses quantity, so one model's "no" is not enough on its own.
-    unsure = [d["index"] for d in decisions if d["verdict"] == "review"
-              or (d["verdict"] in ("not_wall", "not_drywall") and len(d["votes"]) < 2)]
+    # Second look for every unsure wall, and for any verdict that rests on a single cheap model, either way:
+    # dropping a real wall loses quantity, and accepting a fake one adds it. Measured on a 117-wall sheet:
+    # all 14 walls wrongly accepted had only DeepSeek's "high" vote, which it gives to almost any two lines.
+    unsure = [d["index"] for d in decisions if d["verdict"] == "review" or len(d["votes"]) < 2]
     escalated = 0
     if esc and unsure and "claude" not in who:
         jobs2 = []
@@ -399,6 +435,9 @@ def run_check(run: AiRun, db) -> None:
             # Decide again on every vote: round-1 models plus Claude, same agreement rules.
             verdict, why, cid = _decide(walls[i], d["votes"])
             checker = models.get("claude", esc)
+            if verdict == "review" and new_vote:
+                # The second look is the tie-breaker: a confident checker settles it even against round 1.
+                verdict, why, cid = _checker_decides(walls[i], new_vote[0], verdict, why, cid)
             if verdict != "review":
                 escalated += 1
                 d["verdict"], d["classification_id"] = verdict, cid
@@ -428,7 +467,7 @@ def run_check(run: AiRun, db) -> None:
     # Step 2: Ground & locate tags on sheet if seeds not already linked
     tag_map = {c.tag.strip().lower(): c.id for c in types if c.tag and c.tag.strip() and c.id in drywall_ids}
     if not seeds and tag_map:
-        from app.services.detection.wall_detect import tag_result_walls, page_words
+        from app.services.detection.wall_detect import tag_result_walls, filtered_tag_words
         from app.services.documents.ocr import as_points, sheet_ocr
         from app.models import PlanFile
         import fitz
@@ -437,7 +476,8 @@ def run_check(run: AiRun, db) -> None:
         if plan_file and plan_file.path:
             try:
                 with fitz.open(plan_file.path) as doc:
-                    words = page_words(doc[sheet.page_index], sheet.dpi / 72)
+                    # Grid bubbles, callouts and other symbols are dropped (tag_symbols.py).
+                    words, _ = filtered_tag_words(doc[sheet.page_index], sheet.dpi / 72, tag_map)
             except Exception:
                 pass
         if not words and sheet.image_path:

@@ -15,6 +15,7 @@ Lengths and geometry always come from the vector segments, never hallucinated by
 
 import base64
 import math
+from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image, ImageDraw
 
@@ -24,6 +25,7 @@ from app.services.ai import llm
 from app.services.ai.ai_tasks import CONFIDENCE, _obj
 from app.services.ai.wall_ai import PER_TILE, SEND_PX, _png, draw_tile, plan_tiles
 
+AUDIT_BATCH = 8  # traces per Gemini audit call
 TRACE_REACH_FT = 25  # how far around a tag to show segments; longer runs continue on the next seed
 
 # Claude Drafter schema: traces continuous wall run and extent boundaries from tag anchor
@@ -207,16 +209,22 @@ def trace(img: Image.Image, sheet: Sheet, walls: list[dict], seeds: list[int], t
             )
             gem, gem_model = {}, "gemini"
             if listing and bool(settings.gemini_api_key):
-                try:
-                    data_gem, usage_gem = _ask_gemini(
-                        png,
-                        GEMINI_PROMPT.format(sheet=sheet_name, traces=listing)
-                    )
-                    account("gemini", usage_gem)
-                    gem_model = usage_gem.get("model", "gemini")
-                    gem = {a["n"]: a for a in data_gem.get("walls", []) if isinstance(a, dict) and a.get("n") in chunk}
-                except llm.AIError as e:
-                    errors["gemini"] = str(e)
+                # A few traces per call: one call with all 39 tags of a sheet was too much to audit at once.
+                drafted = [s for s in chunk if s in cla]
+                lines = dict(zip(drafted, listing.split("\n")))
+                parts = [drafted[k:k + AUDIT_BATCH] for k in range(0, len(drafted), AUDIT_BATCH)]
+                with ThreadPoolExecutor(max_workers=4) as pool:  # each audit call takes about a minute
+                    futures = [(part, pool.submit(_ask_gemini, png, GEMINI_PROMPT.format(
+                        sheet=sheet_name, traces="\n".join(lines[s] for s in part)))) for part in parts]
+                    for part, fut in futures:
+                        try:
+                            data_gem, usage_gem = fut.result()
+                        except llm.AIError as e:
+                            errors["gemini"] = str(e)
+                            continue
+                        account("gemini", usage_gem)
+                        gem_model = usage_gem.get("model", "gemini")
+                        gem.update({a["n"]: a for a in data_gem.get("walls", []) if isinstance(a, dict) and a.get("n") in part})
 
         for s in chunk:
             if s in cla:

@@ -17,6 +17,10 @@ class AIError(Exception):
     """A user-facing AI failure (bad key, rate limit, refusal...)."""
 
 
+class AnswerCutOff(AIError):
+    """The model hit its output limit before finishing. Asking about fewer items at once fixes it."""
+
+
 def api_key() -> str:
     """The Anthropic key the client is built with: the environment first, then settings."""
     return os.environ.get("ANTHROPIC_API_KEY") or settings.anthropic_api_key
@@ -93,7 +97,7 @@ def extract_json(system: str, content: list[dict], schema: dict, max_tokens: int
     if resp.stop_reason == "refusal":
         raise AIError("The model declined to read this region.")
     if resp.stop_reason == "max_tokens":
-        raise AIError("The answer was too long and got cut off. Try a smaller region.")
+        raise AnswerCutOff("The answer was too long and got cut off. Try a smaller region.")
     text = next((b.text for b in resp.content if b.type == "text"), None)
     if not text:
         raise AIError("The model returned no answer.")

@@ -90,3 +90,13 @@ def test_drywall_types_middle_probability_stays_undecided(monkeypatch):
                             is_drywall=None, drywall_prob=None)
     drywall_types.decide([vague], "me@example.com")  # mock gives 0.5: no board words, no masonry words
     assert vague.is_drywall is None and vague.drywall_prob == 0.5
+
+
+def test_gemini_gets_a_thinking_level(monkeypatch):
+    """Without one, Gemini spent the whole output budget thinking and returned no audit."""
+    from app.services.ai import vision_providers as vp
+
+    monkeypatch.setattr(vp.settings, "gemini_thinking_level", "low")
+    assert vp.gemini_generation_config() == {"max_output_tokens": 16000, "thinking_level": "low"}
+    monkeypatch.setattr(vp.settings, "gemini_thinking_level", "")
+    assert "thinking_level" not in vp.gemini_generation_config()

@@ -22,6 +22,14 @@ failure. Install `requirements-dev.txt` first (pytest, pytest-cov).
   (`evals/fixtures.py`: the seed's demo plan as vector and as a 2 degree tilted scan). Real client sheets
   live in `data/benchmark/golden/` (git-ignored) and are skipped on machines that don't have them.
 - Limits: tolerances in each golden file, minimums in `evals/thresholds.json`.
+- **markups** (two-part eval against an estimator, needs client data):
+  `python scripts/eval_walls_vs_markups.py <plan-set-slug> [A-101.00 ...]` reads the legend on each
+  marked-up sheet (one colour per wall type, `evals/markup_truth.py`), aligns the markup onto the plan
+  sheet and scores the app's vector detection with printed tags. **Geometry**: precision and recall by
+  length, false and missed LF. **Types**: on walls we found, coverage (typed) and accuracy (typed right),
+  per type. A check column puts the estimator's own legend total next to the truth we measured. Output:
+  `data/benchmark/eval/<slug>.md`, `.json` and an overlay per sheet (green typed right, orange found but
+  untyped or mistyped, red not in the takeoff).
 
 The AI layers (recorded model answers, live model runs) are not built yet.
 
@@ -38,6 +46,8 @@ Unit tests (`tests/test_*.py`, pytest) build their inputs in code: no PDFs, no n
 | `test_geometry.py` | Feet, square feet, counts; cutouts, bowties, bad points |
 | `test_pdf_text.py` | Garbled-font repair, scales, sheet number and title, scanned-page check |
 | `test_wall_ai.py` | AI check offline: votes to verdict, wall types, tiling, loose model JSON |
+| `test_markup_truth.py` | Markup truth for the two-part eval on synthetic images: legend rows (pastel swatches, notes beside the label, MR variants), per-type masks without area fills, geometry and type scores |
+| `test_tag_symbols.py` | Wall tag symbol filter on synthetic PDFs: grid bubbles (curved and polyline circles), detail callouts, symbol learned from lettered tags |
 | `test_wall_trace.py` | Drywall types from the legend (85% / 15% bands, hand decisions kept) and tag traces: Gemini/Claude outcomes, conflicts, vector lengths |
 | `test_evals_match.py` | The golden-sheet wall matcher |
 | `test_pricing.py` | AI call cost from published prices: known models, Haiku long prompts, DeepSeek peak hours, unknown model gives None |

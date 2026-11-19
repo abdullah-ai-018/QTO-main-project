@@ -161,7 +161,16 @@ Drywall types and tag traces (the estimator's flow, legend first):
    right after you accept a wall type legend. A choice you make by hand is never overwritten. Proof: the
    legend line, the probability and the model, saved on the wall type.
 2. **Tags on the sheet.** Detection reads the tags from the PDF text and attaches each to its nearest wall
-   (exact position, no model). Grid bubbles are ignored because they are not legend tags.
+   (exact position, no model). Only legend tags count, and the symbol around each one is checked
+   (`tag_symbols.py`): text in a small circle (grid bubble, door or section marker) and a number above a
+   sheet reference ("1" over "A-607.00", a detail callout) are dropped. When the sheet has lettered tags
+   ("6C", "A2"), their symbol (diamond, rectangle, hexagon) becomes the sheet's wall-tag symbol and a
+   digits-only tag outside it is dropped (keynote boxes, schedule cells). The run's stats show
+   `tag_candidates`, `tag_dropped`, `tag_dropped_why` and `tag_symbol`. Scanned sheets (OCR) skip this.
+   **Scope from tags:** when a sheet has at least 10 tagged walls, the tagged walls teach the sheet's drywall thicknesses. An untagged wall more than 1 in away from all of
+   them, or an untagged run over 30 ft, is moved to the reviewable "rejected" list (`tag_scope_removed`).
+   Measured with the markup eval on three plan sets: precision 31-41% to 53-59%, recall 94-97%. Sheets
+   with only a few tags keep every wall.
 3. **Trace (Gemini) and check (Claude).** During the AI wall check, for every tag of a drywall type, Gemini
    sees the nearby segments numbered and lists the segments that form that tag's wall, end to end (stops at
    doors, other tags, a type change). Claude sees the same image and agrees, corrects it, or is unsure.

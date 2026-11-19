@@ -11,11 +11,13 @@ All geometry below is in sheet-image pixels; `ppf` (pixels per foot) converts to
 
 import math
 import statistics
+from collections import Counter
 from dataclasses import dataclass, field
 
 import fitz
 
 from app.services.detection.detect_stats import validate_stats
+from app.services.detection.tag_symbols import tag_words
 from app.services.documents.pdf_processing import fix_text
 
 ANGLE_BUCKET_DEG = 0.5
@@ -680,8 +682,68 @@ def detect(page: fitz.Page, dpi: float, ppf: float, rect_px: list[float] | None 
             or (w.meta["stroke"] >= min_pen_pt and w.meta.get("lum", 0) <= max_pen_lum)]
     stats["scope_filtered"] = len(walls) - len(kept)
     walls = kept
-    stats["tagged"] = attach_tags(walls, page_words(page, scale), tag_map or {}, ppf) if tag_map else 0
+    stats["tagged"] = 0
+    if tag_map:
+        words, ts = filtered_tag_words(page, scale, tag_map)
+        stats.update(ts)
+        stats["tagged"] = attach_tags(walls, words, tag_map, ppf)
+        walls = scope_by_tags(walls, ppf, stats)
     return to_result(walls, ppf, stats, "vector")
+
+
+# Scope from the sheet's own tags. Measured with the two-part markup eval (scripts/eval_walls_vs_markups.py)
+# on three plan sets with estimator markups: precision 31-41% -> 53-59%, recall kept at 94-97%. Fixed
+# thresholds did not carry across projects (a 10 in cut lost 12% recall on one set, a 30 ft cut 23% on
+# another before tags were used); learning the drywall thickness from the tagged walls of each sheet did.
+SCOPE_THK_TOL_IN = 1.0     # an untagged wall this far from every tagged-wall thickness is not drywall
+SCOPE_MIN_SHARE = 0.05     # a thickness counts once tagged walls of it reach this share of tagged LF
+SCOPE_MAX_UNTAGGED_FT = 30.0  # longer untagged runs are exterior, property or grid lines
+# Enough tags to learn from. Real tagged sheets had 14-72 tagged walls; a sheet that tags only a few walls
+# ("all partitions type A unless noted", the demo plan with 3 tags, a key-notes sheet with 4) would teach a
+# wrong thickness and lose real walls, so the rule stays off there. A share-of-length minimum was tried and
+# dropped: the whole sheet's length includes site, notes and title block lines, so it switched the rule off
+# on every real sheet.
+SCOPE_MIN_TAGGED = 10
+
+
+def scope_by_tags(walls: list[Wall], ppf: float, stats: dict) -> list[Wall]:
+    """Drop untagged walls that do not look like this sheet's tagged drywall walls. Only when the sheet
+    has at least SCOPE_MIN_TAGGED tagged walls: otherwise every wall is kept. Dropped walls go
+    to the reviewable rejected list ("thickness_not_like_tagged", "long_untagged")."""
+    tagged = [w for w in walls if w.tag]
+    lf: Counter = Counter()
+    for w in tagged:
+        lf[round(w.thickness / ppf * 12 * 2) / 2] += (w.t1 - w.t0) / ppf
+    total = sum(lf.values())
+    if len(tagged) < SCOPE_MIN_TAGGED:
+        return walls
+    modes = [t for t, v in lf.items() if v >= SCOPE_MIN_SHARE * total]
+    if not modes:
+        return walls
+    kept, removed = [], []
+    for w in walls:
+        if w.tag:
+            kept.append(w)
+            continue
+        thk = w.thickness / ppf * 12
+        if all(abs(thk - m) > SCOPE_THK_TOL_IN for m in modes):
+            removed.append((w, "thickness_not_like_tagged"))
+        elif (w.t1 - w.t0) / ppf >= SCOPE_MAX_UNTAGGED_FT:
+            removed.append((w, "long_untagged"))
+        else:
+            kept.append(w)
+    stats["tag_scope_removed"] = len(removed)
+    stats["tag_scope_removed_lf"] = round(sum((w.t1 - w.t0) / ppf for w, _ in removed), 1)
+    stats.setdefault("rejected", []).extend(removed)
+    return kept
+
+
+def filtered_tag_words(page: fitz.Page, scale: float, tag_map: dict[str, str]):
+    """Tag words that pass the symbol filter (tag_symbols.py), and stats for the run."""
+    words, st = tag_words(page, scale, set(tag_map), _tag_key, fix_text)
+    why = ", ".join(f"{k}:{v}" for k, v in sorted(st["dropped"].items()))
+    return words, {"tag_candidates": st["candidates"], "tag_dropped": st["candidates"] - st["kept"],
+                   "tag_dropped_why": why, "tag_symbol": st["symbol"] or ""}
 
 
 def to_result(walls: list[Wall], ppf: float, stats: dict, source: str) -> dict:

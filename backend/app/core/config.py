@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     # Second opinion for the AI wall check. Optional: without a key only Claude checks walls.
     gemini_api_key: str = ""
     gemini_model: str = "gemini-4-hydrogen"  # served through the Interactions API
+    # How hard Gemini thinks before answering ("low" | "medium" | "high", empty = model default). On the
+    # default the wall audit spent all 16k-32k output tokens thinking and never answered; "low" answers.
+    gemini_thinking_level: str = "low"
     deepseek_api_key: str = ""
     deepseek_model: str = "deepseek-flash"
     typesafe_api_key: str = ""  # Jev decision model
