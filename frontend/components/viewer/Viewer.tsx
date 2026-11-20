@@ -2,14 +2,26 @@
 
 import type Konva from "konva";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Circle, Image as KImage, Layer, Line, Shape, Stage, Text } from "react-konva";
+import { Circle, Group, Image as KImage, Layer, Line, Rect, Shape, Stage, Text } from "react-konva";
 import Icon from "@/components/layout/Icon";
 import { dist, formatQty, polygonArea, polylineLength } from "@/lib/geometry";
 import type { Classification, Point, TakeoffItem } from "@/lib/types";
 
-export type Tool = "select" | "pan" | "linear" | "area" | "count" | "calibrate" | "region" | "cutout";
+export type Tool = "select" | "pan" | "linear" | "area" | "count" | "calibrate" | "cutout";
 
-const rectPoints = (a: Point, b: Point) => [a[0], a[1], b[0], a[1], b[0], b[1], a[0], b[1]];
+export interface WallOverlay {
+  id: string;
+  tag: string | null;
+  color: string | null;
+  box?: [number, number, number, number] | null;
+  kind?: string;
+  detection: Point[][];
+  boundaries: Point[][];
+  flagged: boolean;
+  removed: boolean;
+}
+
+export const DETECTION_COLOR = "#00b333";
 
 const SNAP_PX = 10; // screen pixels
 const MIN_SCALE = 0.02;
@@ -29,19 +41,15 @@ interface Props {
   onCreate: (points: Point[]) => void;
   onDelete: (id: string) => void;
   onCalibrate: (pixelLength: number) => void;
-  onRegion: (rect: [number, number, number, number]) => void;
-  region: [number, number, number, number] | null; // a picked region to keep highlighted
   fitSignal: number;
-  /** Phase 3: walls found by detection, shown for review. Click one to skip/include it. */
-  detected?: { points: Point[]; color: string; excluded: boolean; flag?: boolean; label?: string }[];
-  onToggleDetected?: (index: number) => void;
+  wallOverlays: WallOverlay[];
+  showDetections: boolean;
+  showAnnotations: boolean;
+  selectedWallId: string | null;
+  selectWall?: (id: string | null) => void;
+  focusWall?: { at: Point } | null;
   /** A point to highlight, e.g. where a wall's tag was found (proof). */
   marker?: Point | null;
-  /** Rooms and doors found by detection, shown for review. Click one to skip/include it. */
-  detectedRooms?: { points: Point[]; color: string; excluded: boolean; label?: string }[];
-  onToggleRoom?: (index: number) => void;
-  detectedDoors?: { point: Point; color: string; excluded: boolean; label?: string }[];
-  onToggleDoor?: (index: number) => void;
   /** Select tool: drag corners, drag a mid-point to add a corner, Alt+click a corner to remove it. */
   onUpdate?: (id: string, patch: { points?: Point[]; holes?: Point[][] }) => void;
   /** Cutout tool: a polygon to cut out of the selected area. */
@@ -102,6 +110,7 @@ export default function Viewer(props: Props) {
     const i = new window.Image();
     i.onload = () => setImg(i);
     i.src = imageUrl;
+    return () => { i.onload = null; };
   }, [imageUrl]);
 
   const fit = useCallback(() => {
@@ -129,11 +138,18 @@ export default function Viewer(props: Props) {
     setView({ scale: s, x: size.w / 2 - props.marker[0] * s, y: size.h / 2 - props.marker[1] * s });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.marker, img, size.w]);
+  useEffect(() => {
+    if (!props.focusWall || !img || !width || !size.w) return;
+    const [x, y] = props.focusWall.at;
+    const s = Math.max(view.scale, Math.min(size.w / width, size.h / height) * 2.5);
+    setView({ scale: s, x: size.w / 2 - x * s, y: size.h / 2 - y * s });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.focusWall, img]);
 
   // Drop the unfinished shape when the tool changes.
   useEffect(() => setDraft([]), [tool, active?.id]);
 
-  const drawing = tool === "linear" || tool === "area" || tool === "calibrate" || tool === "region" || tool === "cutout";
+  const drawing = tool === "linear" || tool === "area" || tool === "calibrate" || tool === "cutout";
   const polyTool = tool === "area" || tool === "cutout";
 
   // Read the latest draft even from handlers created before the last render.
@@ -163,7 +179,10 @@ export default function Viewer(props: Props) {
       if (e.key === "Enter") finish();
       if (e.key === "Escape") {
         if (draft.length) setDraft([]);
-        else props.onSelect(null);
+        else {
+          props.onSelect(null);
+          props.selectWall?.(null);
+        }
       }
       if (e.key === "Backspace" || e.key === "Delete") {
         if (draft.length) setDraft((d) => d.slice(0, -1));
@@ -240,7 +259,10 @@ export default function Viewer(props: Props) {
     const stage = e.target.getStage();
     if (!stage) return;
     if (tool === "select") {
-      if (e.target === stage) props.onSelect(null);
+      if (e.target === stage) {
+        props.onSelect(null);
+        props.selectWall?.(null);
+      }
       return;
     }
     const pt = pointerToImage(stage);
@@ -259,17 +281,6 @@ export default function Viewer(props: Props) {
 
     if (tool === "count") {
       props.onCreate([pt]);
-      return;
-    }
-    if (tool === "region") {
-      if (draft.length === 0) setDraft([pt]);
-      else {
-        const a = draft[0];
-        setDraft([]);
-        if (Math.abs(a[0] - pt[0]) > 10 && Math.abs(a[1] - pt[1]) > 10) {
-          props.onRegion([Math.min(a[0], pt[0]), Math.min(a[1], pt[1]), Math.max(a[0], pt[0]), Math.max(a[1], pt[1])]);
-        }
-      }
       return;
     }
     if (tool === "calibrate") {
@@ -298,9 +309,7 @@ export default function Viewer(props: Props) {
   // ---------- HUD text ----------
   let hud = "";
   const preview: Point[] = cursor && draft.length ? [...draft, cursor] : draft;
-  if (tool === "region") {
-    hud = draft.length ? "Click the opposite corner of the legend or schedule" : "AI Read: click one corner of a wall type legend or door schedule";
-  } else if (tool === "calibrate") {
+  if (tool === "calibrate") {
     hud = draft.length ? "Click the second point of a known length" : "Calibrate: click the first point of a known length (e.g. a dimension line)";
   } else if (tool === "linear") {
     hud = draft.length
@@ -320,7 +329,12 @@ export default function Viewer(props: Props) {
 
   const selected = items.find((i) => i.id === selectedId);
   const cursorStyle = space || tool === "pan" ? "grab" : tool === "select" ? "default" : "crosshair";
-  const color = tool === "calibrate" ? "#ef4444" : tool === "region" ? "#7c3aed" : tool === "cutout" ? "#111827" : active?.color || "#2563eb";
+  const color = tool === "calibrate" ? "#ef4444" : tool === "cutout" ? "#111827" : active?.color || "#2563eb";
+  const selectOverlay = (id: string) => (e: Konva.KonvaEventObject<MouseEvent>) => {
+    if (!props.selectWall || tool !== "select" || space || e.evt.button !== 0) return;
+    e.cancelBubble = true;
+    props.selectWall(id);
+  };
 
   return (
     <div ref={wrapRef} className="canvas-wrap" style={{ cursor: cursorStyle }}>
@@ -432,65 +446,81 @@ export default function Viewer(props: Props) {
           </Layer>
         )}
 
-        {props.detectedRooms && (
-          <Layer>
-            {props.detectedRooms.map((r, i) => (
-              <Line key={`r${i}`} points={r.points.flat()} closed stroke={r.excluded ? "#9ca3af" : r.color}
-                strokeWidth={sw(r.excluded ? 2 : 3)} fill={r.excluded ? "#9ca3af22" : `${r.color}35`}
-                dash={[sw(10), sw(6)]}
-                onClick={(e) => {
-                  if (!props.onToggleRoom || tool !== "select") return;
-                  e.cancelBubble = true;
-                  props.onToggleRoom(i);
-                }} />
-            ))}
-            {props.detectedRooms.map((r, i) => r.label && (
-              <Text key={`rl${i}`} text={r.label} listening={false} fontSize={sw(13)} fill={r.excluded ? "#6b7280" : "#111"}
-                x={Math.min(...r.points.map((p) => p[0])) + sw(8)} y={Math.min(...r.points.map((p) => p[1])) + sw(8)} />
+        {props.showDetections && props.wallOverlays.length > 0 && (
+          <Layer listening={!!props.selectWall && tool === "select"}>
+            {props.wallOverlays.map((wall) => {
+              const box = wall.box;
+              const selected = props.selectedWallId === wall.id;
+              const opacity = wall.removed && !selected ? 0.45 : 0.95;
+              return (
+                <Group key={wall.id} opacity={opacity} onClick={selectOverlay(wall.id)}>
+                  {wall.detection.map((path, index) => (
+                    <Line key={index} points={path.flat()} stroke={DETECTION_COLOR} strokeWidth={sw(selected ? 6 : 4)}
+                      hitStrokeWidth={sw(14)} lineCap="round" lineJoin="round" />
+                  ))}
+                  {!wall.detection.length && box && wall.kind === "tag_callout" && (() => {
+                    const pad = sw(3);
+                    const x = box[0] - pad, y = box[1] - pad;
+                    const w = box[2] - box[0] + pad * 2, h = box[3] - box[1] + pad * 2;
+                    const m = sw(selected ? 20 : 17); // dark-green marker, attached at the box's top-right corner
+                    const mx = x + w - m * 0.35, my = y - m * 0.65;
+                    return (
+                      <>
+                        <Rect x={x} y={y} width={w} height={h} cornerRadius={sw(2)}
+                          fill="#86efac33" stroke="#4ade80" strokeWidth={sw(selected ? 3 : 2)} hitStrokeWidth={sw(10)} />
+                        <Rect x={mx} y={my} width={m} height={m} cornerRadius={sw(3)}
+                          fill={DETECTION_COLOR} stroke="#14532d" strokeWidth={sw(1.5)} />
+                        {/* tag glyph: rotated label shape with a punched hole */}
+                        <Line points={[mx + m * 0.22, my + m * 0.42, mx + m * 0.5, my + m * 0.14, mx + m * 0.82, my + m * 0.14,
+                          mx + m * 0.82, my + m * 0.46, mx + m * 0.54, my + m * 0.78]} closed fill="#ffffff"
+                          stroke="#ffffff" strokeWidth={sw(0.5)} lineJoin="round" />
+                        <Circle x={mx + m * 0.66} y={my + m * 0.3} radius={m * 0.07} fill={DETECTION_COLOR} />
+                      </>
+                    );
+                  })()}
+                  {!wall.detection.length && box && wall.kind !== "tag_callout" && (
+                    <Circle x={(box[0] + box[2]) / 2} y={(box[1] + box[3]) / 2}
+                      radius={sw(selected ? 9 : 6)} fill={DETECTION_COLOR}
+                      stroke="#ffffff" strokeWidth={sw(2)} hitStrokeWidth={sw(16)} />
+                  )}
+                </Group>
+              );
+            })}
+          </Layer>
+        )}
+
+        {props.showAnnotations && props.wallOverlays.some((wall) => wall.boundaries.length > 0 && !wall.removed) && (
+          <Layer listening={!!props.selectWall && tool === "select"}>
+            {props.wallOverlays.filter((wall) => !wall.removed && wall.color).map((wall) => (
+              <Group key={wall.id} onClick={selectOverlay(wall.id)}>
+                {wall.boundaries.map((boundary, index) => (
+                  <Line key={index} points={boundary.flat()} stroke={wall.color!}
+                    strokeWidth={sw(props.selectedWallId === wall.id ? 5 : 3)} hitStrokeWidth={sw(13)}
+                    lineCap="round" lineJoin="round" />
+                ))}
+              </Group>
             ))}
           </Layer>
         )}
 
-        {props.detectedDoors && (
-          <Layer>
-            {props.detectedDoors.map((d, i) => (
-              <Circle key={`d${i}`} x={d.point[0]} y={d.point[1]} radius={sw(9)}
-                fill={d.excluded ? "#e5e7eb" : d.color} stroke={d.excluded ? "#9ca3af" : "#fff"} strokeWidth={sw(2)}
-                opacity={d.excluded ? 0.7 : 0.95}
-                onClick={(e) => {
-                  if (!props.onToggleDoor || tool !== "select") return;
-                  e.cancelBubble = true;
-                  props.onToggleDoor(i);
-                }} />
-            ))}
-            {props.detectedDoors.map((d, i) => d.label && !d.excluded && (
-              <Text key={`dl${i}`} text={d.label} listening={false} fontSize={sw(11)} fill="#111"
-                x={d.point[0] + sw(11)} y={d.point[1] - sw(6)} />
-            ))}
-          </Layer>
-        )}
-
-        {props.detected && (
-          <Layer>
-            {/* Walls the AI wants a human to look at get an orange halo under them. */}
-            {props.detected.map((d, i) => d.flag && (
-              <Line key={`f${i}`} points={d.points.flat()} stroke="#f59e0b" strokeWidth={sw(16)} opacity={0.45}
-                lineCap="round" listening={false} />
-            ))}
-            {props.detected.map((d, i) => (
-              <Line key={i} points={d.points.flat()} stroke={d.excluded ? "#9ca3af" : d.color}
-                strokeWidth={sw(d.excluded ? 3 : 6)} opacity={d.excluded ? 0.5 : 0.9}
-                dash={d.excluded ? [sw(4), sw(6)] : [sw(14), sw(6)]} lineCap="round" hitStrokeWidth={sw(16)}
-                onClick={(e) => {
-                  if (!props.onToggleDetected || tool !== "select") return;
-                  e.cancelBubble = true;
-                  props.onToggleDetected(i);
-                }} />
-            ))}
-            {props.detected.map((d, i) => d.label && (
-              <Text key={`t${i}`} text={d.label} listening={false} fontSize={sw(14)} fontStyle="bold" fill="#b45309"
-                x={(d.points[0][0] + d.points[1][0]) / 2 + sw(6)} y={(d.points[0][1] + d.points[1][1]) / 2 + sw(6)} />
-            ))}
+        {(props.showDetections || props.showAnnotations) && props.wallOverlays.length > 0 && (
+          <Layer listening={false}>
+            {props.wallOverlays.map((wall) => {
+              const selected = props.selectedWallId === wall.id;
+              const canHighlight = props.showDetections || (props.showAnnotations && wall.boundaries.length && !wall.removed);
+              if (!canHighlight || (!selected && !(props.selectWall && wall.flagged && !wall.removed))) return null;
+              const anchor = props.showAnnotations && !wall.removed ? wall.boundaries[0]?.[0] : null;
+              const at = anchor ?? wall.detection[0]?.[0] ?? (wall.box ? [wall.box[0], wall.box[1]] : null);
+              if (!at) return null;
+              return (
+                <Group key={wall.id} x={at[0]} y={at[1]}>
+                  <Circle radius={sw(selected ? 7 : 5)} stroke={wall.flagged ? "#8b4a05" : "#164559"}
+                    fill={wall.flagged ? "#ffdf87" : "#e5f6fb"} strokeWidth={sw(2)} />
+                  {selected && <Text x={sw(11)} y={sw(-9)} text={wall.tag || "Unassigned"} fontSize={sw(14)}
+                    fontStyle="bold" fill="#153a49" stroke="#fff" strokeWidth={sw(0.45)} />}
+                </Group>
+              );
+            })}
           </Layer>
         )}
 
@@ -499,15 +529,7 @@ export default function Viewer(props: Props) {
             <Circle x={props.marker[0]} y={props.marker[1]} radius={sw(18)} stroke="#7c3aed" strokeWidth={sw(3)}
               fill="#7c3aed22" />
           )}
-          {props.region && (
-            <Line points={rectPoints([props.region[0], props.region[1]], [props.region[2], props.region[3]])} closed
-              stroke="#7c3aed" strokeWidth={sw(3)} fill="#7c3aed22" dash={[sw(10), sw(6)]} />
-          )}
-          {tool === "region" && draft.length === 1 && cursor && (
-            <Line points={rectPoints(draft[0], cursor)} closed stroke="#7c3aed" strokeWidth={sw(2)}
-              fill="#7c3aed18" dash={[sw(8), sw(5)]} />
-          )}
-          {tool !== "region" && preview.length > 0 && (
+          {preview.length > 0 && (
             <Line points={preview.flat()} stroke={color} strokeWidth={sw(3)}
               closed={polyTool && preview.length >= 3}
               fill={tool === "area" ? `${color}30` : tool === "cutout" ? "#ffffffaa" : undefined}
@@ -525,7 +547,7 @@ export default function Viewer(props: Props) {
         </Layer>
       </Stage>
 
-      {!ppf && tool !== "calibrate" && tool !== "region" && img && <div className="banner">This sheet has no scale. Pick one from the scale menu or use Calibrate.</div>}
+      {!ppf && tool !== "calibrate" && img && <div className="banner">This sheet has no scale. Pick one from the scale menu or use Calibrate.</div>}
       {(tool === "count" || tool === "linear" || tool === "area") && !active && (
         <div className="banner">Pick a condition on the right first.</div>
       )}

@@ -15,10 +15,11 @@ from app.services.documents.ocr import sheet_ocr, title_block_info
 
 log = logging.getLogger(__name__)
 THUMB_PX = 400
+TEXT_FLAGS = fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES
 
 # 1/8" = 1'-0"   3/16"=1'-0"   1 1/2" = 1'-0"   1" = 1'
 ARCH_SCALE = re.compile(
-    r"(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)\s*(?:\"|”|''|in\b)\s*=\s*1\s*(?:'|’|ft\b)\s*(?:-?\s*0\s*(?:\"|”)?)?",
+    r"(\d+[^\S\r\n]+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)\s*(?:\"|”|''|in\b)\s*=\s*1\s*(?:'|’|ft\b)\s*(?:-?\s*0\s*(?:\"|”)?)?",
     re.IGNORECASE,
 )
 # 1" = 20'  (engineering / site scales)
@@ -64,7 +65,7 @@ def fix_text(s: str, inline: bool = False) -> str:
 def page_text(page: "fitz.Page") -> str:
     """All text on a page, one line per PDF text line, with garbled spans repaired span by span."""
     lines = []
-    for block in page.get_text("dict").get("blocks", []):
+    for block in page.get_text("dict", flags=TEXT_FLAGS).get("blocks", []):
         for line in block.get("lines", []):
             lines.append("".join(fix_text(sp["text"], inline=True) for sp in line.get("spans", [])))
     return "\n".join(lines)
@@ -72,14 +73,15 @@ def page_text(page: "fitz.Page") -> str:
 
 def _to_inches(text: str) -> float:
     text = text.strip()
-    if " " in text:
-        whole, frac = text.split()
+    parts = text.split()
+    if len(parts) == 2:
+        whole, frac = parts
         return float(int(whole) + Fraction(frac))
     return float(Fraction(text)) if "/" in text else float(text)
 
 
-def detect_scale(text: str) -> tuple[str, float] | None:
-    """Return (label, paper inches per real foot) for the most common scale on the page."""
+def printed_scales(text: str) -> list[tuple[str, float]]:
+    """Read expressly printed scales as (label, paper inches per real foot)."""
     found: list[tuple[str, float]] = []
     for m in ARCH_SCALE.finditer(text):
         try:
@@ -90,7 +92,18 @@ def detect_scale(text: str) -> tuple[str, float] | None:
             found.append((f'{m.group(1)}" = 1\'-0"', inches))
     for m in ENG_SCALE.finditer(text):
         feet = int(m.group(1))
-        found.append((f"1\" = {feet}'", 1 / feet))
+        if feet:
+            found.append((f"1\" = {feet}'", 1 / feet))
+    for m in re.finditer(r"\bscale\s*[:=]?\s*1\s*:\s*(\d{1,4})(?![\d.:])", text, re.I):
+        ratio = int(m.group(1))
+        if ratio > 1:
+            found.append((f"1:{ratio}", 12 / ratio))
+    return found
+
+
+def detect_scale(text: str) -> tuple[str, float] | None:
+    """Return the most frequent candidate for the editable upload default."""
+    found = printed_scales(text)
     if not found:
         return None
     return Counter(found).most_common(1)[0][0]
@@ -101,7 +114,7 @@ def guess_sheet_info(page: "fitz.Page") -> tuple[str, str]:
     w, h = page.rect.width, page.rect.height  # visible (rotated) size
     rot = page.rotation_matrix  # text coordinates are unrotated; map them to the visible sheet
     spans = []
-    for block in page.get_text("dict").get("blocks", []):
+    for block in page.get_text("dict", flags=TEXT_FLAGS).get("blocks", []):
         for line in block.get("lines", []):
             for span in line.get("spans", []):
                 t = fix_text(span["text"], inline=True).strip()
@@ -136,6 +149,65 @@ def _render(page: "fitz.Page", out_path: str, max_px: int, dpi: float) -> tuple[
     return pix.width, pix.height, zoom * 72
 
 
+def _start_context_capture(db, plan: PlanFile, document: fitz.Document) -> bool:
+    file_id = plan.id
+    try:
+        from app.core.context_db import ContextSessionLocal, init_context_database
+        from app.services.context.store import ensure_document
+
+        if not init_context_database():
+            return False
+        if db.query(PlanFile.id).filter(PlanFile.id == file_id).with_for_update().scalar() is None:
+            db.rollback()
+            return False
+        with ContextSessionLocal() as context:
+            ensure_document(
+                context, document_id=plan.id, project_id=plan.project_id, filename=plan.filename,
+                page_count=plan.page_count, original_path=plan.path, metadata={
+                    "pdf": {key: str(value).replace("\x00", "") for key, value in (document.metadata or {}).items()
+                            if value is not None},
+                    "size_bytes": plan.size_bytes,
+                },
+            )
+            context.commit()
+        db.commit()
+        return True
+    except Exception:
+        db.rollback()
+        log.exception("Context indexing unavailable for PDF %s", file_id)
+        return False
+
+
+def _save_rendered_context(db, page: fitz.Page, sheet: Sheet, ocr_words: list[dict] | None) -> bool:
+    sheet_id, file_id = sheet.id, sheet.file_id
+    try:
+        from app.core.context_db import ContextSessionLocal
+        from app.services.context.extract import extract_page_context, page_context_metadata
+        from app.services.context.models import ContextPage
+        from app.services.context.store import save_page_context
+
+        try:
+            payload = extract_page_context(page, sheet, ocr_words=ocr_words, allow_ocr=False)
+        except Exception:
+            log.exception("Could not extract context for sheet %s", sheet_id)
+            payload = {**page_context_metadata(sheet), "status": "failed", "error": "PDF page context extraction failed."}
+        # Keep the source document present until the separate context transaction is committed.
+        if db.query(PlanFile.id).filter(PlanFile.id == file_id).with_for_update().scalar() is None:
+            db.rollback()
+            return False
+        with ContextSessionLocal() as context:
+            previous = context.get(ContextPage, sheet_id) if payload["status"] != "ready" else None
+            if previous is None or previous.status != "ready":
+                save_page_context(context, document_id=file_id, **payload)
+                context.commit()
+        db.commit()
+        return True
+    except Exception:
+        db.rollback()
+        log.exception("Could not write context for sheet %s. Remaining pages can be indexed separately.", sheet_id)
+        return False
+
+
 def process_file(file_id: str) -> None:
     db = SessionLocal()
     try:
@@ -147,12 +219,29 @@ def process_file(file_id: str) -> None:
 
         out_dir = os.path.join(settings.storage_dir, "projects", f.project_id, "sheets")
         os.makedirs(out_dir, exist_ok=True)
-        start_order = db.query(Sheet).filter(Sheet.project_id == f.project_id).count()
+        first = db.query(Sheet.sort_order, Sheet.page_index).filter_by(file_id=file_id).order_by(Sheet.page_index).first()
+        start_order = first.sort_order - first.page_index if first else db.query(Sheet).filter_by(project_id=f.project_id).count()
 
         with fitz.open(f.path) as doc:
             f.page_count = doc.page_count
             db.commit()
+            capture_context = _start_context_capture(db, f, doc)
             for i, page in enumerate(doc):
+                f = db.query(PlanFile).filter_by(id=file_id).populate_existing().with_for_update().one_or_none()
+                if f is None:
+                    return
+                existing = (db.query(Sheet).filter_by(file_id=file_id, page_index=i)
+                            .order_by(Sheet.created_at, Sheet.id).first())
+                if existing is not None:
+                    if not os.path.isfile(existing.image_path):
+                        _render(page, existing.image_path, max(existing.width, existing.height) + 1, existing.dpi)
+                    if not os.path.isfile(existing.thumb_path):
+                        _render(page, existing.thumb_path, THUMB_PX, 1000)
+                    f.pages_done = max(f.pages_done, i + 1)
+                    db.commit()
+                    if capture_context:
+                        capture_context = _save_rendered_context(db, page, existing, None)
+                    continue
                 sid = uid()
                 img = os.path.join(out_dir, f"{sid}.png")
                 thumb = os.path.join(out_dir, f"{sid}_thumb.png")
@@ -161,6 +250,7 @@ def process_file(file_id: str) -> None:
 
                 number, title = guess_sheet_info(page)
                 text = page_text(page)
+                words = None
                 if is_scanned(page, text):
                     # No text layer: read the sheet image with OCR (cached for wall tags and room names later).
                     try:
@@ -171,7 +261,7 @@ def process_file(file_id: str) -> None:
                     except Exception:  # noqa: BLE001 - OCR is a nice-to-have; never fail the upload on it
                         log.exception("OCR failed on page %s of %s", i + 1, f.filename)
                 scale = detect_scale(text)
-                db.add(Sheet(
+                sheet = Sheet(
                     id=sid,
                     project_id=f.project_id,
                     file_id=f.id,
@@ -187,12 +277,17 @@ def process_file(file_id: str) -> None:
                     pixels_per_foot=dpi * scale[1] if scale else None,
                     scale_source="detected" if scale else "none",
                     sort_order=start_order + i,
-                ))
-                f.pages_done = i + 1
+                )
+                db.add(sheet)
+                f.pages_done = max(f.pages_done, i + 1)
                 db.commit()
+                if capture_context:
+                    capture_context = _save_rendered_context(db, page, sheet, words)
 
-        f.status = "ready"
-        db.commit()
+        f = db.query(PlanFile).filter_by(id=file_id).populate_existing().with_for_update().one_or_none()
+        if f is not None:
+            f.status = "ready"
+            db.commit()
     except Exception as e:  # noqa: BLE001 - surface any failure to the user
         db.rollback()
         f = db.get(PlanFile, file_id)

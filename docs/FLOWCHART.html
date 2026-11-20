@@ -1,412 +1,69 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="utf-8" />
-<title>Drywall Takeoff — End-to-End Flow</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QTO wall workflow</title>
 <style>
-  :root{
-    --ink:#0f172a; --muted:#64748b; --line:#cbd5e1; --bg:#f6f8fb; --card:#ffffff;
-    --ui:#475569; --api:#2563eb; --work:#d97706; --geo:#16a34a;
-    --ai:#7c3aed; --human:#0d9488; --rule:#4f46e5; --out:#111827;
-  }
-  *{box-sizing:border-box}
-  body{
-    margin:0; background:var(--bg); color:var(--ink);
-    font:14px/1.5 ui-sans-serif,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
-    -webkit-font-smoothing:antialiased;
-  }
-  header{max-width:1180px;margin:0 auto;padding:34px 24px 6px}
-  h1{margin:0 0 6px;font-size:26px;letter-spacing:-.02em}
-  .sub{color:var(--muted);font-size:14px;max-width:760px}
-  .badge{display:inline-block;margin-top:12px;padding:5px 10px;border-radius:999px;
-    background:#eef2ff;color:#3730a3;font-size:12px;font-weight:600}
-
-  .legend{display:flex;flex-wrap:wrap;gap:8px;max-width:1180px;margin:18px auto 0;padding:0 24px}
-  .legend span{display:inline-flex;align-items:center;gap:7px;background:var(--card);
-    border:1px solid #e2e8f0;border-radius:8px;padding:5px 10px;font-size:12px;color:#334155}
-  .dot{width:9px;height:9px;border-radius:3px;display:inline-block}
-
-  main{max-width:1180px;margin:0 auto;padding:22px 24px 90px}
-
-  .flow{display:flex;flex-direction:column;align-items:center}
-  .row{display:flex;gap:26px;justify-content:center;align-items:stretch;flex-wrap:wrap}
-  .col{display:flex;flex-direction:column;align-items:center;min-width:0}
-
-  .node{
-    width:430px;max-width:100%;background:var(--card);border:1px solid #e2e8f0;
-    border-left:5px solid var(--line);border-radius:12px;padding:13px 15px;
-    box-shadow:0 1px 2px rgba(15,23,42,.05);
-  }
-  .node .k{font-size:10.5px;font-weight:800;letter-spacing:.09em;text-transform:uppercase;color:var(--muted)}
-  .node .t{font-weight:700;font-size:14.5px;margin:2px 0 5px}
-  .node ul{margin:0;padding-left:16px;color:#334155;font-size:12.8px}
-  .node li{margin:2px 0}
-  .node code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:11.6px}
-
-  .ui{border-left-color:var(--ui)}      .ui .k{color:var(--ui)}
-  .api{border-left-color:var(--api)}    .api .k{color:var(--api)}
-  .work{border-left-color:var(--work)}  .work .k{color:var(--work)}
-  .geo{border-left-color:var(--geo)}    .geo .k{color:var(--geo)}
-  .ai{border-left-color:var(--ai)}      .ai .k{color:var(--ai)}
-  .human{border-left-color:var(--human)}.human .k{color:var(--human)}
-  .rule{border-left-color:var(--rule)}  .rule .k{color:var(--rule)}
-  .out{border-left-color:var(--out)}    .out .k{color:var(--out)}
-
-  .band{width:100%;max-width:1180px;border:1px dashed #cbd5e1;border-radius:16px;
-    padding:18px 16px 20px;margin:0;background:rgba(255,255,255,.45);
-    display:flex;flex-direction:column;align-items:center}
-  .band > .cap{font-size:11px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;
-    color:var(--muted);text-align:center;margin-bottom:14px}
-
-  /* connectors */
-  .arrow{width:2px;height:26px;background:var(--line);position:relative;flex:none}
-  .arrow::after{content:"";position:absolute;left:50%;bottom:-7px;transform:translateX(-50%);
-    border-left:5px solid transparent;border-right:5px solid transparent;border-top:8px solid var(--line)}
-  .arrow.tall{height:38px}
-
-  .decision{
-    width:430px;max-width:100%;text-align:center;padding:11px 16px;border-radius:999px;
-    background:#fff;border:2px dashed #94a3b8;font-weight:700;font-size:13.5px;color:#1e293b;
-  }
-  .decision small{display:block;font-weight:500;color:var(--muted);font-size:11.5px;margin-top:2px}
-
-  .branch-label{font-size:11px;font-weight:800;letter-spacing:.07em;text-transform:uppercase;
-    color:var(--muted);margin:0 0 7px;text-align:center}
-
-  .note{
-    max-width:1180px;margin:10px auto 0;background:#fffbeb;border:1px solid #fde68a;
-    border-radius:10px;padding:10px 14px;font-size:12.5px;color:#78350f;
-  }
-  .note b{color:#92400e}
-
-  .splits{display:flex;gap:26px;align-items:flex-start;flex-wrap:wrap;justify-content:center}
-  .splits .col{width:390px}
-
-  .mini{width:330px}
-  .outs{display:flex;gap:14px;flex-wrap:wrap;justify-content:center;margin-top:0}
-  .outs .node{width:262px}
-
-  footer{max-width:1180px;margin:0 auto;padding:0 24px 40px;color:var(--muted);font-size:12px}
-
-  @media print{body{background:#fff}.node{break-inside:avoid;box-shadow:none}}
+  :root { color-scheme: light; color: #17253a; background: #f3f6f9; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.55 system-ui, sans-serif; }
+  main { max-width: 760px; margin: auto; padding: 2.5rem 1.25rem; }
+  h1 { margin: 0 0 2rem; line-height: 1.15; }
+  ol { display: grid; gap: 1.25rem; margin: 0; padding-left: 2rem; }
+  li { position: relative; padding: .9rem 1.15rem; border: 1px solid #cfd9e6;
+       border-left: 4px solid #296abc; border-radius: .6rem; background: #fff; }
+  li:not(:last-child)::after { content: "↓"; position: absolute; top: calc(100% - .2rem);
+       left: 50%; color: #536583; font-size: 1.2rem; font-weight: 700; }
+  h2 { margin: 0; font-size: 1.05rem; }
+  p { margin: .2rem 0 0; color: #3d4e66; }
+  .person { border-left-color: #187960; }
+  .decision { border-left-color: #a85a04; }
+  .detection { border-left-color: #d82437; }
+  @media print { li { break-inside: avoid; } }
 </style>
 </head>
 <body>
-
-<header>
-  <h1>Drywall Takeoff — end-to-end flow</h1>
-  <p class="sub">From a plan PDF to an approved takeoff and material quantities. Geometry finds <em>where</em> the work is,
-  AI decides <em>what</em> it is, the estimator approves, and fixed rules turn it into quantities.</p>
-  <span class="badge">Verified on a real 34-page NYC permit set · A-103: 181 walls / 1263.8 LF in 2.1 s · 26 doors, 20 at 3'-0"</span>
-</header>
-
-<div class="legend">
-  <span><i class="dot" style="background:var(--ui)"></i>Browser</span>
-  <span><i class="dot" style="background:var(--api)"></i>API (FastAPI)</span>
-  <span><i class="dot" style="background:var(--work)"></i>Celery worker</span>
-  <span><i class="dot" style="background:var(--geo)"></i>Geometry (no AI)</span>
-  <span><i class="dot" style="background:var(--ai)"></i>AI layer (optional)</span>
-  <span><i class="dot" style="background:var(--human)"></i>Human decision</span>
-  <span><i class="dot" style="background:var(--rule)"></i>Rules / formulas</span>
-  <span><i class="dot" style="background:var(--out)"></i>Output</span>
-</div>
-
-<main class="flow">
-
-  <!-- 1. UPLOAD -->
-  <div class="node ui">
-    <div class="k">1 · Browser</div>
-    <div class="t">Upload plan PDF</div>
-    <ul>
-      <li>Drop files or pick them · <code>%PDF</code> header checked</li>
-      <li>Body capped at <code>MAX_UPLOAD_MB</code> (300) before it is read</li>
-    </ul>
-  </div>
-  <div class="arrow"></div>
-
-  <div class="node api">
-    <div class="k">2 · API</div>
-    <div class="t">POST /projects/{id}/files → queue job</div>
-    <ul>
-      <li>Streamed to storage · row <code>plan_files</code> (status <code>uploaded</code>)</li>
-      <li>Hands off to Celery: the browser is not kept waiting</li>
-    </ul>
-  </div>
-  <div class="arrow"></div>
-
-  <!-- 3. INGEST BRANCH -->
-  <div class="band">
-    <div class="cap">3 · Ingest — worker turns pages into sheets</div>
-    <div class="splits">
-
-      <div class="col">
-        <p class="branch-label">Vector PDF</p>
-        <div class="node work mini">
-          <div class="k">Worker</div>
-          <div class="t">Render + read text layer</div>
-          <ul>
-            <li>Page → PNG at 150 dpi (≤ 8000 px) + thumbnail</li>
-            <li>Sheet number / title from the title block</li>
-            <li>Scale text → <code>pixels_per_foot</code> (3/16" = 1'-0" → 28.1 px/ft)</li>
-            <li>Garbled CAD fonts repaired</li>
-          </ul>
-        </div>
-      </div>
-
-      <div class="col">
-        <p class="branch-label">Scanned PDF (image only)</p>
-        <div class="node work mini">
-          <div class="k">Worker</div>
-          <div class="t">Render + PaddleOCR</div>
-          <ul>
-            <li>Page → PNG, then OCR in 2000 px tiles with overlap</li>
-            <li>Words cached as <code>&lt;sheet&gt;_ocr.json</code></li>
-            <li>Number, title and wall tags come from OCR words</li>
-            <li>30–75 s per page — the sheet appears after this</li>
-          </ul>
-        </div>
-      </div>
-    </div>
-    <div class="arrow"></div>
-    <div class="node api" style="width:640px">
-      <div class="k">Result</div>
-      <div class="t">Sheet row: image, dpi, number, title, pixels_per_foot, scale_source</div>
-      <ul><li><code>scale_source</code> = <code>detected</code> · <code>preset</code> · <code>calibrated</code> · <code>ai</code> · <code>none</code></li></ul>
-    </div>
-  </div>
-
-  <div class="arrow tall"></div>
-
-  <!-- 4. SCALE GATE -->
-  <div class="decision">
-    Does the sheet have a scale?
-    <small>Every point is stored in sheet-image pixels; without px/ft nothing can be measured</small>
-  </div>
-  <div class="arrow"></div>
-  <div class="node human" style="width:470px">
-    <div class="k">4 · Estimator (if "no")</div>
-    <div class="t">Set the scale by hand</div>
-    <ul>
-      <li>Scale preset from <code>dpi × paper inches per foot</code></li>
-      <li>Calibrate: draw a known length</li>
-      <li>Or let AI read the title block</li>
-      <li><b>Changing a scale recomputes every item already on that sheet</b></li>
-    </ul>
-  </div>
-  <div class="arrow tall"></div>
-
-  <!-- 5. DETECTION -->
-  <div class="band">
-    <div class="cap">5 · Detection — geometry only, deterministic, no model involved</div>
-    <div class="row">
-      <div class="node geo mini">
-        <div class="k">Walls</div>
-        <div class="t">Where are the partitions</div>
-        <ul>
-          <li>Every straight line + filled rectangle read from the PDF</li>
-          <li>Pair parallel faces 2.5"–14" apart, longest shared run wins</li>
-          <li>Merge at T joints · drop stairs &amp; hatching "ladders"</li>
-          <li>Snap to the wall centerline, so lengths are center-to-center</li>
-          <li>Printed tags (A1…) attached to the nearest wall</li>
-          <li>Scans instead use image bands + deskew</li>
-        </ul>
-      </div>
-
-      <div class="node geo mini">
-        <div class="k">Rooms</div>
-        <div class="t">Closed spaces = ceilings</div>
-        <ul>
-          <li>Take the detected walls</li>
-          <li>Close door gaps up to 6'-6" between walls on one line</li>
-          <li>Every enclosed space that does not touch outside is a room</li>
-          <li>Outline = inside face of the walls</li>
-          <li>Name = drawing text inside it</li>
-        </ul>
-      </div>
-
-      <div class="node geo mini">
-        <div class="k">Doors</div>
-        <div class="t">Swing arcs → openings</div>
-        <ul>
-          <li>Fit a least-squares circle to every curve</li>
-          <li>Door = 60–120° arc with a 1'-6"–4'-6" radius</li>
-          <li>Centre = hinge · radius = leaf width</li>
-          <li>Two leaves meeting = one double door</li>
-        </ul>
-      </div>
-    </div>
-    <div class="arrow"></div>
-    <div class="node api" style="width:600px">
-      <div class="k">Result</div>
-      <div class="t">Detection run: candidates + stats + proof, held for review</div>
-      <ul><li>Rejected candidates are kept too, so a miscount can be added back</li></ul>
-    </div>
-  </div>
-
-  <div class="arrow tall"></div>
-
-  <!-- 6. AI -->
-  <div class="decision">
-    Are AI keys configured?
-    <small>Without them the app still measures — the AI layer only classifies</small>
-  </div>
-  <div class="arrow"></div>
-
-  <div class="band" style="border-color:#ddd6fe">
-    <div class="cap" style="color:var(--ai)">6 · AI layer — optional, and never allowed to measure</div>
-    <div class="row">
-      <div class="node ai mini">
-        <div class="k">Reading the drawings</div>
-        <div class="t">Text jobs</div>
-        <ul>
-          <li>Title blocks → number, title, discipline, type, scale <em>(Haiku)</em></li>
-          <li>Wall type legend → layers per face, studs, rating <em>(Sonnet)</em></li>
-          <li>Door schedule → sizes, grouped per opening size <em>(Sonnet)</em></li>
-          <li>Legend line → "is this drywall?" with a probability <em>(Jev)</em></li>
-        </ul>
-      </div>
-
-      <div class="node ai mini">
-        <div class="k">Checking the geometry</div>
-        <div class="t">Wall check</div>
-        <ul>
-          <li>Candidates drawn as numbered coloured lines</li>
-          <li>Round 1: cheap models (Jev / DeepSeek / Gemini / Claude)</li>
-          <li>Fixed rules combine the votes</li>
-          <li>Round 2: Claude only on what is still unsure</li>
-          <li>Tagged walls traced end to end, then checked</li>
-        </ul>
-      </div>
-    </div>
-
-    <div class="arrow"></div>
-
-    <div class="row">
-      <div class="node ai" style="width:300px">
-        <div class="k">All models agree, confident</div>
-        <div class="t">Pre-selected</div>
-        <ul><li>wall · not wall · not drywall, with its type</li></ul>
-      </div>
-      <div class="node human" style="width:300px">
-        <div class="k">Disagreement, low confidence, tag conflict</div>
-        <div class="t">"Needs your review"</div>
-        <ul><li>Glows orange, with each model's reason shown</li></ul>
-      </div>
-    </div>
-  </div>
-
-  <div class="arrow tall"></div>
-
-  <!-- 7. REVIEW -->
-  <div class="node human" style="width:560px">
-    <div class="k">7 · Estimator review</div>
-    <div class="t">Nothing is applied automatically — ever</div>
-    <ul>
-      <li>Review the sidebar: keep, skip a false wall, pick a wall type per group</li>
-      <li>Box an area to detect just that region, or accept the whole sheet</li>
-      <li>"Add" turns candidates into takeoff items — with their proof attached</li>
-      <li>Skipped walls and hand-drawn walls become <b>training labels</b></li>
-    </ul>
-  </div>
-  <div class="arrow"></div>
-
-  <div class="node api" style="width:560px">
-    <div class="k">Saved per item</div>
-    <div class="t">Takeoff item + evidence (proof)</div>
-    <ul>
-      <li>How it was found (vector / scan / by hand), thickness, length</li>
-      <li>The tag printed next to it and where it sits</li>
-      <li>Each model's verdict and reason, and whether it was overridden</li>
-      <li>Who approved it, when, and every later edit</li>
-      <li>Deletes are soft, so Undo restores the same item and its history</li>
-    </ul>
-  </div>
-
-  <div class="arrow tall"></div>
-
-  <!-- 8. QUANTITIES -->
-  <div class="band">
-    <div class="cap">8 · Quantities — fixed formulas, editable per condition</div>
-    <div class="row">
-      <div class="node rule mini">
-        <div class="k">Linear (walls)</div>
-        <div class="t">LF × height × sides × layers</div>
-        <ul>
-          <li>+ board above doors where the wall stops at the opening</li>
-          <li>− openings (qty × W × H × sides × layers), never twice</li>
-          <li>Studs: <code>ceil(L×12 / spacing) + 1</code> per run</li>
-          <li>Track: <code>L × 2</code></li>
-        </ul>
-      </div>
-      <div class="node rule mini">
-        <div class="k">Area (ceilings)</div>
-        <div class="t">SF × layers</div>
-        <ul>
-          <li>Shapely/GEOS maths</li>
-          <li>Cutouts unioned, so an overlap is removed once</li>
-          <li>Self-crossing outlines refused with a clear message</li>
-        </ul>
-      </div>
-      <div class="node rule mini">
-        <div class="k">Count (openings)</div>
-        <div class="t">Each opening counted</div>
-        <ul>
-          <li>Counted on the plans, or the schedule quantity</li>
-          <li>Checked against whether the wall already stops there</li>
-        </ul>
-      </div>
-    </div>
-    <div class="arrow"></div>
-    <div class="node rule" style="width:640px">
-      <div class="k">Totals</div>
-      <div class="t">Board SF → board sheets → consumables</div>
-      <ul>
-        <li><code>board sheets = ceil(board SF × (1 + waste%) ÷ (board W × L))</code></li>
-        <li>Screws / tape / mud from per-sheet settings on the Summary tab</li>
-      </ul>
-    </div>
-  </div>
-
-  <div class="arrow tall"></div>
-
-  <!-- 9. OUTPUTS -->
-  <div class="cap" style="font-size:11px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);margin-bottom:12px">
-    9 · Outputs
-  </div>
-  <div class="outs">
-    <div class="node out">
-      <div class="k">Excel</div>
-      <div class="t">export.xlsx</div>
-      <ul><li>Summary + one row per takeoff item</li></ul>
-    </div>
-    <div class="node out">
-      <div class="k">CSV</div>
-      <div class="t">export.csv</div>
-      <ul><li>One row per condition, for estimating software</li></ul>
-    </div>
-    <div class="node out">
-      <div class="k">Marked-up plan</div>
-      <div class="t">export.pdf</div>
-      <ul><li>Items drawn on the sheet in condition colours, with a legend box</li></ul>
-    </div>
-    <div class="node out">
-      <div class="k">Training data</div>
-      <div class="t">training/export.zip</div>
-      <ul><li>image + mask + labels per reviewed sheet</li></ul>
-    </div>
-  </div>
+<main>
+  <h1>QTO wall workflow</h1>
+  <ol>
+    <li>
+      <h2>Upload PDF</h2>
+      <p>The worker renders each page and reads PDF text or OCR evidence.</p>
+    </li>
+    <li>
+      <h2>Classify pages with Jev</h2>
+      <p>Identify floor plans and source pages containing wall information.</p>
+    </li>
+    <li>
+      <h2>Extract wall information with Jev</h2>
+      <p>Store verified wall tags and printed specifications with their source pages.</p>
+    </li>
+    <li>
+      <h2>Identify walls on a selected floor plan with Jev</h2>
+      <p>Save each location, stable wall ID, confidence, and supported tag association.</p>
+    </li>
+    <li class="decision">
+      <h2>Verify page scale</h2>
+      <p>The workflow pauses here until the estimator confirms or calibrates this floor plan's scale.</p>
+    </li>
+    <li class="detection">
+      <h2>Display the red detection layer</h2>
+      <p>Render the original Jev observations in page-image coordinates, with a visibility control.</p>
+    </li>
+    <li>
+      <h2>Annotate walls with Gemini</h2>
+      <p>Draw the visible boundaries for the supplied walls in consistent wall-type colors. The red layer remains independently visible.</p>
+    </li>
+    <li>
+      <h2>Verify annotations with Claude</h2>
+      <p>Record alignment, coverage, tag and type findings for estimator review.</p>
+    </li>
+    <li class="person">
+      <h2>Review and save wall results</h2>
+      <p>Keep a wall, remove it from final results, change its type, or request reverification. Each action is recorded with the wall ID and review history.</p>
+    </li>
+  </ol>
 </main>
-
-<div class="note">
-  <b>The one rule that holds the whole thing together:</b> AI never measures. Lengths and areas always come from
-  geometry, quantities always from formulas — a model can only say <em>what</em> something is. That is why a wrong
-  AI answer costs accuracy, never a bogus quantity, and why every applied item can show its proof.
-</div>
-
-<footer>
-  Generated from the code paths in <code>backend/app/services/{documents,detection,ai,takeoff}</code> and the verified
-  run on <code>84-14 Queens Blvd</code> (34 pages, vector, all pages rotated 90°).
-</footer>
-
 </body>
 </html>

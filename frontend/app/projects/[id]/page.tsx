@@ -3,16 +3,15 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AiSheetReview, sheetTypeLabel } from "@/components/ai/Ai";
 import ConditionsTable from "@/components/project/ConditionsTable";
 import Icon from "@/components/layout/Icon";
 import SummaryTable from "@/components/project/SummaryTable";
 import AppShell from "@/components/layout/AppShell";
-import BatchTakeoff from "@/components/project/BatchTakeoff";
 import TextSearch from "@/components/project/TextSearch";
 import TrainingData from "@/components/project/TrainingData";
+import WallDocuments, { type WallDocumentStatus } from "@/components/project/WallDocuments";
 import { api, useAuthedImage, useRequireAuth } from "@/lib/api";
-import { dueText, STATUS } from "@/lib/format";
+import { dueText, sheetTypeLabel, STATUS } from "@/lib/format";
 import type { PlanFile, Project, Sheet } from "@/lib/types";
 
 type Tab = "sheets" | "conditions" | "summary";
@@ -24,15 +23,14 @@ function Thumb({ sheet }: { sheet: Sheet }) {
 }
 
 function scaleBadge(s: Sheet) {
-  if (!s.pixels_per_foot) return <span className="badge bad" title="Set a scale before measuring">No scale</span>;
-  const cls = s.scale_source === "detected" ? "warn" : s.scale_source === "ai" ? "ai" : "ok";
-  const how = { detected: "Read from the sheet text, check it", ai: "Read by AI", preset: "Picked by hand", calibrated: "Calibrated", none: "" }[s.scale_source];
-  return <span className={`badge ${cls}`} title={how}>{s.scale_text || "Scaled"}</span>;
+  if (s.scale_verified && s.pixels_per_foot) {
+    return <span className="badge ok" title="Verified scale">{s.scale_text || "Verified scale"}</span>;
+  }
+  return <span className="badge warn" title={s.scale_text || "Set a scale before annotating"}>Verify scale</span>;
 }
 
-const kindOf = (s: Sheet): SheetFilter =>
-  s.sheet_type === "floor_plan" ? "plans" : s.sheet_type === "reflected_ceiling_plan" ? "ceilings"
-    : !s.sheet_type && /plan/i.test(s.title) ? (/ceiling|rcp/i.test(s.title) ? "ceilings" : "plans") : "other";
+const kindOf = (sheetType: string | null): SheetFilter =>
+  sheetType === "floor_plan" ? "plans" : sheetType === "reflected_ceiling_plan" ? "ceilings" : "other";
 
 export default function ProjectPage() {
   const ready = useRequireAuth();
@@ -40,6 +38,8 @@ export default function ProjectPage() {
   const [project, setProject] = useState<Project | null>(null);
   const [files, setFiles] = useState<PlanFile[]>([]);
   const [sheets, setSheets] = useState<Sheet[]>([]);
+  const [workflows, setWorkflows] = useState<WallDocumentStatus[]>([]);
+  const [workflowError, setWorkflowError] = useState("");
   const [tab, setTab] = useState<Tab>("sheets");
   const [error, setError] = useState("");
   const [uploading, setUploading] = useState(false);
@@ -58,6 +58,12 @@ export default function ProjectPage() {
     return f;
   }, [id]);
 
+  const loadWorkflow = useCallback(async () => {
+    const result = await api<{ files: WallDocumentStatus[] }>(`/projects/${id}/wall-workflow`);
+    setWorkflows(result.files);
+    setWorkflowError("");
+  }, [id]);
+
   useEffect(() => {
     if (!ready) return;
     api<Project>(`/projects/${id}`).then(setProject).catch((e) => setError(e.message));
@@ -71,6 +77,19 @@ export default function ProjectPage() {
     const t = setInterval(() => loadSheets().catch(() => {}), 2000);
     return () => clearInterval(t);
   }, [busy, loadSheets]);
+
+  const fileStates = files.map((f) => `${f.id}:${f.status}`).join(",");
+  useEffect(() => {
+    if (!ready || !fileStates) return;
+    loadWorkflow().catch((e: Error) => setWorkflowError(e.message));
+  }, [ready, fileStates, loadWorkflow]);
+
+  const analyzing = workflows.some((workflow) => workflow.status === "queued" || workflow.status === "running");
+  useEffect(() => {
+    if (!analyzing) return;
+    const timer = setInterval(() => loadWorkflow().catch((e: Error) => setWorkflowError(e.message)), 2500);
+    return () => clearInterval(timer);
+  }, [analyzing, loadWorkflow]);
 
   async function upload(list: FileList | File[] | null) {
     const pdfs = Array.from(list || []).filter((f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf"));
@@ -111,12 +130,14 @@ export default function ProjectPage() {
     setProject(await api<Project>(`/projects/${id}`, { method: "PATCH", body: { status } }));
   }
 
+  const pageKinds = useMemo(() => new Map(workflows.flatMap((workflow) => workflow.pages)
+    .filter((p) => p.kind).map((p) => [p.sheet_id, p.kind])), [workflows]);
   const counts = useMemo(() => {
     const c = { all: sheets.length, plans: 0, ceilings: 0, other: 0 };
-    sheets.forEach((s) => { c[kindOf(s)] += 1; });
+    sheets.forEach((s) => { c[kindOf(pageKinds.get(s.id) || s.sheet_type)] += 1; });
     return c;
-  }, [sheets]);
-  const shown = sheets.filter((s) => (filter === "all" || kindOf(s) === filter)
+  }, [sheets, pageKinds]);
+  const shown = sheets.filter((s) => (filter === "all" || kindOf(pageKinds.get(s.id) || s.sheet_type) === filter)
     && (!q.trim() || `${s.number} ${s.title}`.toLowerCase().includes(q.trim().toLowerCase())));
   const due = dueText(project?.bid_due_date || null);
 
@@ -171,37 +192,14 @@ export default function ProjectPage() {
               <Icon name="upload" size={22} className="muted" />
               <div style={{ flex: 1 }}>
                 <div style={{ fontWeight: 600 }}>{uploading ? "Uploading..." : "Drop plan PDFs here"}</div>
-                <div className="xs muted">Every page becomes a sheet. Sheet numbers, titles and scales are read for you.</div>
+                <div className="xs muted">Each PDF page becomes a sheet. Verify the scale on each floor plan before annotating.</div>
               </div>
               <input ref={fileInput} type="file" accept="application/pdf,.pdf" multiple hidden onChange={(e) => upload(e.target.files)} />
               <button className="primary" disabled={uploading} onClick={() => fileInput.current?.click()}>Choose files</button>
             </div>
 
-            {files.length > 0 && (
-              <table className="list" style={{ marginBottom: 20 }}>
-                <tbody>
-                  {files.map((f) => (
-                    <tr key={f.id}>
-                      <td><Icon name="sheets" size={15} className="faint" /> <span style={{ marginLeft: 6 }}>{f.filename}</span></td>
-                      <td className="muted small hide-sm num">{(f.size_bytes / 1024 / 1024).toFixed(1)} MB</td>
-                      <td>
-                        {f.status === "ready" && <span className="badge ok">{f.page_count} sheets ready</span>}
-                        {f.status === "failed" && <span className="badge bad" title={f.error || ""}>Could not read this PDF</span>}
-                        {(f.status === "uploaded" || f.status === "processing") && (
-                          <span className="badge warn">Reading pages {f.page_count ? `${f.pages_done} of ${f.page_count}` : "..."}</span>
-                        )}
-                      </td>
-                      <td className="num"><button className="ghost danger small" onClick={() => removeFile(f)}>Delete</button></td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-
-            {sheets.length > 0 && !busy && (
-              <AiSheetReview projectId={id} sheets={sheets} onApplied={() => loadSheets().catch(() => {})} />
-            )}
-            {!busy && <BatchTakeoff projectId={id} plans={sheets.filter((s) => kindOf(s) === "plans")} />}
+            {workflowError && <p className="small error" role="alert">{workflowError}</p>}
+            <WallDocuments projectId={id} files={files} workflows={workflows} onRefresh={loadWorkflow} onDelete={removeFile} />
             {sheets.length > 0 && <TextSearch projectId={id} />}
 
             {sheets.length === 0 ? (
@@ -227,27 +225,30 @@ export default function ProjectPage() {
                   </div>
                 </div>
                 <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))" }}>
-                  {shown.map((s) => (
-                    <Link key={s.id} href={`/projects/${id}/sheets/${s.id}`} className="sheet-card">
-                      <Thumb sheet={s} />
-                      <div className="meta">
-                        <div className="num-title">
-                          <strong>{s.number}</strong>
-                          <span className="spacer" />
-                          {scaleBadge(s)}
-                        </div>
-                        <div className="small muted condensed" style={{ minHeight: 19, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {s.title || "Untitled"}
-                        </div>
-                        {(s.sheet_type || s.walls_complete) && (
-                          <div className="row" style={{ gap: 4 }}>
-                            {s.sheet_type && <span className="badge">{sheetTypeLabel(s.sheet_type)}</span>}
-                            {s.walls_complete && <span className="badge ok">Walls done</span>}
+                  {shown.map((s) => {
+                    const sheetType = pageKinds.get(s.id) || s.sheet_type;
+                    return (
+                      <Link key={s.id} href={`/projects/${id}/sheets/${s.id}`} className="sheet-card">
+                        <Thumb sheet={s} />
+                        <div className="meta">
+                          <div className="num-title">
+                            <strong>{s.number}</strong>
+                            <span className="spacer" />
+                            {sheetType === "floor_plan" && scaleBadge(s)}
                           </div>
-                        )}
-                      </div>
-                    </Link>
-                  ))}
+                          <div className="small muted condensed" style={{ minHeight: 19, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {s.title || "Untitled"}
+                          </div>
+                          {(sheetType || s.walls_complete) && (
+                            <div className="row" style={{ gap: 4 }}>
+                              {sheetType && <span className="badge">{sheetTypeLabel(sheetType)}</span>}
+                              {s.walls_complete && <span className="badge ok">Walls done</span>}
+                            </div>
+                          )}
+                        </div>
+                      </Link>
+                    );
+                  })}
                 </div>
                 {!shown.length && <div className="empty"><p style={{ margin: 0 }}>No sheets match.</p></div>}
               </>

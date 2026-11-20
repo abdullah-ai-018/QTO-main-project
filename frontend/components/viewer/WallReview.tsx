@@ -1,306 +1,285 @@
 "use client";
 
-import { formatFeet } from "@/lib/geometry";
-import type { AiWallDecision, Classification, Point, WallVerdict } from "@/lib/types";
+import Link from "next/link";
+import { useId, useState } from "react";
+import type { Sheet, WallReviewAction, WallWorkflow, WallWorkflowStage, WorkflowWall } from "@/lib/types";
 
-export interface DetectedWall {
-  points: Point[];
-  length_ft: number;
-  thickness_in: number;
-  tag: string;
-  tag_at?: Point | null;
-  classification_id: string | null;
-  source?: "vector" | "raster";
-  drawn_as?: string;
-  stroke_pt?: number | null; // pen width of the faces, vector sheets
-  reason?: "ladder" | "isolated" | "dashed"; // only on walls the cleanup removed
-}
+const STAGES: { key: WallWorkflowStage; label: string }[] = [
+  { key: "pdf_upload", label: "PDF upload" },
+  { key: "page_classification", label: "Page classification" },
+  { key: "wall_information", label: "Wall information extraction" },
+  { key: "wall_identification", label: "Wall identification" },
+  { key: "scale_verification", label: "Scale verification" },
+  { key: "red_detection", label: "Jev red detection" },
+  { key: "gemini_annotation", label: "Gemini wall annotation" },
+  { key: "claude_verification", label: "Claude verification" },
+  { key: "estimator_review", label: "Estimator review" },
+  { key: "final_results", label: "Final wall results" },
+];
 
-export interface WallCheckState {
-  runId: string;
-  status: "queued" | "running" | "done" | "failed" | "applied";
-  error?: string | null;
-  providers?: string[];
-  models?: Record<string, string>;
-  errors?: Record<string, string>;
-  traced?: number; // tagged drywall walls traced by Gemini and checked by Claude
-  traceNote?: string | null; // why tagged walls were not traced
-}
-
-export interface WallReviewState {
-  runId: string;
-  walls: DetectedWall[];
-  assign: (string | null)[]; // classification per wall (from its tag), null = use default
-  excluded: boolean[];
-  defaultId: string | null;
-  stats: Record<string, number | string>;
-  notes?: string;
-  check?: WallCheckState;
-  ai?: (AiWallDecision | null)[]; // per wall, once the AI check is done
-  rejected?: DetectedWall[]; // removed by the cleanup, can be added back
-  restored?: boolean[]; // per rejected wall: the reviewer added it back
-  showStyle?: string | null; // drawing style highlighted on the sheet
-}
-
-/** How a wall is drawn. On fit-outs new and existing walls often differ only in this (see the legend). */
-export function wallStyle(w: DetectedWall): string {
-  if (w.drawn_as === "filled") return "Solid fill";
-  if (w.source === "raster" || w.stroke_pt == null) return "From the scan";
-  return `${w.stroke_pt.toFixed(2)} pt pen`;
-}
-
-const REASON: Record<string, string> = {
-  ladder: "Stair or hatch run",
-  isolated: "Touches no other wall",
-  dashed: "Dashed line",
+const REVIEW_LABEL = { pending: "Pending", kept: "Kept", removed: "Removed" };
+const ACTION_LABEL: Record<string, string> = {
+  keep: "Kept wall", remove: "Removed wall", change_type: "Changed wall type",
+  reverify_requested: "Requested reverification", reverified: "Claude reverified wall",
+  tag_matched_on_rescan: "Matched a printed tag on rescan",
 };
 
-const UNTAGGED = "__untagged__";
-
-const VERDICT: Record<WallVerdict, { label: string; color: string }> = {
-  wall: { label: "Wall, AI agrees", color: "#16a34a" },
-  not_wall: { label: "Not a wall", color: "#6b7280" },
-  not_drywall: { label: "Not drywall", color: "#6b7280" },
-  review: { label: "Needs your review", color: "#d97706" },
-};
-
-/** Apply AI decisions to the review: skip what the models agree is not a wall, fill in wall types. */
-export function applyAiDecisions(state: WallReviewState, decisions: AiWallDecision[]): WallReviewState {
-  const ai: (AiWallDecision | null)[] = state.walls.map(() => null);
-  decisions.forEach((d) => { if (d.index >= 0 && d.index < ai.length) ai[d.index] = d; });
-  return {
-    ...state,
-    ai,
-    excluded: state.excluded.map((x, i) => {
-      const v = ai[i]?.verdict;
-      return v === "not_wall" || v === "not_drywall" ? true : v === "wall" ? false : x;
-    }),
-    assign: state.assign.map((a, i) => a || ai[i]?.classification_id || null),
-  };
+export function needsWallReview(wall: WorkflowWall): boolean {
+  return wall.requires_review || !(wall.review_tag || wall.wall_type) || (!!wall.annotation && !wall.annotation.boundaries.length) ||
+    (!!wall.verification && (wall.verification.status === "needs_review" || wall.verification.issues.length > 0));
 }
 
-/** Sidebar panel to review detected walls before they become takeoff. */
-export default function WallReview({ state, classes, busy, aiProviders, onChange, onAccept, onDiscard, onCheck }: {
-  state: WallReviewState;
-  classes: Classification[];
+const readable = (value: string) => value.replaceAll("_", " ").replace(/^./, (first) => first.toUpperCase());
+const confidenceLabel = (value: number | null) => value == null ? "" : `${Math.round(value * 100)}% confidence`;
+function evidenceText(value: string | Record<string, unknown> | null | undefined) {
+  if (typeof value === "string") return value;
+  if (typeof value?.text === "string") return value.text;
+  if (typeof value?.candidate_tag === "string") return `Candidate tag ${value.candidate_tag}`;
+  return "";
+}
+
+interface Props {
+  workflow: WallWorkflow | null;
+  sheet: Sheet;
   busy: boolean;
-  aiProviders: string[];
-  onChange: (s: WallReviewState) => void;
-  onAccept: () => void;
-  onDiscard: () => void;
-  onCheck: () => void;
-}) {
-  const walls = classes.filter((c) => c.kind === "linear");
-  const name = (id: string | null) => walls.find((c) => c.id === id)?.name || "Untagged";
+  selected: string | null;
+  showDetections: boolean;
+  showAnnotations: boolean;
+  onDetections: (show: boolean) => void;
+  onAnnotations: (show: boolean) => void;
+  onStart: () => void;
+  onRescan: () => void;
+  onVerifyScale: () => void;
+  onCalibrate: () => void;
+  onSelect: (wall: WorkflowWall) => void;
+  onReview: (id: string, action: WallReviewAction, tag?: string) => void;
+}
 
-  // Group by the wall type each wall is assigned to (by tag), untagged together.
-  const groups = new Map<string, { n: number; lf: number; skipped: number }>();
-  state.walls.forEach((w, i) => {
-    const key = state.assign[i] || UNTAGGED;
-    const g = groups.get(key) || { n: 0, lf: 0, skipped: 0 };
-    if (state.excluded[i]) g.skipped += 1;
-    else {
-      g.n += 1;
-      g.lf += w.length_ft;
-    }
-    groups.set(key, g);
-  });
+export default function WallReview(props: Props) {
+  const { workflow, sheet, busy, selected } = props;
+  if (!workflow) return <p className="small muted" role="status">Loading wall workflow…</p>;
 
-  const rejected = state.rejected || [];
-  const restored = rejected.filter((_, i) => state.restored?.[i]);
-  const kept = [...state.walls.filter((_, i) => !state.excluded[i]), ...restored];
-  const keptLf = kept.reduce((s, w) => s + w.length_ft, 0);
-  const untaggedKept = state.walls.some((_, i) => !state.excluded[i] && !state.assign[i])
-    || restored.some((w) => !w.classification_id);
-  const skippedCount = state.excluded.filter(Boolean).length;
-  // All skipped is still worth saving: those become "not a wall" training labels.
-  const canAccept = (kept.length > 0 || skippedCount > 0) && (!untaggedKept || !!state.defaultId);
-  const raster = state.stats.source === "raster";
-
-  const reassign = (from: string, to: string | null) =>
-    onChange({ ...state, assign: state.assign.map((a) => ((a || UNTAGGED) === from ? to : a)) });
-  const setRestored = (i: number, v: boolean) =>
-    onChange({ ...state, restored: rejected.map((_, j) => (j === i ? v : !!state.restored?.[j])) });
-  // Walls grouped by how they are drawn, longest first.
-  const byStyle = new Map<string, { idx: number[]; lf: number; skipped: number }>();
-  state.walls.forEach((w, i) => {
-    const g = byStyle.get(wallStyle(w)) || { idx: [], lf: 0, skipped: 0 };
-    g.idx.push(i);
-    g.lf += w.length_ft;
-    if (state.excluded[i]) g.skipped += 1;
-    byStyle.set(wallStyle(w), g);
-  });
-  const styles = [...byStyle.entries()].sort((a, b) => b[1].lf - a[1].lf);
-  const setStyleExcluded = (idx: number[], v: boolean) =>
-    onChange({ ...state, excluded: state.excluded.map((x, j) => (idx.includes(j) ? v : x)) });
-  const setExcluded = (i: number, v: boolean) =>
-    onChange({ ...state, excluded: state.excluded.map((x, j) => (j === i ? v : x)) });
-
-  const counts: Partial<Record<WallVerdict, number>> = {};
-  state.ai?.forEach((d) => { if (d) counts[d.verdict] = (counts[d.verdict] || 0) + 1; });
-  const toReview = (state.ai || []).map((d, i) => ({ d, i })).filter((x) => x.d?.verdict === "review");
-  const checking = state.check && (state.check.status === "queued" || state.check.status === "running");
+  const { stage, status, walls, wall_types: types } = workflow;
+  const scale = workflow.scale_verification ?? sheet.scale_verification;
+  const verified = workflow.scale_verified;
+  const running = status === "queued" || status === "running";
+  const current = STAGES.findIndex((step) => step.key === stage);
+  const otherPage = !!workflow.page_kind && workflow.page_kind !== "floor_plan";
+  const needsCatalog = current < 3;
+  const canStart = !needsCatalog && !otherPage && (
+    status === "idle" || status === "failed" || (status === "waiting_scale" && verified)
+  );
+  const canReview = status === "done" && verified && (stage === "estimator_review" || stage === "final_results");
+  const selectedWall = walls.find((wall) => wall.id === selected);
+  const kept = walls.filter((wall) => wall.review_status === "kept").length;
+  const removed = walls.filter((wall) => wall.review_status === "removed").length;
+  const flagged = walls.filter((wall) => wall.review_status === "pending" && needsWallReview(wall)).length;
+  const readyForOverlays = workflow.red_ready && verified;
+  const annotated = walls.some((wall) => wall.annotation?.boundaries.length);
+  const limitedRegions = workflow.coverage?.limited_regions || [];
+  const unassigned = walls.filter((wall) => wall.review_status !== "removed" && !wall.review_type && !wall.wall_type).length;
+  const callouts = workflow.coverage?.callouts_found;
 
   return (
-    <div>
-      <h3 style={{ marginTop: 0 }}>Detected walls</h3>
-      <div className="card" style={{ padding: 10, marginBottom: 10 }}>
-        <div><strong>{kept.length}</strong> walls · <strong>{formatFeet(keptLf)}</strong> LF</div>
-        <div className="small muted">
-          {raster ? "Read from the scanned image" : `${Number(state.stats.lines || 0).toLocaleString()} lines read`}
-          {" · "}{state.stats.ladder_removed || 0} stair/hatch runs skipped
-          {state.stats.tagged ? ` · ${state.stats.tagged} tags matched` : ""}
-        </div>
-        {state.notes && <div className="small" style={{ color: "#b45309" }}>{state.notes}</div>}
-      </div>
-
-      <div className="card" style={{ padding: 10, marginBottom: 10 }}>
-        <div className="row small" style={{ flexWrap: "wrap" }}>
-          <strong style={{ flex: 1 }}>AI check</strong>
-          {!state.check && aiProviders.length > 0 && (
-            <button onClick={onCheck} disabled={busy}>Check with {aiProviders.map(cap).join(" + ")}</button>
-          )}
-        </div>
-        {!state.check && aiProviders.length === 0 && (
-          <div className="small muted">Add ANTHROPIC_API_KEY (and optionally GEMINI_API_KEY) to .env to let AI check each wall.</div>
-        )}
-        {!state.check && aiProviders.length > 0 && (
-          <div className="small muted">Each model looks at the numbered walls and says: wall or not, drywall or not, which type, and why. Where they disagree, you decide.</div>
-        )}
-        {checking && <div className="small muted">Checking {state.walls.length} walls...</div>}
-        {state.check?.status === "failed" && <div className="small error">{state.check.error || "AI check failed"}</div>}
-        {state.ai && (
+    <div className="wall-review">
+      <header className="wall-review-head">
+        <h3>Wall workflow</h3>
+        <span className="small muted">PDF page {workflow.page_number}{workflow.page_kind && ` · ${readable(workflow.page_kind)}`}</span>
+      </header>
+      <div className="wall-review-stage" aria-live="polite">
+        <strong>{workflow.rescanning && stage === "wall_identification" ? "Rescanning wall coverage" : STAGES[current]?.label || "Wall processing"}</strong>
+        <span className="small muted">{status === "waiting_scale" ? "Waiting for scale" : readable(status)}</span>
+        {running && workflow.progress && workflow.progress.total > 0 && (
           <>
-            <div className="small" style={{ marginTop: 4 }}>
-              {(Object.keys(VERDICT) as WallVerdict[]).filter((v) => counts[v]).map((v) => (
-                <div key={v}><span style={{ color: VERDICT[v].color }}>●</span> {VERDICT[v].label}: <strong>{counts[v]}</strong></div>
-              ))}
-            </div>
-            {state.check?.models && (
-              <div className="small muted">By {Object.values(state.check.models).join(" + ")}</div>
-            )}
-            {!!state.check?.traced && (
-              <div className="small muted">{state.check.traced} tagged drywall wall{state.check.traced === 1 ? "" : "s"} traced end to end</div>
-            )}
-            {state.check?.traceNote && <div className="small muted">{state.check.traceNote}</div>}
-            {state.check?.errors && Object.keys(state.check.errors).length > 0 && (
-              <div className="small error">{Object.entries(state.check.errors).map(([p, e]) => `${cap(p)}: ${e}`).join(" ")}</div>
-            )}
+            <progress aria-label={STAGES[current]?.label || "Wall processing"} value={workflow.progress.completed} max={workflow.progress.total} />
+            <span className="xs muted">{workflow.progress.completed} of {workflow.progress.total} processed</span>
           </>
         )}
       </div>
-
-      {toReview.length > 0 && (
-        <div className="card" style={{ padding: 10, marginBottom: 10, borderColor: "#f59e0b" }}>
-          <strong className="small">Needs your review ({toReview.length})</strong>
-          <p className="small muted" style={{ margin: "2px 0 6px" }}>Orange walls on the drawing, numbered.</p>
-          {toReview.slice(0, 40).map(({ d, i }) => (
-            <div key={i} className="small" style={{ borderTop: "1px solid #eee", padding: "6px 0" }}>
-              <div className="row">
-                <strong style={{ flex: 1 }}>#{i} · {formatFeet(state.walls[i].length_ft)}</strong>
-                <button className={!state.excluded[i] ? "active" : ""} onClick={() => setExcluded(i, false)}>Keep</button>
-                <button className={state.excluded[i] ? "active" : ""} onClick={() => setExcluded(i, true)}>Skip</button>
-              </div>
-              <div style={{ color: "#b45309" }}>{d!.why}</div>
-              {d!.votes.map((v) => (
-                <div key={v.provider} className="muted">
-                  {cap(v.provider)}: {v.is_wall ? (v.is_drywall ? "drywall wall" : "wall, not drywall") : "not a wall"}
-                  {v.type_tag ? `, ${v.type_tag}` : ""} ({v.confidence}). {v.reason}
-                </div>
-              ))}
-            </div>
-          ))}
-          {toReview.length > 40 && <div className="small muted">...and {toReview.length - 40} more on the drawing.</div>}
-        </div>
+      <details className="wall-review-progress">
+        <summary>Processing stages</summary>
+        <ol>
+          {STAGES.map((step, index) => {
+            const unavailable = otherPage && index > 2;
+            const complete = !unavailable && (index === 0 || index < current || (status === "done" && index === current && index !== 8));
+            const active = !unavailable && index === current && !complete;
+            return (
+              <li key={step.key} aria-current={active ? "step" : undefined}>
+                {step.label}<span>{unavailable ? "N/A" : step.key === "scale_verification" && verified
+                  ? (scale?.method === "automatic" ? "Auto-verified" : "Estimator verified")
+                  : complete ? "Complete" : active ? readable(status) : "Pending"}</span>
+              </li>
+            );
+          })}
+        </ol>
+      </details>
+      {workflow.error && <p className="wall-review-callout wall-review-error" role="alert">{workflow.error}</p>}
+      {verified && !otherPage && (
+        <p className="small muted" title={scale?.reason}>
+          {scale?.method === "automatic" ? "Scale auto-verified from this PDF page" : "Scale verified by estimator"}
+          {(scale?.label || sheet.scale_text) && ` · ${scale?.label || sheet.scale_text}`}
+        </p>
       )}
-
-      <p className="small muted" style={{ marginTop: 0 }}>
-        Dashed lines on the drawing are the detected walls. Click one to skip it (grey), click again to keep it.
-        Check doors, windows and stairs closely.
-      </p>
-
-      {styles.length > 1 && (
-        <details className="card" style={{ padding: 10, marginBottom: 8 }}>
-          <summary className="small"><strong>By drawing style ({styles.length})</strong></summary>
-          <p className="small muted" style={{ margin: "4px 0 6px" }}>
-            On fit-outs, new and existing walls are often drawn differently (pen weight, solid fill). Check the
-            plan legend, then skip the styles that are existing work. Tip: box only the work area with Pick area
-            before finding walls.
-          </p>
-          {styles.map(([style, g]) => (
-            <div key={style} className="row small" style={{ borderTop: "1px solid #eee", padding: "4px 0", gap: 6 }}>
-              <span style={{ flex: 1 }}>{style} · {g.idx.length} · {formatFeet(g.lf)}
-                {g.skipped > 0 && <span className="muted"> · {g.skipped} skipped</span>}</span>
-              <button className={state.showStyle === style ? "active" : ""} aria-pressed={state.showStyle === style}
-                onClick={() => onChange({ ...state, showStyle: state.showStyle === style ? null : style })}>Show</button>
-              <button onClick={() => setStyleExcluded(g.idx, g.skipped < g.idx.length)}>
-                {g.skipped < g.idx.length ? "Skip all" : "Keep all"}
-              </button>
-            </div>
-          ))}
-        </details>
-      )}
-
-      {[...groups.entries()].map(([key, g]) => (
-        <div key={key} className="card" style={{ padding: 10, marginBottom: 8 }}>
-          <div className="row small">
-            <span className="swatch" style={{ background: walls.find((c) => c.id === key)?.color || "#6b7280" }} />
-            <strong style={{ flex: 1 }}>{key === UNTAGGED ? "No type yet" : name(key)}</strong>
-            <span className="muted">{g.n} · {formatFeet(g.lf)}</span>
+      {status === "waiting_scale" && !verified && (
+        <div className="wall-review-callout" role="status">
+          <strong>Verify this page’s scale</strong>
+          <span>{scale?.reason || "Annotation is paused. Compare the scale with a printed dimension or calibrate using a known distance."}</span>
+          {sheet.pixels_per_foot && <span>Current scale: {sheet.scale_text || `${sheet.pixels_per_foot.toFixed(2)} px/ft`}</span>}
+          <div className="wall-review-actions">
+            {sheet.pixels_per_foot && <button disabled={busy} className="primary small" onClick={props.onVerifyScale}>Verify current scale</button>}
+            <button disabled={busy} className="small" onClick={props.onCalibrate}>Calibrate</button>
           </div>
-          {g.skipped > 0 && <div className="small muted">{g.skipped} skipped</div>}
-          {key === UNTAGGED ? (
-            <label className="field" style={{ marginTop: 6 }}>
-              Use wall type
-              <select value={state.defaultId || ""} onChange={(e) => onChange({ ...state, defaultId: e.target.value || null })}>
-                <option value="">Pick a wall type...</option>
-                {walls.map((c) => <option key={c.id} value={c.id}>{c.name.slice(0, 60)}</option>)}
-              </select>
-            </label>
-          ) : (
-            <label className="field" style={{ marginTop: 6 }}>
-              Change to
-              <select value={key} onChange={(e) => reassign(key, e.target.value || null)}>
-                {walls.map((c) => <option key={c.id} value={c.id}>{c.name.slice(0, 60)}</option>)}
-                <option value="">Treat as untagged</option>
-              </select>
-            </label>
-          )}
         </div>
-      ))}
-
-      {rejected.length > 0 && (
-        <details className="card" style={{ padding: 10, marginBottom: 8 }}>
-          <summary className="small"><strong>Removed by cleanup ({rejected.length})</strong>
-            {restored.length > 0 && <span className="muted"> · {restored.length} added back</span>}</summary>
-          <p className="small muted" style={{ margin: "4px 0 6px" }}>
-            The cleanup dropped these as stairs, hatching, dashed lines or stray pieces. Add back any that are real walls.
-          </p>
-          {rejected.slice(0, 200).map((w, i) => (
-            <div key={i} className="row small" style={{ borderTop: "1px solid #eee", padding: "4px 0" }}>
-              <span style={{ flex: 1 }}>{REASON[w.reason || ""] || w.reason} · {formatFeet(w.length_ft)}</span>
-              <button className={state.restored?.[i] ? "active" : ""} aria-pressed={!!state.restored?.[i]}
-                onClick={() => setRestored(i, !state.restored?.[i])}>
-                {state.restored?.[i] ? "Added back" : "Add back"}
-              </button>
-            </div>
-          ))}
-          {rejected.length > 200 && <div className="small muted">...and {rejected.length - 200} more.</div>}
+      )}
+      {canStart && (
+        <button className="primary" disabled={busy} onClick={props.onStart}>
+          {busy ? "Working…" : status === "failed" ? "Retry this page" : status === "waiting_scale" ? "Resume wall annotation" : "Process walls"}
+        </button>
+      )}
+      {needsCatalog && !running && (
+        <p className="small muted">Analyze wall information for this PDF on the <Link href={`/projects/${sheet.project_id}`}>project page</Link>.</p>
+      )}
+      {otherPage && !needsCatalog && <p className="small muted">Open a floor plan to inspect wall detections and annotations.</p>}
+      {readyForOverlays && limitedRegions.length > 0 && (
+        <div className="wall-review-callout" role="status">
+          <strong>Wall coverage is incomplete</strong>
+          <span>Review {limitedRegions.length} {limitedRegions.length === 1 ? "region" : "regions"} on the plan before relying on these results.</span>
+          {[...new Set(limitedRegions.map((region) => region.reason))].map((reason) => <span key={reason}>{reason}</span>)}
+        </div>
+      )}
+      {readyForOverlays && callouts != null && (
+        <p className="small muted">{callouts} printed tag matches · {unassigned} unassigned walls on this page</p>
+      )}
+      {readyForOverlays && workflow.coverage?.tag_warning && (
+        <p className="small wall-review-warning">{workflow.coverage.tag_warning}</p>
+      )}
+      {canReview && (limitedRegions.length > 0 || unassigned > 0) && (
+        <button className="small" disabled={busy} onClick={props.onRescan}>Rescan wall coverage</button>
+      )}
+      {readyForOverlays && walls.length > 0 && (
+        <fieldset className="wall-review-layers">
+          <legend>Drawing layers</legend>
+          <label className="check"><input type="checkbox" checked={props.showDetections} onChange={(event) => props.onDetections(event.target.checked)} />
+            <span className="wall-red-key" />Jev detections</label>
+          <label className="check"><input type="checkbox" checked={props.showAnnotations} disabled={!annotated}
+            onChange={(event) => props.onAnnotations(event.target.checked)} />Gemini boundaries</label>
+        </fieldset>
+      )}
+      {types.length > 0 && (
+        <details className="wall-review-progress">
+          <summary>Project wall type legend <span className="muted">({types.length})</span></summary>
+          <ul className="wall-review-legend">
+            {types.map((type) => (
+              <li key={`${type.tag}:${type.sheet_id}:${type.page_number}`}>
+                <span className="swatch" style={{ backgroundColor: type.color }} />
+                <span><strong>{type.tag}</strong>
+                  <span className="xs muted">PDF page {type.page_number}{(type.requires_review || type.conflicting_sources) && " · Definition needs review"}</span>
+                  {type.description && <span className="small">{type.description}</span>}</span>
+              </li>
+            ))}
+          </ul>
         </details>
       )}
-
-      <div className="row" style={{ marginTop: 12, flexWrap: "wrap" }}>
-        <button className="primary" disabled={!canAccept || busy || !!checking} onClick={onAccept}>
-          {busy ? "Saving..." : kept.length ? `Add ${kept.length} walls` : `Save ${skippedCount} as not walls`}
-        </button>
-        <button onClick={() => onChange({ ...state, excluded: state.excluded.map(() => false) })}>Keep all</button>
-        <button className="ghost danger" onClick={onDiscard}>Discard</button>
-      </div>
-      {untaggedKept && !state.defaultId && <p className="small error">Pick a wall type for the untagged walls.</p>}
+      {readyForOverlays && (walls.length > 0 ? (
+        <section aria-label="Wall instances">
+          <div className="wall-review-head">
+            <h3>{stage === "final_results" ? "Final wall results" : "Wall instances"}</h3>
+            <span className="small muted">{walls.length - kept - removed} pending · {kept} kept · {removed} removed</span>
+          </div>
+          {flagged > 0 && <p className="small wall-review-warning">{flagged} {flagged === 1 ? "wall needs" : "walls need"} attention</p>}
+          {selectedWall && (
+            <WallProperties key={`${selectedWall.id}:${selectedWall.review_tag || ""}`} wall={selectedWall} page={workflow.page_number}
+              workflow={workflow} projectId={sheet.project_id} busy={busy || !canReview} running={running} onReview={props.onReview} />
+          )}
+          <ul className="wall-review-list">
+            {[...walls].sort((a, b) => Number(b.review_status === "pending" && !!needsWallReview(b)) - Number(a.review_status === "pending" && !!needsWallReview(a))).map((wall) => {
+              const corrected = types.find((type) => type.tag === wall.review_tag);
+              return (
+                <li key={wall.id}>
+                  <button className={`cls-btn ${selected === wall.id ? "active" : ""}`} aria-pressed={selected === wall.id} onClick={() => props.onSelect(wall)}>
+                    <span className="swatch" style={{ backgroundColor: corrected?.color || wall.color || "#86949b" }} />
+                    <span>{wall.review_tag || wall.wall_type?.tag || wall.tag || "Unassigned"}<small className="wall-id">{wall.id.slice(0, 8)}</small></span>
+                    <span className="qty">
+                      {wall.review_status === "pending" && needsWallReview(wall) ? "Review" : REVIEW_LABEL[wall.review_status]}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : status === "done" && !otherPage && <p className="small muted">Jev detected no walls on this page. Check the plan before completing the takeoff.</p>)}
     </div>
   );
 }
 
-function cap(s: string) {
-  return s.charAt(0).toUpperCase() + s.slice(1);
+function WallProperties({ wall, page, workflow, projectId, busy, running, onReview }: {
+  wall: WorkflowWall; page: number; workflow: WallWorkflow; projectId: string; busy: boolean; running: boolean; onReview: Props["onReview"];
+}) {
+  const assignedTag = wall.review_tag || wall.wall_type?.tag || wall.tag || "";
+  const [newTag, setNewTag] = useState(assignedTag);
+  const wallTypeSelect = useId();
+  const type = wall.review_type || workflow.wall_types.find((entry) => entry.tag === assignedTag) || wall.wall_type;
+  const verification = wall.verification;
+  const detectionEvidence = evidenceText(wall.evidence);
+  const typeEvidence = evidenceText(type?.evidence);
+
+  return (
+    <article className="wall-review-properties" aria-label="Selected wall properties">
+      <header className="wall-review-head">
+        <strong>{assignedTag || "Unassigned wall"}</strong>
+        <span className="badge">{REVIEW_LABEL[wall.review_status]}</span>
+      </header>
+      <dl>
+        <dt>Wall ID</dt><dd>{wall.id}</dd>
+        <dt>Floor plan</dt><dd>PDF page {page}</dd>
+        {wall.review_tag && wall.review_tag !== wall.tag && <><dt>Jev tag</dt><dd>{wall.tag || "Unassigned"}</dd></>}
+        {wall.confidence != null && <><dt>Jev detection</dt><dd>{confidenceLabel(wall.confidence)}</dd></>}
+        {detectionEvidence && <><dt>Detection evidence</dt><dd>{detectionEvidence}</dd></>}
+        {type && <><dt>Type source</dt><dd><Link href={`/projects/${projectId}/sheets/${type.sheet_id}`}>PDF page {type.page_number}</Link>{type.description && ` · ${type.description}`}</dd></>}
+        {type?.material && <><dt>Material</dt><dd>{type.material}</dd></>}
+        {type?.thickness && <><dt>Thickness</dt><dd>{type.thickness}</dd></>}
+        {type?.assembly && <><dt>Assembly</dt><dd>{type.assembly}</dd></>}
+        {typeEvidence && typeEvidence !== type?.description && <><dt>Type evidence</dt><dd>{typeEvidence}</dd></>}
+        <dt>Gemini</dt><dd>{wall.annotation?.boundaries.length || 0} boundaries{wall.annotation?.confidence != null && ` · ${confidenceLabel(wall.annotation.confidence)}`}</dd>
+      </dl>
+      {wall.annotation?.reason && <p className="small muted">{wall.annotation.reason}</p>}
+      <div className={`wall-review-callout ${verification && needsWallReview(wall) ? "wall-review-warning" : ""}`}>
+        <strong>Claude verification{verification && ` · ${readable(verification.status)}`}</strong>
+        <span>{verification?.reason || (running ? "Verification is processing." : "Verification has not run for this wall yet.")}</span>
+        {verification?.confidence != null && <span>{confidenceLabel(verification.confidence)}</span>}
+        {!!verification?.issues.length && <ul>{verification.issues.map((issue, i) => <li key={i}>{issue}</li>)}</ul>}
+      </div>
+      <div className="wall-review-actions">
+        <button className="primary small" disabled={busy || wall.review_status === "kept"} onClick={() => onReview(wall.id, "keep")}>Keep Wall</button>
+        <button className="small" disabled={busy || wall.review_status === "removed"} onClick={() => onReview(wall.id, "remove")}>Remove Wall</button>
+        <button className="small" disabled={busy} onClick={() => onReview(wall.id, "reverify")}>Request Reverification</button>
+      </div>
+      {workflow.wall_types.length > 0 && (
+        <div className="field small wall-review-edit">
+          <label htmlFor={wallTypeSelect}>Wall type</label>
+          <select id={wallTypeSelect} value={newTag} disabled={busy} onChange={(event) => setNewTag(event.target.value)}>
+            <option value="">Choose a wall type</option>
+            {workflow.wall_types.map((entry) => <option value={entry.tag} key={entry.tag}>{entry.tag}{entry.description ? ` · ${entry.description}` : ""}</option>)}
+          </select>
+          <button className="small" disabled={busy || !newTag || newTag === assignedTag}
+            onClick={() => onReview(wall.id, "change_type", newTag)}>Change Wall Type</button>
+        </div>
+      )}
+      {wall.history.length > 0 && (
+        <details className="wall-review-progress">
+          <summary>Decision history</summary>
+          <ul className="wall-review-history">
+            {[...wall.history].reverse().map((event, i) => (
+              <li key={`${event.at}:${i}`}>
+                {ACTION_LABEL[event.action] || readable(event.action)}{event.tag && ` · ${event.tag}`}
+                <span className="xs muted">{event.by} · {new Date(event.at).toLocaleString()}</span>
+                {event.note && <span>{event.note}</span>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </article>
+  );
 }

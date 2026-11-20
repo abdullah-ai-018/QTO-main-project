@@ -1,5 +1,6 @@
 import json
 import os
+from datetime import datetime, timezone
 
 import cv2
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -12,8 +13,8 @@ from app.core.deps import get_project, get_sheet
 from app.models import PlanFile, Sheet, TakeoffItem, User
 from app.schemas import SheetOut, SheetPatch
 from app.services.documents.compare import affected_items, compare
+from app.services.documents.scale_verification import recalculate_quantities
 from app.services.documents.search import search_sheets
-from app.services.takeoff.geometry import compute_quantity
 
 router = APIRouter(tags=["sheets"])
 IMAGE_HEADERS = {"Cache-Control": "private, max-age=86400"}
@@ -45,14 +46,38 @@ def read_sheet(sheet_id: str, db: Session = Depends(get_db), user: User = Depend
 @router.patch("/sheets/{sheet_id}", response_model=SheetOut)
 def update_sheet(sheet_id: str, body: SheetPatch, db: Session = Depends(get_db),
                  user: User = Depends(require_editor)):
-    s = get_sheet(db, sheet_id, user)
+    get_sheet(db, sheet_id, user)
+    s = db.query(Sheet).filter_by(id=sheet_id).populate_existing().with_for_update().one()
     data = body.model_dump(exclude_unset=True)
+    verified = data.pop("scale_verified", None)
+    explicitly_unverified = verified is False
     scale_changed = "pixels_per_foot" in data and data["pixels_per_foot"] != s.pixels_per_foot
+    new_scale = data.get("pixels_per_foot", s.pixels_per_foot)
+    new_source = data.get("scale_source", s.scale_source)
+    if verified is True and (not new_scale or new_source in (None, "none")):
+        raise HTTPException(400, "Set a page scale before verifying it.")
+    if verified is None and "pixels_per_foot" in data and new_scale and data.get("scale_source") in ("preset", "calibrated"):
+        verified = True
+    if verified is None and (scale_changed or new_source != s.scale_source):
+        verified = False
+    if verified is not None:
+        s.scale_verified = verified
+        s.scale_verified_by = user.id if verified else None
+        s.scale_verified_at = datetime.now(timezone.utc) if verified else None
+    if "scale_source" in data and data["scale_source"] is None:
+        data["scale_source"] = "none"
     for k, v in data.items():
         setattr(s, k, v)
+    if verified:
+        method = s.scale_source if s.scale_source in ("preset", "calibrated") else "manual"
+        s.scale_verification = {"method": method, "label": s.scale_text, "pixels_per_foot": s.pixels_per_foot,
+                                "page_number": s.page_index + 1}
+    elif explicitly_unverified:
+        s.scale_verification = {"method": "held", "reason": "Scale verification was cleared by an estimator."}
+    elif verified is False:
+        s.scale_verification = None
     if scale_changed:
-        for it in db.query(TakeoffItem).filter(TakeoffItem.sheet_id == s.id):
-            it.quantity = compute_quantity(it.kind, it.points, s.pixels_per_foot, it.holes)
+        recalculate_quantities(db, s)
     db.commit()
     return s
 

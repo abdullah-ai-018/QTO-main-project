@@ -3,7 +3,7 @@ and the AI switches agree with the key the client is really built with."""
 import pytest
 
 from app.core.config import Settings, settings, startup_problems
-from app.services.ai import llm, wall_ai
+from app.services.ai import llm, wall_workflow
 
 GOOD = "k" * 40
 PROD_DB = "postgresql+psycopg://drywall:s3cret-long@db:5432/drywall"
@@ -42,7 +42,7 @@ def test_message_never_shows_secret_values():
 @pytest.fixture
 def no_keys(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    for k in ("anthropic_api_key", "deepseek_api_key", "gemini_api_key", "typesafe_api_key"):
+    for k in ("anthropic_api_key", "gemini_api_key", "typesafe_api_key"):
         monkeypatch.setattr(settings, k, "")
     monkeypatch.setattr(settings, "ai_mock", False)
     monkeypatch.setattr(llm, "_client", None)
@@ -51,13 +51,17 @@ def no_keys(monkeypatch):
 def test_settings_key_alone_turns_ai_on_and_reaches_the_client(no_keys, monkeypatch):
     """Before: ai_enabled() was True from the settings field, but the client only read the env var."""
     monkeypatch.setattr(settings, "anthropic_api_key", "sk-test-from-settings")
-    assert llm.ai_enabled() and wall_ai.provider_enabled("claude")
+    assert wall_workflow.configured("claude")
     assert llm._get_client().api_key == "sk-test-from-settings"
 
 
-def test_providers_only_lists_ones_with_a_key(no_keys, monkeypatch):
-    monkeypatch.setattr(settings, "wall_check_tier1", "jev,deepseek")
-    assert not llm.ai_enabled() and wall_ai.providers() == []
-    monkeypatch.setattr(settings, "deepseek_api_key", "ds-test")
-    assert wall_ai.providers() == ["deepseek"]
-    assert not wall_ai.provider_enabled("nonsense")
+def test_jev_catalog_and_full_workflow_have_different_key_requirements(no_keys, monkeypatch):
+    assert not wall_workflow.configured() and not wall_workflow.configured("jev")
+    monkeypatch.setattr(settings, "typesafe_api_key", "jev-test")
+    assert wall_workflow.configured("jev") and not wall_workflow.configured()
+    monkeypatch.setattr(settings, "gemini_api_key", "gemini-test")
+    assert not wall_workflow.configured()
+    monkeypatch.setattr(settings, "anthropic_api_key", "anthropic-test")
+    assert wall_workflow.configured()
+    monkeypatch.setattr(settings, "ai_mock", True)
+    assert not wall_workflow.configured() and not wall_workflow.configured("jev")

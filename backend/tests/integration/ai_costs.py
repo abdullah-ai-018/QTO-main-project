@@ -47,17 +47,17 @@ made += [done.id, unpriced.id]
 check(ai_router.spent_today(db, user.org_id) >= 3.0, "today's spend is added up per company")
 
 settings.ai_daily_budget_usd = 2.0
-ok, why = refused(lambda: ai_router.enqueue(db, [AiRun(project_id=proj.id, sheet_id=sheet.id, kind="sheet_info")], user), 402)
+ok, why = refused(lambda: ai_router.enqueue(db, [AiRun(project_id=proj.id, sheet_id=sheet.id, kind="wall_workflow")], user), 402)
 check(ok and "budget" in why, f"over the daily budget: refused with 402 ({why})")
 settings.ai_daily_budget_usd = 0.0
 
-first = AiRun(project_id=proj.id, sheet_id=sheet.id, kind="door_schedule", created_by=user.id)
+first = AiRun(project_id=proj.id, sheet_id=sheet.id, kind="wall_workflow", created_by=user.id)
 ai_router.enqueue(db, [first], user)
 made.append(first.id)
 check(first.status == "queued", "no budget set: job queued")
-ok, why = refused(lambda: ai_router.enqueue(db, [AiRun(project_id=proj.id, sheet_id=sheet.id, kind="door_schedule")], user), 409)
+ok, why = refused(lambda: ai_router.enqueue(db, [AiRun(project_id=proj.id, sheet_id=sheet.id, kind="wall_workflow")], user), 409)
 check(ok, f"same task on the same sheet while queued: refused with 409 ({why})")
-other = AiRun(project_id=proj.id, sheet_id=sheet.id, kind="wall_types", created_by=user.id)
+other = AiRun(project_id=proj.id, sheet_id=sheet.id, kind="wall_reverify", created_by=user.id)
 ai_router.enqueue(db, [other], user)
 made.append(other.id)
 check(True, "a different task on the same sheet is allowed")

@@ -32,6 +32,7 @@ def test_scale_read_after_repair():
     ('SCALE: 1/4" = 1\'-0"', 0.25),
     ('3/16" = 1\'-0"', 3 / 16),
     ('1 1/2" = 1\'-0"', 1.5),
+    ('Floor 1\n1/8" = 1\'-0"', 0.125),
     ('SCALE: 1" = 20\'', 1 / 20),
 ])
 def test_detect_scale_inches_per_foot(text, want):

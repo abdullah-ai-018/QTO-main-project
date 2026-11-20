@@ -112,12 +112,20 @@ def cache_path(image_path: str) -> str:
     return os.path.splitext(image_path)[0] + "_ocr.json"
 
 
-def sheet_ocr(image_path: str, run: bool = True) -> list[dict] | None:
+def sheet_ocr(image_path: str, run: bool = True, *, retry_empty: bool = False) -> list[dict] | None:
     """OCR words for a sheet image, from cache or (if run) by reading it now."""
     path = cache_path(image_path)
     if os.path.exists(path):
-        with open(path) as fh:
-            return json.load(fh)
+        retry = retry_empty and run and ocr_enabled()
+        try:
+            with open(path) as fh:
+                words = json.load(fh)
+        except (OSError, ValueError):
+            if not retry:
+                raise
+        else:
+            if words or not retry:
+                return words
     if not run or not ocr_enabled():
         return None
     import cv2

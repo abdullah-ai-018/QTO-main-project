@@ -4,6 +4,7 @@ import { formatQty } from "@/lib/geometry";
 import type { Classification, Point, TakeoffItem } from "@/lib/types";
 
 const SOURCE: Record<string, string> = {
+  ai: "Traced by Gemini and verified by Claude",
   vector: "Found in the PDF's vector lines",
   raster: "Found in the scanned image",
   manual: "Drawn by hand",

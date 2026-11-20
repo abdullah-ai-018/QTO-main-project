@@ -1,0 +1,184 @@
+import { ApiError, api } from "@/lib/api";
+import type {
+  AssistantCitation, AssistantHistoryTurn, AssistantMessage, AssistantReply, AssistantStart, AssistantStatus,
+} from "@/lib/types";
+
+export const ASSISTANT_NAME = "QTO Assistant";
+export const MAX_QUESTION_LENGTH = 600;
+export const HISTORY_TURNS = 6;
+const STORED_MESSAGES = 40;
+
+/** Shown when the start call fails, so the panel always opens with the same welcome. */
+export const FALLBACK_START: AssistantStart = {
+  greeting:
+    "Hello, I'm QTO Assistant. What would you like to know about your project? "
+    + "I have all the context of your project, so please ask me a question.",
+  suggestions: [
+    "Give me a summary of this PDF.",
+    "Which wall types are used in this project?",
+    "What material is wall type 3A made of?",
+  ],
+  ready: true,
+  note: null,
+};
+
+export const UNAVAILABLE_ANSWER = UNAVAILABLE_TEXT();
+
+export type FailureKind = "offline" | "timeout" | "network" | "session" | "busy" | "server" | "unknown";
+
+export const REPLY_TIMEOUT_MS = 90_000;
+
+const FAILURE_TEXT: Record<FailureKind, string> = {
+  offline: "You appear to be offline. Please check your internet connection, then try again.",
+  timeout: "This is taking longer than expected, so I stopped waiting. Your connection may be slow. Please try again.",
+  network: "I can't reach the QTO server. Your connection may be weak, or the server may be restarting. Please try again.",
+  session: "Your session has expired. Please sign in again to keep chatting.",
+  busy: "I'm receiving too many requests right now. Please wait a few seconds and try again.",
+  server: "Something went wrong on our side while preparing the answer. Please try again in a moment.",
+  unknown: UNAVAILABLE_TEXT(),
+};
+
+function UNAVAILABLE_TEXT() {
+  return "I could not reach the assistant service just now. Please try again in a moment.";
+}
+
+/** Turns any failed call into a plain message that tells the estimator what actually went wrong. */
+export function describeFailure(error: unknown): { kind: FailureKind; message: string } {
+  let kind: FailureKind = "unknown";
+  if (typeof navigator !== "undefined" && navigator.onLine === false) kind = "offline";
+  else if (error instanceof ApiError) {
+    kind = error.status === 401 ? "session" : error.status === 429 ? "busy" : error.status >= 500 ? "server" : "unknown";
+  } else if (error instanceof Error && error.name === "TimeoutError") kind = "timeout";
+  else if (error instanceof TypeError) kind = "network";
+  return { kind, message: FAILURE_TEXT[kind] };
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const e = new Error("timeout");
+      e.name = "TimeoutError";
+      reject(e);
+    }, ms);
+    promise.then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
+  });
+}
+
+const STATUSES: AssistantStatus[] = ["answered", "no_answer", "out_of_scope", "other_trade", "unavailable", "not_ready"];
+
+function text(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function textList(value: unknown, max: number): string[] {
+  return Array.isArray(value)
+    ? value.filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim()).slice(0, max)
+    : [];
+}
+
+function citations(value: unknown): AssistantCitation[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((raw): AssistantCitation[] => {
+    if (!raw || typeof raw !== "object") return [];
+    const c = raw as Record<string, unknown>;
+    const label = text(c.label) || (text(c.sheet_number) ? `Sheet ${text(c.sheet_number)}` : "");
+    if (!label) return [];
+    return [{
+      label,
+      sheet_id: typeof c.sheet_id === "string" ? c.sheet_id : null,
+      file_id: typeof c.file_id === "string" ? c.file_id : null,
+      page_number: typeof c.page_number === "number" ? c.page_number : null,
+      sheet_number: text(c.sheet_number),
+      quote: text(c.quote),
+    }];
+  });
+}
+
+/** The server shape is trusted only after it is checked here, so a malformed reply cannot break the panel. */
+export function normalizeReply(raw: unknown): AssistantReply {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const answer = text(r.answer).trim();
+  const status = STATUSES.includes(r.status as AssistantStatus)
+    ? (r.status as AssistantStatus)
+    : answer ? "answered" : "unavailable";
+  return {
+    answer: answer || UNAVAILABLE_ANSWER,
+    status: answer ? status : "unavailable",
+    citations: citations(r.citations),
+    suggestions: textList(r.suggestions, 3),
+  };
+}
+
+export function normalizeStart(raw: unknown): AssistantStart {
+  const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const greeting = text(r.greeting).trim();
+  if (!greeting) return FALLBACK_START;
+  const suggestions = textList(r.suggestions, 3);
+  return {
+    greeting,
+    suggestions: suggestions.length ? suggestions : FALLBACK_START.suggestions,
+    ready: r.ready !== false,
+    note: text(r.note).trim() || null,
+  };
+}
+
+export async function fetchAssistantStart(projectId: string, sheetId?: string): Promise<AssistantStart> {
+  const query = sheetId ? `?sheet_id=${encodeURIComponent(sheetId)}` : "";
+  return normalizeStart(await api(`/projects/${projectId}/assistant/start${query}`));
+}
+
+export async function askAssistant(
+  projectId: string, message: string, sheetId: string | undefined, history: AssistantHistoryTurn[],
+): Promise<AssistantReply> {
+  const body: { message: string; sheet_id?: string; history: AssistantHistoryTurn[] } = { message, history };
+  if (sheetId) body.sheet_id = sheetId;
+  const raw = await withTimeout(api(`/projects/${projectId}/assistant/chat`, { method: "POST", body }), REPLY_TIMEOUT_MS);
+  return normalizeReply(raw);
+}
+
+/** The last turns of the conversation, without the welcome message, in the shape the API expects. */
+export function historyFor(messages: AssistantMessage[]): AssistantHistoryTurn[] {
+  return messages
+    .filter((m) => !m.greeting && m.content.trim() !== "")
+    .slice(-HISTORY_TURNS)
+    .map((m) => ({ role: m.role, content: m.content }));
+}
+
+const storageKey = (projectId: string) => `qto-assistant:${projectId}`;
+
+export function loadConversation(projectId: string): AssistantMessage[] {
+  try {
+    const raw = sessionStorage.getItem(storageKey(projectId));
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((m): m is AssistantMessage =>
+        !!m && typeof m === "object" && typeof (m as AssistantMessage).id === "string"
+        && ((m as AssistantMessage).role === "user" || (m as AssistantMessage).role === "assistant")
+        && typeof (m as AssistantMessage).content === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveConversation(projectId: string, messages: AssistantMessage[]) {
+  try {
+    sessionStorage.setItem(storageKey(projectId), JSON.stringify(messages.slice(-STORED_MESSAGES)));
+  } catch {
+    /* storage blocked or full: the chat still works for this visit */
+  }
+}
+
+export function clearConversation(projectId: string) {
+  try {
+    sessionStorage.removeItem(storageKey(projectId));
+  } catch {
+    /* nothing to clear */
+  }
+}
+
+let counter = 0;
+export function messageId(): string {
+  counter += 1;
+  return `m${Date.now().toString(36)}${counter}`;
+}

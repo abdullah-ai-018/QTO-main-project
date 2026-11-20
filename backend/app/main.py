@@ -8,7 +8,7 @@ from sqlalchemy.exc import OperationalError
 from app import models  # noqa: F401 - register tables
 from app.core.config import settings
 from app.core.migrate import migrate
-from app.routers import ai, auth, classifications, files, items, projects, reports, rooms_doors, sheets, training, walls
+from app.routers import ai, assistant, auth, classifications, document_context, files, items, projects, reports, rooms_doors, sheets, training, walls
 
 app = FastAPI(title="Drywall Takeoff API", version="0.1.0")
 MAX_BODY = (settings.max_upload_mb + 1) * 1024 * 1024  # largest PDF plus the multipart wrapping
@@ -35,7 +35,7 @@ app.add_middleware(
     expose_headers=["Content-Disposition"],
 )
 
-for r in (auth, projects, files, sheets, classifications, items, reports, ai, walls, rooms_doors, training):
+for r in (auth, projects, files, sheets, classifications, items, reports, ai, walls, rooms_doors, training, document_context, assistant):
     app.include_router(r.router)
 
 

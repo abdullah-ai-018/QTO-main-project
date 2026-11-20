@@ -92,6 +92,10 @@ class SheetOut(ORM):
     scale_text: str | None
     pixels_per_foot: float | None
     scale_source: str
+    scale_verified: bool = False
+    scale_verified_by: str | None = None
+    scale_verified_at: datetime | None = None
+    scale_verification: dict | None = None
     sort_order: int
     discipline: str | None = None
     sheet_type: str | None = None
@@ -103,8 +107,9 @@ class SheetPatch(BaseModel):
     number: str | None = Field(default=None, max_length=50)
     title: str | None = Field(default=None, max_length=255)
     scale_text: str | None = Field(default=None, max_length=80)
-    pixels_per_foot: float | None = Field(default=None, gt=0)
+    pixels_per_foot: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     scale_source: Literal["none", "detected", "preset", "calibrated", "ai"] | None = None
+    scale_verified: bool | None = None
     discipline: str | None = Field(default=None, max_length=30)
     sheet_type: str | None = Field(default=None, max_length=40)
 
@@ -179,22 +184,11 @@ class ClassificationOut(ORM):
     drywall_proof: dict | None = None
 
 
-# ---------- AI ----------
-class DrywallTypesOut(BaseModel):
-    decided: int
-    manual: int
-    unanswered: list[str]
-    model: str | None
-    classifications: list[ClassificationOut]
-
-
-AiKind = Literal["sheet_info", "wall_types", "door_schedule"]
-
-
 class AiRunOut(ORM):
     id: str
     project_id: str
     sheet_id: str | None
+    file_id: str | None = None
     kind: str
     parent_id: str | None = None
     status: str
@@ -208,46 +202,10 @@ class AiRunOut(ORM):
     created_at: datetime
 
 
-class SheetInfoRunIn(BaseModel):
-    sheet_ids: list[str] | None = None  # None = every sheet in the project
-    only_new: bool = True  # skip sheets that already have a finished AI read
-
-
-class ExtractIn(BaseModel):
-    kind: Literal["wall_types", "door_schedule"]
-    rect: list[float] = Field(min_length=4, max_length=4)  # [x0, y0, x1, y1] in sheet image px
-
-
-class ApplySheetInfoIn(BaseModel):
-    fields: list[Literal["number", "title", "scale", "type"]] = ["number", "title", "scale", "type"]
-
-
-class ApplyClassificationsIn(BaseModel):
-    items: list[ClassificationIn] = Field(min_length=1, max_length=200)
-
-
-# ---------- Phase 3: wall detection ----------
-class DetectWallsIn(BaseModel):
-    rect: list[float] | None = Field(default=None, min_length=4, max_length=4)  # image px; None = whole sheet
-    min_thickness_in: float = Field(default=2.5, gt=0, le=24)
-    max_thickness_in: float = Field(default=12.0, gt=0, le=36)  # thicker: masonry / exterior
-    min_length_ft: float = Field(default=1.5, gt=0, le=50)
-    # auto: vector lines if the page has them, else read the scanned image
-    mode: Literal["auto", "vector", "raster"] = "auto"
-
-
-class DetectedWallIn(BaseModel):
-    points: list[list[float]] = Field(min_length=2, max_length=2)
-    classification_id: str
-    index: int | None = Field(default=None, ge=0)  # position in the run's walls, for training labels
-    rejected_index: int | None = Field(default=None, ge=0)  # or in the run's rejected list ("Add back")
-    note: str = Field(default="", max_length=500)  # estimator's own note, kept as proof
-
-
-class ApplyWallsIn(BaseModel):
-    walls: list[DetectedWallIn] = Field(default=[], max_length=5000)
-    skipped: list[int] = Field(default=[], max_length=5000)  # indices the user marked "not a wall"
-    check_run_id: str | None = None  # AI wall check whose answers become each wall's proof
+class WallReviewIn(BaseModel):
+    action: Literal["keep", "remove", "change_type", "reverify"]
+    tag: str | None = Field(default=None, min_length=1, max_length=60)
+    note: str = Field(default="", max_length=1000)
 
 
 class TrainingStatsOut(BaseModel):
@@ -285,14 +243,13 @@ class ItemOut(ORM):
     created_at: datetime
 
 
-# ---------- rooms (ceilings) and doors ----------
-class DetectBatchIn(BaseModel):
-    sheet_ids: list[str] = Field(min_length=1, max_length=500)
-    kinds: list[Literal["walls", "rooms", "doors"]] = Field(min_length=1, max_length=3)
-
-
-class DetectDoorsIn(BaseModel):
-    rect: list[float] | None = Field(default=None, min_length=4, max_length=4)
+# ---------- rooms (ceilings) ----------
+class DetectRoomsIn(BaseModel):
+    rect: list[float] | None = Field(default=None, min_length=4, max_length=4)  # image px; None = whole sheet
+    min_thickness_in: float = Field(default=2.5, gt=0, le=24)
+    max_thickness_in: float = Field(default=12.0, gt=0, le=36)
+    min_length_ft: float = Field(default=1.5, gt=0, le=50)
+    mode: Literal["auto", "vector", "raster"] = "auto"
 
 
 class PickedRoomIn(BaseModel):
@@ -305,10 +262,36 @@ class ApplyRoomsIn(BaseModel):
     rooms: list[PickedRoomIn] = Field(min_length=1, max_length=2000)
 
 
-class PickedDoorIn(BaseModel):
-    index: int = Field(ge=0)
-    classification_id: str
+# ---------- QTO Assistant ----------
+class AssistantTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(max_length=4000)
 
 
-class ApplyDoorsIn(BaseModel):
-    doors: list[PickedDoorIn] = Field(min_length=1, max_length=5000)
+class AssistantChatIn(BaseModel):
+    message: str = Field(max_length=4000)
+    sheet_id: str | None = Field(default=None, max_length=36)  # the sheet the estimator has open; preferred in search
+    history: list[AssistantTurn] = Field(default_factory=list, max_length=40)
+
+
+class AssistantCitation(BaseModel):
+    label: str  # "Sheet A-103 · page 12"
+    sheet_id: str | None = None
+    file_id: str | None = None
+    page_number: int | None = None
+    sheet_number: str = ""
+    quote: str = ""
+
+
+class AssistantChatOut(BaseModel):
+    answer: str
+    status: Literal["answered", "no_answer", "out_of_scope", "other_trade", "unavailable", "not_ready"]
+    citations: list[AssistantCitation] = Field(default_factory=list)
+    suggestions: list[str] = Field(default_factory=list)
+
+
+class AssistantStartOut(BaseModel):
+    greeting: str
+    suggestions: list[str] = Field(default_factory=list)
+    ready: bool
+    note: str | None = None

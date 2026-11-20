@@ -1,7 +1,9 @@
 # Tests
 
-Integration tests. They run inside the backend container against the live API, seed their own demo
-project, and mock every AI call (no keys needed).
+The pytest suite includes a rendered PDF upload and AI wall workflow with mocked providers. The
+container integration scripts exercise the running API and seed their own demo projects. Use a test
+stack with the Jev key unset when running those scripts offline, since uploads queue analysis when
+the server has a Jev key.
 
 ```bash
 docker compose exec backend sh tests/run_all.sh          # integration suites
@@ -23,9 +25,8 @@ failure. Install `requirements-dev.txt` first (pytest, pytest-cov).
   live in `data/benchmark/golden/` (git-ignored) and are skipped on machines that don't have them.
 - Limits: tolerances in each golden file, minimums in `evals/thresholds.json`.
 
-The AI layers (recorded model answers, live model runs) are not built yet.
-
-Unit tests (`tests/test_*.py`, pytest) build their inputs in code: no PDFs, no network.
+The golden suite measures the independent geometry utilities. Use estimator-reviewed drawings to
+evaluate the live Jev, Gemini and Claude results.
 
 | File | Covers |
 |---|---|
@@ -33,12 +34,18 @@ Unit tests (`tests/test_*.py`, pytest) build their inputs in code: no PDFs, no n
 | `test_wall_detect.py` | Clipping to the selection box, dashed lines, stair/hatch ladders vs partitions in a row, tag matching, opening flags, cleanup idempotence, removed walls kept for review, 5/8/12" walls in real units |
 | `test_raster_walls.py` | Scanned-sheet bands: 5" wall found, 1" line ignored, door gap splits a wall, 2 degree skew measured |
 | `test_rooms.py` | 13 rooms on the demo plan with the right square feet, doorways closed off |
-| `test_doors.py` | 12 single 3'-0" doors from swing arcs, selection box |
 | `test_materials.py` | Board SF, sheets with waste, studs per run, track, opening deductions |
 | `test_geometry.py` | Feet, square feet, counts; cutouts, bowties, bad points |
 | `test_pdf_text.py` | Garbled-font repair, scales, sheet number and title, scanned-page check |
-| `test_wall_ai.py` | AI check offline: votes to verdict, wall types, tiling, loose model JSON |
-| `test_wall_trace.py` | Drywall types from the legend (85% / 15% bands, hand decisions kept) and tag traces: Gemini/Claude outcomes, conflicts, vector lengths |
+| `test_wall_ai.py` | Gemini structured transport and response limits |
+| `test_wall_pipeline_providers.py` | Jev choices and boxes, stable coordinate conversion, Gemini boundaries and Claude review-only validation |
+| `test_wall_workflow.py` | PDF upload and rendering, resume from failures, per-page scale gate, persistent overlays, type colors and estimator audit history |
+| `test_tag_locator.py` | Tag callouts from the PDF text layer, OCR and Jev image tiers, notes column exclusion, no probability dropping |
+| `test_local_page_kind.py` | Page classification from printed titles: floor plan titles, index rows and references, wall type headings, pages left to Jev |
+| `test_deepseek_client.py` | DeepSeek request shape, usage mapping and error messages |
+| `test_assistant_retrieval.py` | Evidence ordering with the open sheet first, tag definitions and mark counts, outline and suggestions |
+| `test_assistant_guard.py` and `test_qto_assistant.py` | Fixed refusals, quote and number verification, typo repair, history, router fallback |
+| `test_ai_lifecycle.py` | Job deduplication, stale jobs, dispatch failures and retired routes |
 | `test_evals_match.py` | The golden-sheet wall matcher |
 | `test_pricing.py` | AI call cost from published prices: known models, Haiku long prompts, DeepSeek peak hours, unknown model gives None |
 | `test_config.py` | Startup refuses weak secrets and unsafe production settings; AI switches match the client's key |
@@ -49,16 +56,12 @@ Unit tests (`tests/test_*.py`, pytest) build their inputs in code: no PDFs, no n
 | File | Covers |
 |---|---|
 | `integration/core_takeoff.py` | Auth, projects, upload, sheets, drawing, materials, Excel |
-| `integration/ai_reading.py` | Title blocks, wall type legends, door schedules (mocked model) |
-| `integration/wall_detection.py` | Vector wall detection, tags, rotated pages, apply |
-| `integration/hybrid_pipeline.py` | Scanned-sheet walls, AI wall check rules, proof |
-| `integration/rooms_doors_undo.py` | Rooms, doors, cutouts, soft delete and restore |
+| `integration/wall_detection.py` | Vector geometry fixtures and rotated pages |
+| `integration/hybrid_pipeline.py` | Scanned-sheet geometry and historic run readback |
+| `integration/rooms_doors_undo.py` | Room measurement, historical opening handling, cutouts, soft delete and restore |
 | `integration/ocr_geometry.py` | OCR on scans, deskew, Shapely areas, room squaring |
 | `integration/training_data.py` | Review labels and the training export |
-| `integration/batch_detect.py` | Walls, rooms and doors on many sheets through the Celery worker; repeats skipped; bad input refused |
 | `integration/stuck_jobs.py` | Jobs a dead worker left running or queued are failed and can run again; failed AI jobs never re-run |
 | `integration/ai_costs.py` | Daily AI budget (402), no repeat of a job in progress (409), cost report; makes no AI calls |
 | `integration/session_cookie.py` | Browser login in an HttpOnly cookie: set, used, refused from other sites, cleared on logout |
 | `integration/revisions.py` | Upload a revised plan, compare it with the old sheet, flag affected takeoff |
-
-`scripts/live_wall_check.py` is not a test: it calls the real AI providers with your keys and costs money.

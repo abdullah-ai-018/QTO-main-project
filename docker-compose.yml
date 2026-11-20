@@ -25,6 +25,20 @@ services:
       timeout: 3s
       retries: 20
 
+  context-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: drywall_context
+      POSTGRES_PASSWORD: ${CONTEXT_DB_PASSWORD:-drywall_context}
+      POSTGRES_DB: drywall_context
+    volumes:
+      - context_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U drywall_context -d drywall_context"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
   backend:
     build:
       context: ./backend
@@ -34,6 +48,7 @@ services:
     env_file: .env
     environment:
       PYTHONPATH: /app
+      CONTEXT_DATABASE_URL: ${CONTEXT_DATABASE_URL:-postgresql+psycopg://drywall_context:drywall_context@context-db:5432/drywall_context}
     volumes:
       - ./backend:/app  # code, tests, scripts, pytest.ini (hot reload)
       - ./data/plansets:/app/data/plansets:ro  # client plan sets (git-ignored)
@@ -52,6 +67,8 @@ services:
   worker:
     image: drywall-takeoff-backend:dev
     env_file: .env
+    environment:
+      CONTEXT_DATABASE_URL: ${CONTEXT_DATABASE_URL:-postgresql+psycopg://drywall_context:drywall_context@context-db:5432/drywall_context}
     volumes:
       - ./backend:/app
       - storage:/data/storage
@@ -79,5 +96,6 @@ services:
 
 volumes:
   pgdata:
+  context_pgdata:
   storage:
   ocr_models:

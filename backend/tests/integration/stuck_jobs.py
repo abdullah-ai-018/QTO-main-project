@@ -1,7 +1,6 @@
 """Jobs left "running" or "queued" by a worker that died are cleared, so they stop blocking a fresh run.
 Runs in the backend container against the live API and worker."""
 import json
-import time
 import urllib.request
 
 from sqlalchemy import text
@@ -42,9 +41,9 @@ proj = db.query(Project).filter(Project.org_id == user.org_id).order_by(Project.
 _, sheets = call("GET", f"/projects/{proj.id}/sheets", token=tok)
 plan = sheets[0]["id"]
 
-dead = AiRun(project_id=proj.id, sheet_id=plan, kind="wall_detect", status="running")
-lost = AiRun(project_id=proj.id, sheet_id=plan, kind="room_detect", status="queued")
-busy = AiRun(project_id=proj.id, sheet_id=plan, kind="door_detect", status="running")
+dead = AiRun(project_id=proj.id, sheet_id=plan, kind="room_detect", status="running")
+lost = AiRun(project_id=proj.id, sheet_id=plan, kind="wall_workflow", status="queued")
+busy = AiRun(project_id=proj.id, sheet_id=plan, kind="wall_reverify", status="running")
 db.add_all([dead, lost, busy])
 db.commit()
 # Backdate them as a crashed worker would leave them (raw SQL: the ORM would stamp updated_at = now).
@@ -53,24 +52,19 @@ db.execute(text("UPDATE ai_runs SET created_at = now() - interval '7 hours', upd
 db.execute(text("UPDATE ai_runs SET updated_at = now() - interval '5 minutes' WHERE id = :i"), {"i": busy.id})
 db.commit()
 
-s, status = call("GET", f"/projects/{proj.id}/detect-status", token=tok)
+s, status = call("GET", f"/projects/{proj.id}/ai/runs", token=tok)
 by = {r["kind"]: r for r in status if r["sheet_id"] == plan}
-check(by["wall_detect"]["status"] == "failed" and "worker" in (by["wall_detect"]["error"] or ""),
+check(by["room_detect"]["status"] == "failed" and "worker" in (by["room_detect"]["error"] or ""),
       "running 31 min with no update: marked failed, with a reason")
-check(by["room_detect"]["status"] == "failed", "queued 7 hours and never started: marked failed")
-check(by["door_detect"]["status"] == "running", "running 5 min: left alone, it may still be working")
+_, queued = call("GET", f"/ai/runs/{lost.id}", token=tok)
+check(queued["status"] == "failed", "queued 7 hours and never started: marked failed")
+check(by["wall_reverify"]["status"] == "running", "running 5 min: left alone, it may still be working")
 
-s, runs = call("POST", f"/projects/{proj.id}/detect-batch", {"sheet_ids": [plan], "kinds": ["walls", "doors"]}, tok)
-check(s == 201 and [r["kind"] for r in runs] == ["wall_detect"], "walls can run again; doors still busy, skipped")
-for _ in range(60):
-    _, r = call("GET", f"/ai/runs/{runs[0]['id']}", token=tok)
-    if r["status"] in ("done", "failed"):
-        break
-    time.sleep(1)
-check(r["status"] == "done" and len(r["result"]["walls"]) == 29, "the fresh walls run finished on the worker")
+s, r = call("POST", f"/sheets/{plan}/detect-rooms", {}, tok)
+check(s == 201 and r["status"] == "done" and len(r["result"]["rooms"]) == 13, "the fresh independent room run finished")
 
 # A job marked failed (stuck, or failed before) is not run again when Celery delivers its message twice.
-paid = AiRun(project_id=proj.id, sheet_id=plan, kind="sheet_info", status="failed", error="stuck")
+paid = AiRun(project_id=proj.id, sheet_id=plan, kind="wall_workflow", status="failed", error="stuck")
 db.add(paid)
 db.commit()
 run_ai_job(paid.id)

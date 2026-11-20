@@ -1,4 +1,4 @@
-"""Phase 4 step 1 tests: review labels saved, export zip. Runs inside the backend container."""
+"""Check that historical labels and manual walls can still be exported."""
 import io
 import json
 import urllib.request
@@ -7,7 +7,7 @@ import zipfile
 from PIL import Image
 
 from app.core.db import SessionLocal
-from app.models import Project, Sheet, User, WallLabel
+from app.models import AiRun, Project, Sheet, TakeoffItem, User, WallLabel, uid
 from app.seed import main as seed
 
 API = "http://localhost:8000"
@@ -48,37 +48,26 @@ wall = next(c for c in classes if c["kind"] == "linear")
 s, st0 = call("GET", f"/projects/{proj.id}/training/stats", token=tok)
 check(s == 200 and st0["sheets_labeled"] == 0, f"fresh project has no labels {st0}")
 
-s, run = call("POST", f"/sheets/{plan.id}/detect-walls", {}, tok)
-walls = run["result"]["walls"]
-n = len(walls)
-keep = [{"points": w["points"], "classification_id": wall["id"], "index": i} for i, w in enumerate(walls) if i >= 3]
-skip = [0, 1, 2]
-s, items = call("POST", f"/ai/runs/{run['id']}/apply-walls", {"walls": keep, "skipped": skip}, tok)
-check(s == 201 and len(items) == n - 3, f"{len(items)} items created, 3 skipped")
+# Simulate saved records from before the route was retired.
+walls = [
+    {"points": [[500, y], [2500, y]]} for y in (1000, 1500, 2000)
+]
+with SessionLocal() as db:
+    run = AiRun(id=uid(), project_id=proj.id, sheet_id=plan.id, kind="wall_detect", status="applied")
+    db.add(run)
+    db.flush()
+    for index, measurement in enumerate(walls):
+        points = measurement["points"]
+        item = TakeoffItem(id=uid(), sheet_id=plan.id, classification_id=wall["id"], kind="linear",
+                           points=points, quantity=2000 / plan.pixels_per_foot)
+        db.add(item)
+        db.add(WallLabel(project_id=proj.id, sheet_id=plan.id, run_id=run.id, wall_index=index, label="wall",
+                         points=points, thickness_in=5, length_ft=item.quantity,
+                         classification_id=wall["id"], item_id=item.id))
+    db.add(WallLabel(project_id=proj.id, sheet_id=plan.id, run_id=run.id, wall_index=8, label="not_wall",
+                     points=[[0, 0], [20, 0]], thickness_in=1, length_ft=1))
+    db.commit()
 
-db = SessionLocal()
-labels = db.query(WallLabel).filter(WallLabel.run_id == run["id"]).all()
-check(len(labels) == n, f"{len(labels)} labels saved for {n} walls")
-check(sum(lb.label == "not_wall" for lb in labels) == 3, "3 not_wall labels")
-check(all(lb.item_id for lb in labels if lb.label == "wall"), "kept walls link to their takeoff item")
-check(all(lb.thickness_in > 0 for lb in labels), "thickness stored")
-db.close()
-
-s, _ = call("POST", f"/ai/runs/{run['id']}/apply-walls", {"walls": [], "skipped": [0, 0]}, tok)
-check(s == 400, "duplicate index refused")
-s, _ = call("POST", f"/ai/runs/{run['id']}/apply-walls", {"walls": [], "skipped": [n + 5]}, tok)
-check(s == 400, "out of range index refused")
-s, _ = call("POST", f"/ai/runs/{run['id']}/apply-walls", {"walls": [], "skipped": []}, tok)
-check(s == 400, "empty apply refused")
-
-# All skipped is allowed (a sheet full of false positives is still useful data).
-s, run2 = call("POST", f"/sheets/{plan.id}/detect-walls", {}, tok)
-s, items2 = call("POST", f"/ai/runs/{run2['id']}/apply-walls", {"skipped": list(range(len(run2['result']['walls'])))}, tok)
-check(s == 201 and items2 == [], "apply with everything skipped saves labels, adds no items")
-s, _ = call("POST", f"/ai/runs/{run2['id']}/apply-walls", {"skipped": [0]}, tok)
-db = SessionLocal()
-check(db.query(WallLabel).filter(WallLabel.run_id == run2["id"]).count() == 1, "re-apply replaces earlier labels")
-db.close()
 
 # A wall drawn by hand (missed by the detector).
 s, manual = call("POST", f"/sheets/{plan.id}/items",
@@ -88,7 +77,7 @@ s, sh = call("PATCH", f"/sheets/{plan.id}", {"walls_complete": True}, tok)
 check(s == 200 and sh["walls_complete"] is True, "sheet marked complete")
 
 s, st = call("GET", f"/projects/{proj.id}/training/stats", token=tok)
-check(st == {"sheets_labeled": 1, "sheets_complete": 1, "walls": n - 3, "not_walls": 3 + 1, "manual_walls": 1}, f"stats {st}")
+check(st == {"sheets_labeled": 1, "sheets_complete": 1, "walls": 3, "not_walls": 1, "manual_walls": 1}, f"stats {st}")
 
 s, data = call("GET", f"/projects/{proj.id}/training/export.zip", token=tok, raw=True)
 check(s == 200, "export works")
@@ -97,13 +86,13 @@ names = z.namelist()
 folder = next(nm.split("/")[0] for nm in names if nm.endswith("labels.json"))
 check({"README.txt", "manifest.json", f"{folder}/image.png", f"{folder}/mask.png", f"{folder}/labels.json"} <= set(names), f"zip files {names}")
 meta = json.loads(z.read(f"{folder}/labels.json"))
-check(len(meta["walls"]) == n - 3 + 1 and len(meta["not_walls"]) == 4, "labels.json counts")
+check(len(meta["walls"]) == 4 and len(meta["not_walls"]) == 1, "labels.json counts")
 check(sum(w["source"] == "manual" for w in meta["walls"]) == 1, "manual wall marked manual")
 img = Image.open(io.BytesIO(z.read(f"{folder}/image.png")))
 mask = Image.open(io.BytesIO(z.read(f"{folder}/mask.png")))
 check(img.size == mask.size and mask.mode == "L", f"mask matches image size {mask.size}")
 check(mask.getpixel((250, 100)) == 255 and mask.getpixel((5, 5)) == 0, "mask has the manual wall, background is 0")
-kept = walls[3]["points"]
+kept = walls[0]["points"]
 mx, my = (kept[0][0] + kept[1][0]) / 2, (kept[0][1] + kept[1][1]) / 2
 check(mask.getpixel((round(mx), round(my))) == 255, "mask has a detected wall")
 frac = sum(1 for v in mask.getdata() if v) / (mask.size[0] * mask.size[1])
@@ -114,25 +103,5 @@ s, _ = call("GET", f"/projects/{proj.id}/training/export.zip", token=other["toke
 check(s == 404, "other company cannot export")
 s, _ = call("GET", f"/projects/{proj.id}/training/stats", token=other["token"])
 check(s == 404, "other company cannot read stats")
-# "Add back": a wall the cleanup removed (the demo stair) becomes a normal item and a "wall" label.
-s, run3 = call("POST", f"/sheets/{plan.id}/detect-walls", {}, tok)
-n3 = len(run3["result"]["walls"])
-rej = run3["result"]["rejected"]
-check(any(r["reason"] == "ladder" for r in rej), f"demo stair treads come back as rejected ({len(rej)})")
-ri = next(i for i, r in enumerate(rej) if r["reason"] == "ladder")
-s, back = call("POST", f"/ai/runs/{run3['id']}/apply-walls",
-               {"walls": [{"points": rej[ri]["points"], "classification_id": wall["id"], "rejected_index": ri}]}, tok)
-check(s == 201 and len(back) == 1 and back[0]["evidence"]["restored"]["removed_by"] == "ladder",
-      "removed wall added back, proof says what removed it")
-db = SessionLocal()
-lb = db.query(WallLabel).filter(WallLabel.run_id == run3["id"]).one()
-check(lb.label == "wall" and lb.wall_index == n3 + ri and lb.item_id == back[0]["id"], "added-back wall labelled 'wall'")
-db.close()
-s, _ = call("POST", f"/ai/runs/{run3['id']}/apply-walls",
-            {"walls": [{"points": rej[0]["points"], "classification_id": wall["id"], "rejected_index": len(rej)}]}, tok)
-check(s == 400, "out of range removed-wall index refused")
-s, _ = call("POST", f"/ai/runs/{run3['id']}/apply-walls",
-            {"walls": [{"points": rej[0]["points"], "classification_id": wall["id"], "index": 0, "rejected_index": 0}]}, tok)
-check(s == 400, "wall index and removed-wall index together refused")
 
 print("ALL TRAINING TESTS PASSED")

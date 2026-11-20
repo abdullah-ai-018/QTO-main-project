@@ -12,6 +12,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -78,6 +79,15 @@ class PlanFile(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class ContextDeletion(Base):
+    """Durable cleanup requests for records in the separate document database."""
+
+    __tablename__ = "document_context_deletions"
+    scope: Mapped[str] = mapped_column(String(12), primary_key=True)
+    target_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class Sheet(Base):
     __tablename__ = "sheets"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
@@ -94,6 +104,10 @@ class Sheet(Base):
     scale_text: Mapped[str | None] = mapped_column(String(80), nullable=True)
     pixels_per_foot: Mapped[float | None] = mapped_column(Float, nullable=True)
     scale_source: Mapped[str] = mapped_column(String(20), default="none")  # none | detected | preset | calibrated | ai
+    scale_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    scale_verified_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    scale_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    scale_verification: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
     discipline: Mapped[str | None] = mapped_column(String(30), nullable=True)
     sheet_type: Mapped[str | None] = mapped_column(String(40), nullable=True)
@@ -137,15 +151,16 @@ class Classification(Base):
 
 
 class AiRun(Base):
-    """One call to the LLM: read a title block, a partition legend, or a door schedule."""
+    """A background job and its progress, provider usage, and result."""
 
     __tablename__ = "ai_runs"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     sheet_id: Mapped[str | None] = mapped_column(ForeignKey("sheets.id", ondelete="CASCADE"), index=True)
+    file_id: Mapped[str | None] = mapped_column(ForeignKey("plan_files.id", ondelete="CASCADE"), index=True)
     kind: Mapped[str] = mapped_column(String(20))  # sheet_info | wall_types | door_schedule | wall_detect | wall_check
     parent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)  # wall_check -> its wall_detect run
-    status: Mapped[str] = mapped_column(String(10), default="queued")  # queued | running | done | failed | applied | dismissed
+    status: Mapped[str] = mapped_column(String(10), default="queued")  # queued | running | paused | done | failed | applied | dismissed
     rect: Mapped[list | None] = mapped_column(JSON, nullable=True)  # [x0, y0, x1, y1] sheet image px
     result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
@@ -158,6 +173,51 @@ class AiRun(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class WallPage(Base):
+    """Page classification, catalog evidence, and the original detection checkpoint."""
+
+    __tablename__ = "wall_pages"
+    sheet_id: Mapped[str] = mapped_column(ForeignKey("sheets.id", ondelete="CASCADE"), primary_key=True)
+    classification: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    wall_types: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    catalog_stage: Mapped[str] = mapped_column(String(24), default="page_classification")
+    catalog_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    catalog_warning: Mapped[str | None] = mapped_column(Text, nullable=True)
+    detected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    red_ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    detection_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    detection_coverage: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class WallTypeColor(Base):
+    """Keep the same visible assignment for a tag across every sheet in a project."""
+
+    __tablename__ = "wall_type_colors"
+    __table_args__ = (UniqueConstraint("project_id", "color"),)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    tag_key: Mapped[str] = mapped_column(String(60), primary_key=True)
+    color: Mapped[str] = mapped_column(String(7))
+
+
+class WallInstance(Base):
+    """A stable detection paired with its annotations, verification, and estimator history."""
+
+    __tablename__ = "wall_instances"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    sheet_id: Mapped[str] = mapped_column(ForeignKey("sheets.id", ondelete="CASCADE"), index=True)
+    position: Mapped[int] = mapped_column(Integer)
+    detection: Mapped[dict] = mapped_column(JSON)
+    wall_type: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    annotation: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    verification: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    review_status: Mapped[str] = mapped_column(String(12), default="pending")
+    review_type: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    history: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
 class WallLabel(Base):

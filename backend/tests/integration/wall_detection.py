@@ -1,6 +1,7 @@
-"""Phase 3 tests. Runs inside the backend container."""
+"""Regression coverage for vector room boundaries, search and wall workflow access."""
 import json
 import urllib.request
+import uuid
 
 import fitz
 
@@ -66,7 +67,6 @@ lens = sorted(round(w["length_ft"]) for w in fres["walls"])
 check(lens == [25, 40], f"filled-rectangle walls found, block ignored {lens}")
 
 # ---- region clip ----
-k2 = DPI / 72 * 9
 rect = [(250 - 10) * DPI / 72, (250 - 10) * DPI / 72, (250 + 45 * 9) * DPI / 72, (250 + 32 * 9) * DPI / 72]
 cres = detect(doc[0], DPI, PPF, rect_px=rect)
 check(0 < cres["stats"]["total_lf"] < 200, f"region limits detection ({cres['stats']['total_lf']} LF)")
@@ -86,58 +86,21 @@ user = db.query(User).filter(User.email == "demo@example.com").first()
 proj = db.query(Project).filter(Project.org_id == user.org_id).order_by(Project.created_at.desc()).first()
 sheets = db.query(Sheet).filter(Sheet.project_id == proj.id).order_by(Sheet.sort_order).all()
 db.close()
-plan, rcp = sheets[0], sheets[1]
+plan = sheets[0]
 
 s, tok = call("POST", "/auth/login", {"email": "demo@example.com", "password": "demo12345"})
 tok = tok["token"]
-s, classes = call("GET", f"/projects/{proj.id}/classifications", token=tok)
-wall_a = next(c for c in classes if c["name"].startswith("Wall A"))
-s, a1 = call("POST", f"/projects/{proj.id}/classifications", {"name": "A1 partition", "kind": "linear", "tag": "A1"}, tok)
-s, b1 = call("POST", f"/projects/{proj.id}/classifications", {"name": "B1 furring", "kind": "linear", "tag": "B1", "sides": 1}, tok)
+s, _ = call("POST", f"/sheets/{plan.id}/detect-walls", {}, tok)
+check(s == 404, "legacy standalone wall detection endpoint is retired")
+s, workflow = call("GET", f"/sheets/{plan.id}/wall-workflow", token=tok)
+check(s == 200 and workflow["sheet_id"] == plan.id, "wall workflow is scoped to the selected sheet")
 
-s, run = call("POST", f"/sheets/{plan.id}/detect-walls", {}, tok)
-check(s == 201 and run["status"] == "done" and run["kind"] == "wall_detect", "detect endpoint works")
-walls = run["result"]["walls"]
-check(abs(run["result"]["stats"]["total_lf"] - DEMO_EXPECTED_LF) < 9, "API detection LF matches")
-tagged = {w["classification_id"] for w in walls if w["classification_id"]}
-check(tagged == {a1["id"], b1["id"]}, "tags map to the project's A1/B1 wall types")
-
-_, legend = call("GET", f"/sheets/{sheets[2].id}", token=tok)
-check(legend["pixels_per_foot"] is None, "legend sheet has no scale")
-s, noscale = call("POST", f"/sheets/{sheets[2].id}/detect-walls", {}, tok)
-check(s == 400 and "scale" in noscale, "no-scale sheet refused with a clear message")
-
-apply = [{"points": w["points"], "classification_id": w["classification_id"] or wall_a["id"]} for w in walls]
-s, items = call("POST", f"/ai/runs/{run['id']}/apply-walls", {"walls": apply}, tok)
-check(s == 201 and len(items) == len(walls), f"{len(items)} takeoff items created")
-s, summ = call("GET", f"/projects/{proj.id}/summary", token=tok)
-lf = sum(r["quantity"] for r in summ["rows"] if r["kind"] == "linear")
-check(abs(lf - DEMO_EXPECTED_LF) < 9, f"summary linear total {lf:.1f} LF")
-
-s, bad = call("POST", f"/ai/runs/{run['id']}/apply-walls",
-              {"walls": [{"points": walls[0]["points"], "classification_id": next(c for c in classes if c['kind'] == 'area')['id']}]}, tok)
-check(s == 400, "applying with a ceiling condition is refused")
-
-s, r2 = call("POST", "/auth/register", {"email": "x" + str(id(s)) + "@example.com", "password": "testpass123", "company": "Other"})
-s, _ = call("POST", f"/sheets/{plan.id}/detect-walls", {}, r2["token"])
-check(s == 404, "other company cannot run detection")
-s, _ = call("POST", f"/ai/runs/{run['id']}/apply-walls", {"walls": apply[:1]}, r2["token"])
-check(s == 404, "other company cannot apply detection")
-# Results saved for later review (e.g. a run over many sheets): listed per sheet, can be discarded once.
-s, later = call("POST", f"/sheets/{plan.id}/detect-walls", {}, tok)
-s, listed = call("GET", f"/projects/{proj.id}/ai/runs?sheet_id={plan.id}&kind=wall_detect", token=tok)
-check(s == 200 and listed[0]["id"] == later["id"] and all(r["sheet_id"] == plan.id for r in listed),
-      "runs listed for one sheet, newest first")
-s, _ = call("GET", f"/projects/{proj.id}/ai/runs?sheet_id={sheets[2].id}&kind=wall_detect", token=tok)
-check(s == 200 and _ == [], "another sheet's runs are not listed")
-s, d = call("POST", f"/ai/runs/{later['id']}/dismiss", token=tok)
-check(s == 200 and d["status"] == "dismissed", "unreviewed results discarded")
-s, _ = call("POST", f"/ai/runs/{later['id']}/dismiss", token=tok)
-check(s == 400, "discarding twice refused")
-s, _ = call("POST", f"/ai/runs/{later['id']}/apply-walls", {"walls": apply[:1]}, tok)
-check(s == 400, "discarded results cannot be applied")
-s, _ = call("POST", f"/ai/runs/{later['id']}/dismiss", token=r2["token"])
-check(s == 404, "other company cannot discard")
+s, r2 = call("POST", "/auth/register", {"email": f"wall-{uuid.uuid4().hex}@example.com",
+                                      "password": "testpass123", "company": "Other"})
+s, _ = call("GET", f"/sheets/{plan.id}/wall-workflow", token=r2["token"])
+check(s == 404, "another company cannot read this wall workflow")
+s, _ = call("POST", f"/sheets/{plan.id}/wall-workflow", {}, r2["token"])
+check(s == 404, "another company cannot start this wall workflow")
 s, hits = call("GET", f"/projects/{proj.id}/search?q=office%2010", token=tok)
 check(s == 200 and {h["text"] for h in hits} >= {"OFFICE 101", "OFFICE 102"} and all(h["sheet_id"] == plan.id for h in hits),
       f"text search finds room names on the plan ({len(hits)})")
@@ -145,4 +108,4 @@ s, _ = call("GET", f"/projects/{proj.id}/search?q=a", token=tok)
 check(s == 400, "one-letter search refused")
 s, _ = call("GET", f"/projects/{proj.id}/search?q=office", token=r2["token"])
 check(s == 404, "other company cannot search")
-print("ALL PHASE 3 TESTS PASSED")
+print("ALL GEOMETRY / WORKFLOW ACCESS TESTS PASSED")

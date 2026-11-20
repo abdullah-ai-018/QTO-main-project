@@ -1,0 +1,533 @@
+"""Persist the AI wall pipeline independently of manual takeoff items."""
+
+import re
+from colorsys import hsv_to_rgb
+from contextlib import ExitStack
+from datetime import datetime, timezone
+from hashlib import sha256
+from typing import Literal
+
+import fitz
+from PIL import Image
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.models import AiRun, PlanFile, Project, Sheet, User, WallInstance, WallPage, WallTypeColor
+from app.services.ai import llm
+from app.services.ai.local_page_kind import classify_page_from_text
+from app.services.ai.pricing import estimate_cost
+from app.services.ai.wall_pipeline_providers import same_detection_box, tag_key
+from app.services.documents.ocr import sheet_ocr
+from app.services.documents.scale_verification import describe as scale_description
+from app.services.documents.scale_verification import is_verified as scale_verified
+from app.services.documents.scale_verification import verify_sheet_from_pdf
+from app.services.documents.search import page_lines
+
+CATALOG = "wall_catalog"
+WORKFLOW = "wall_workflow"
+REVERIFY = "wall_reverify"
+KINDS = (CATALOG, WORKFLOW, REVERIFY)
+ACTIVE = ("queued", "running")
+FLOOR_PLAN = "floor_plan"
+BATCH_SIZE = 6
+COLORS = ("#1369C7", "#11844A", "#C57705", "#9047B3", "#047B89", "#BA4494",
+          "#6052BD", "#677700", "#95572E", "#0074AB", "#266351", "#A44665",
+          "#28478D", "#7751A1", "#9B5C00", "#00957E")
+
+
+def now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def configured(provider: Literal["jev", "gemini", "claude"] | None = None) -> bool:
+    if settings.ai_mock:
+        return False
+    keys = {"jev": settings.typesafe_api_key, "gemini": settings.gemini_api_key, "claude": llm.api_key()}
+    return bool(keys[provider]) if provider else all(keys.values())
+
+
+def _color(key: str, taken: set[str]) -> str:
+    first = int.from_bytes(sha256(key.encode()).digest()[:4], "big")
+    for offset in range(len(COLORS)):
+        color = COLORS[(first + offset) % len(COLORS)]
+        if color not in taken:
+            return color
+    # Space the additional hues before varying lightness, and avoid the red used for detection.
+    for offset in range(4096):
+        hue = (0.08 + ((first % 4096) + offset * 0.61803398875) % 0.84)
+        rgb = hsv_to_rgb(hue, 0.78, 0.66 + 0.08 * (offset % 3))
+        color = "#" + "".join(f"{round(channel * 255):02X}" for channel in rgb)
+        if color not in taken:
+            return color
+    raise llm.AIError("This project has too many wall tags to assign distinct annotation colors.")
+
+
+def _assign_colors(db: Session, project_id: str, types: list[dict]) -> None:
+    db.query(Project.id).filter_by(id=project_id).with_for_update().one()
+    by_tag = {tag_key(row.tag_key): row.color for row in db.query(WallTypeColor).filter_by(project_id=project_id)}
+    taken = set(by_tag.values())
+    for entry in sorted(types, key=lambda row: tag_key(row["tag"])):
+        key = tag_key(entry["tag"])
+        if key not in by_tag:
+            by_tag[key] = _color(key, taken)
+            taken.add(by_tag[key])
+            db.add(WallTypeColor(project_id=project_id, tag_key=key, color=by_tag[key]))
+        entry["color"] = by_tag[key]
+
+
+def _text(sheet: Sheet, document: fitz.Document) -> list[dict]:
+    return page_lines(document[sheet.page_index], sheet.dpi) or [
+        {"text": word["text"], "box": word["box"]}
+        for word in sheet_ocr(sheet.image_path, run=False) or []
+    ]
+
+
+def _sheet_rows(db: Session, *, project_id: str, file_id: str | None = None):
+    query = (db.query(Sheet, WallPage).outerjoin(WallPage, WallPage.sheet_id == Sheet.id)
+             .filter(Sheet.project_id == project_id))
+    if file_id:
+        query = query.filter(Sheet.file_id == file_id)
+    return query.order_by(Sheet.page_index, Sheet.id)
+
+
+def _type_rows(rows) -> list[dict]:
+    return [entry for _, page in rows if page for entry in page.wall_types or []]
+
+
+def catalog(db: Session, sheet: Sheet) -> list[dict]:
+    """Prefer definitions in this PDF, retaining all source evidence for each candidate."""
+    rows = _sheet_rows(db, project_id=sheet.project_id).all()
+    sheet_numbers = {re.sub(r"\.0+$", "", tag_key(s.number)) for s, _ in rows}
+    grouped: dict[str, list[dict]] = {}
+    for entry in _type_rows(rows):
+        key = tag_key(entry["tag"])
+        # Architectural drawing references such as A-401/ A-401.00 are not wall codes.
+        if re.fullmatch(r"[a-z]+-\d+(?:\.\d+)?", entry["tag"], re.I) and re.sub(r"\.0+$", "", key) in sheet_numbers:
+            continue
+        grouped.setdefault(key, []).append(entry)
+    result = []
+    for sources in grouped.values():
+        preferred = [entry for entry in sources if entry["file_id"] == sheet.file_id] or sources
+        confirmed = [entry for entry in preferred if not entry.get("requires_review")]
+        conflicts = any(len({" ".join(str(entry[field]).casefold().split()) for entry in confirmed if entry.get(field)}) > 1
+                        for field in ("material", "thickness", "assembly"))
+        best = max(preferred, key=lambda entry: (not entry.get("requires_review"), entry.get("confidence") or 0))
+        result.append({**best, "sources": preferred, "conflicting_sources": conflicts})
+    return sorted(result, key=lambda entry: tag_key(entry["tag"]))
+
+
+def latest_run(db: Session, *, file_id: str | None = None, sheet_id: str | None = None) -> AiRun | None:
+    runs = db.query(AiRun)
+    if sheet_id:
+        runs = runs.filter(AiRun.sheet_id == sheet_id, AiRun.kind.in_((WORKFLOW, REVERIFY)))
+    else:
+        runs = runs.filter(AiRun.file_id == file_id, AiRun.kind == CATALOG)
+    return runs.order_by(AiRun.created_at.desc(), AiRun.id.desc()).first()
+
+
+def _wall_output(wall: WallInstance) -> dict:
+    effective = wall.review_type or wall.wall_type
+    latest_evidence = wall.detection.get("rescan_evidence") or wall.detection
+    return {
+        **wall.detection, "id": wall.id, "wall_type": wall.wall_type, "review_type": wall.review_type,
+        "evidence": latest_evidence.get("evidence"), "requires_review": bool(latest_evidence.get("requires_review")),
+        "color": (effective or {}).get("color"), "annotation": wall.annotation, "verification": wall.verification,
+        "review_status": wall.review_status, "review_tag": (wall.review_type or {}).get("tag"),
+        "history": wall.history, "created_at": wall.created_at, "updated_at": wall.updated_at,
+    }
+
+
+def file_state(db: Session, plan: PlanFile) -> dict:
+    rows = _sheet_rows(db, project_id=plan.project_id, file_id=plan.id).all()
+    run = latest_run(db, file_id=plan.id)
+    stage = "pdf_upload" if plan.status != "ready" else "page_classification"
+    return {
+        "file_id": plan.id, "filename": plan.filename, "page_count": plan.page_count,
+        "pages_done": plan.pages_done, "stage": (run.result or {}).get("stage", stage) if run else stage,
+        "status": run.status if run else {"failed": "failed", "processing": "running",
+                                        "uploaded": "queued"}.get(plan.status, "idle"),
+        "error": run.error if run else plan.error, "wall_types": _type_rows(rows),
+        "pages": [{
+            "sheet_id": sheet.id, "page_number": sheet.page_index + 1,
+            "kind": (page.classification or {}).get("kind") if page else None,
+            "has_wall_types": bool(page and (page.classification or {}).get("has_wall_types")),
+            "classification": page.classification if page else None,
+            "stage": page.catalog_stage if page else "page_classification",
+            "error": page.catalog_error if page else None,
+            "warning": page.catalog_warning if page else None,
+        } for sheet, page in rows],
+    }
+
+
+def sheet_state(db: Session, sheet: Sheet) -> dict:
+    page = db.get(WallPage, sheet.id)
+    run = latest_run(db, sheet_id=sheet.id)
+    source = latest_run(db, file_id=sheet.file_id)
+    classification = (page.classification or {}) if page else {}
+    verified = scale_verified(sheet)
+    red_ready = bool(verified and page and page.red_ready_at)
+    walls = [_wall_output(wall) for wall in db.query(WallInstance).filter_by(sheet_id=sheet.id)
+             .order_by(WallInstance.position)] if red_ready else []
+    stage, status, error = "page_classification", "idle", None
+    if source:
+        stage = (source.result or {}).get("stage", stage)
+        status, error = source.status, source.error
+        if status == "done":
+            stage, status = "wall_identification", "idle"
+    if run:
+        stage = (run.result or {}).get("stage", "wall_identification")
+        status = "waiting_scale" if run.status == "paused" else run.status
+        error = run.error
+        if not verified and page and page.detected_at and status == "done":
+            stage, status = "scale_verification", "waiting_scale"
+        if status == "done" and walls and all(wall["review_status"] != "pending" for wall in walls):
+            stage = "final_results"
+    return {
+        "sheet_id": sheet.id, "file_id": sheet.file_id, "page_number": sheet.page_index + 1,
+        "page_kind": classification.get("kind"), "page_classification": classification or None,
+        "scale_verified": verified, "red_ready": red_ready, "stage": stage, "status": status, "error": error,
+        "scale_verification": scale_description(sheet), "pixels_per_foot": sheet.pixels_per_foot,
+        "wall_types": catalog(db, sheet) if source and source.status == "done" else [],
+        "walls": walls, "progress": (run.result or {}).get("progress") if run else None,
+        "coverage": page.detection_coverage if page else None,
+        "rescanning": bool(run and run.status in ACTIVE and (run.result or {}).get("rescan")),
+    }
+
+
+def _stage(db: Session, run: AiRun, stage: str, **details) -> None:
+    run.result = {**(run.result or {}), "stage": stage, **details}
+    db.commit()
+
+
+def _account(run: AiRun, provider: str, usage: dict) -> None:
+    stats = dict((run.result or {}).get("usage", {}))
+    old = stats.get(provider, {})
+    model = str(usage.get("model") or "")
+    input_tokens = usage.get("input_tokens") or 0
+    output_tokens = usage.get("output_tokens") or 0
+    cost = estimate_cost(provider, model, input_tokens, output_tokens)
+    stats[provider] = {
+        "model": model, "models": list(dict.fromkeys([*old.get("models", []), model])),
+        "input_tokens": old.get("input_tokens", 0) + input_tokens,
+        "output_tokens": old.get("output_tokens", 0) + output_tokens,
+        "calls": old.get("calls", 0) + usage.get("calls", 1),
+        "cost_usd": old.get("cost_usd", 0) + (cost or 0),
+        "unpriced_calls": old.get("unpriced_calls", 0) + (usage.get("calls", 1) if cost is None else 0),
+    }
+    run.result = {**(run.result or {}), "usage": stats}
+    run.input_tokens += input_tokens
+    run.output_tokens += output_tokens
+    run.cost_usd = round(sum(s["cost_usd"] for s in stats.values()), 6)
+    run.model = " / ".join(s["model"] for s in stats.values())[:60]
+
+
+def _call(db: Session, run: AiRun, provider: str, func, *args):
+    from app.routers.ai import spent_today
+
+    budget = settings.ai_daily_budget_usd
+    if budget > 0:
+        org_id = db.query(Project.org_id).filter_by(id=run.project_id).scalar()
+        if spent_today(db, org_id) >= budget:
+            raise llm.AIError("The daily AI budget is used up. Resume this workflow after the budget resets.")
+    try:
+        output, usage = func(*args)
+    except llm.AIError as exc:
+        if getattr(exc, "usage", None):
+            _account(run, provider, exc.usage)
+            db.commit()
+        raise
+    if usage:
+        _account(run, provider, usage)
+    return output, usage
+
+
+def _catalog_job(run: AiRun, db: Session) -> None:
+    from app.services.ai import wall_pipeline_providers as provider
+
+    plan = db.get(PlanFile, run.file_id)
+    if not plan or plan.status != "ready":
+        raise llm.AIError("The PDF must finish rendering before wall analysis.")
+    if not configured("jev"):
+        raise llm.AIError("Configure the TypeSafe Jev key and turn off AI mock mode.")
+    rows = _sheet_rows(db, project_id=run.project_id, file_id=plan.id).all()
+    if not rows or len(rows) != plan.page_count:
+        raise llm.AIError("Some PDF pages are unavailable. Verify the rendered upload before analyzing it.")
+    planned = []
+    for sheet, page in rows:
+        if page is None:
+            page = WallPage(sheet_id=sheet.id)
+            db.add(page)
+        planned.append((sheet, page))
+    db.commit()
+    with fitz.open(plan.path) as document:
+        for index, (sheet, page) in enumerate(planned):
+            if page.classification is not None:
+                continue
+            page.catalog_stage, page.catalog_error = "page_classification", None
+            _stage(db, run, "page_classification", progress={"completed": index, "total": len(planned)})
+            try:
+                lines = _text(sheet, document)
+                outcome = classify_page_from_text(lines)  # Printed titles settle most pages without a model call.
+                usage = {"model": "page-text"}
+                if outcome is None:
+                    with Image.open(sheet.image_path) as image:
+                        outcome, usage = _call(db, run, "jev", provider.classify_page,
+                                               image, lines, sheet.page_index + 1)
+                page.classification = {**outcome, "model": usage.get("model"), "processed_at": now().isoformat()}
+                if outcome["kind"] == FLOOR_PLAN:
+                    db.refresh(sheet, with_for_update=True)
+                    verify_sheet_from_pdf(db, sheet, document[sheet.page_index])
+                # Jev's page decision is probabilistic, so a legend it misjudges must not lose its tags. Only floor
+                # plans without wall information are skipped; every other page is read for specified wall tags.
+                reads_tags = bool(outcome.get("has_wall_types")) or outcome["kind"] not in (FLOOR_PLAN, "other")
+                page.catalog_stage = "wall_information" if reads_tags else "ready"
+                if not reads_tags:
+                    page.wall_types = []
+                db.commit()
+            except Exception as exc:
+                page.catalog_error = str(exc)[:1000] if isinstance(exc, llm.AIError) else "Page classification failed."
+                db.commit()
+                raise
+        for index, (sheet, page) in enumerate(planned):
+            if page.wall_types is not None:
+                continue
+            page.catalog_stage, page.catalog_error = "wall_information", None
+            _stage(db, run, "wall_information", progress={"completed": index, "total": len(planned)})
+            try:
+                flagged = bool((page.classification or {}).get("has_wall_types"))
+                options = {} if flagged else {"specified_only": True}
+                with Image.open(sheet.image_path) as image:
+                    types, usage = _call(db, run, "jev", lambda *args: provider.extract_wall_types(*args, **options),
+                                         image, _text(sheet, document), sheet.page_index + 1)
+                records = [{
+                    **record, "file_id": plan.id, "sheet_id": sheet.id, "page_number": sheet.page_index + 1,
+                    "model": usage.get("model"), "processed_at": now().isoformat(),
+                } for record in types]
+                _assign_colors(db, run.project_id, records)
+                page.wall_types, page.catalog_stage = records, "ready"
+                page.catalog_warning = usage.get("extraction_warning")
+                db.commit()
+            except Exception as exc:
+                page.catalog_error = str(exc)[:1000] if isinstance(exc, llm.AIError) else "Wall information extraction failed."
+                db.commit()
+                raise
+    _stage(db, run, "wall_identification", progress={"completed": len(planned), "total": len(planned)})
+
+
+def _load_floor_plan(run: AiRun, db: Session) -> tuple[Sheet, WallPage]:
+    sheet = db.get(Sheet, run.sheet_id)
+    page = db.get(WallPage, run.sheet_id)
+    source = latest_run(db, file_id=sheet.file_id) if sheet else None
+    if not source or source.status != "done":
+        raise llm.AIError("Finish wall information analysis for this PDF before identifying walls.")
+    if not page or (page.classification or {}).get("kind") != FLOOR_PLAN:
+        raise llm.AIError("Wall annotations are available on classified floor plans only.")
+    return sheet, page
+
+
+def _text_source(sheet: Sheet, document: fitz.Document) -> tuple[list[dict], str | None]:
+    """The sheet's text lines and where they came from: the PDF text layer, cached OCR, or nothing."""
+    lines = page_lines(document[sheet.page_index], sheet.dpi)
+    if lines:
+        return lines, "text"
+    ocr = [{"text": word["text"], "box": word["box"]} for word in sheet_ocr(sheet.image_path, run=False) or []]
+    return ocr, "ocr" if ocr else None
+
+
+def _definition_regions(types: list[dict], sheet: Sheet) -> list[list[float]]:
+    """Rows of this sheet's own legend or schedule: a tag printed there is a definition, not a callout."""
+    return [line["box"] for entry in types if entry.get("sheet_id") == sheet.id
+            for line in (entry.get("evidence") or {}).get("lines", []) if line.get("box")]
+
+
+def _detect(run: AiRun, db: Session, sheet: Sheet, page: WallPage, image: Image.Image) -> None:
+    from app.services.ai import tag_locator
+
+    _stage(db, run, "wall_identification")
+    types = catalog(db, sheet)
+    plan = db.get(PlanFile, sheet.file_id)
+    with fitz.open(plan.path) as document:
+        lines, source = _text_source(sheet, document)
+    # Marks land on the printed tag callouts of every extracted wall tag, not on guessed wall runs.
+    detections, usage = _call(db, run, "jev", tag_locator.locate_tags,
+                              image, lines, types, source, _definition_regions(types, sheet))
+    if len(detections) > settings.wall_check_max_walls:
+        raise llm.AIError(f"This floor plan exceeds the configured {settings.wall_check_max_walls}-wall limit.")
+    by_tag = {tag_key(entry["tag"]): entry for entry in types}
+    existing = db.query(WallInstance).filter_by(sheet_id=sheet.id).all()
+    position = max((wall.position for wall in existing), default=-1) + 1
+    for detection in detections:
+        match = by_tag.get(tag_key(detection.get("tag")))
+        payload = {"tag": detection.get("tag"), "detection_box": detection.get("detection_box"),
+                   "detection_paths": detection.get("detection_paths") or [],
+                   "confidence": detection.get("confidence"), "evidence": detection.get("evidence"),
+                   "requires_review": bool(detection.get("requires_review")), "model": usage.get("model")}
+        previous = next((wall for wall in existing if (
+            not match or not wall.wall_type or tag_key(wall.wall_type["tag"]) == tag_key(match["tag"])
+        ) and same_detection_box(wall.detection.get("detection_box"), payload["detection_box"])), None)
+        if previous:
+            if match and not previous.wall_type and not previous.review_type and previous.review_status == "pending":
+                previous.wall_type = match
+                previous.detection = {**previous.detection, "rescan_evidence": payload}
+                add_event(previous, None, "tag_matched_on_rescan", tag=match["tag"],
+                          previous_verification=previous.verification)
+                previous.verification = None
+            continue
+        wall = WallInstance(sheet_id=sheet.id, position=position, wall_type=match, detection=payload)
+        db.add(wall)
+        existing.append(wall)
+        position += 1
+    page.detected_at, page.detection_model = now(), usage.get("model")
+    page.detection_coverage = usage.get("coverage")
+    if (run.result or {}).get("rescan"):
+        run.result = {**run.result, "rescan_complete": True}
+    db.commit()
+
+
+def _verified_scale(db: Session, run: AiRun, sheet: Sheet) -> bool:
+    db.refresh(sheet)
+    if scale_verified(sheet):
+        return True
+    run.status = "paused"
+    _stage(db, run, "scale_verification")
+    return False
+
+
+def check_saved_pdf_scale(db: Session, sheet: Sheet) -> None:
+    if scale_verified(sheet) or sheet.scale_verification is not None:
+        return
+    plan = db.get(PlanFile, sheet.file_id)
+    if not plan:
+        sheet.scale_verification = {"method": "unresolved", "reason": "The original PDF page is unavailable."}
+        return
+    try:
+        with fitz.open(plan.path) as document:
+            verify_sheet_from_pdf(db, sheet, document[sheet.page_index])
+    except (OSError, RuntimeError, IndexError):
+        sheet.scale_verification = {"method": "unresolved", "reason": "The original PDF page is unavailable."}
+
+
+def _provider_wall(wall: WallInstance) -> dict:
+    effective = wall.review_type or wall.wall_type
+    return {**_wall_output(wall), "tag": (effective or {}).get("tag", wall.detection.get("tag")),
+            "wall_type": effective}
+
+
+def _batches(walls: list[WallInstance]):
+    for offset in range(0, len(walls), BATCH_SIZE):
+        yield walls[offset:offset + BATCH_SIZE]
+
+
+def _annotate(run: AiRun, db: Session, sheet: Sheet, image: Image.Image, walls: list[WallInstance]) -> bool:
+    from app.services.ai import wall_pipeline_providers as provider
+
+    pending = [wall for wall in walls if wall.annotation is None]
+    _stage(db, run, "gemini_annotation", progress={"completed": len(walls) - len(pending), "total": len(walls)})
+    if pending and not configured("gemini"):
+        raise llm.AIError("Configure GEMINI_API_KEY to continue with wall annotations.")
+    for batch in _batches(pending):
+        if not _verified_scale(db, run, sheet):
+            return False
+        answers, usage = _call(db, run, "gemini", provider.annotate_walls, image, [_provider_wall(w) for w in batch])
+        if not _verified_scale(db, run, sheet):
+            return False
+        for wall in batch:
+            if wall.id not in answers:
+                raise llm.AIError("Gemini omitted a wall annotation. Resume to retry the incomplete batch.")
+            wall.annotation = {**answers[wall.id], "model": usage.get("model"), "processed_at": now().isoformat()}
+        _stage(db, run, "gemini_annotation", progress={
+            "completed": sum(w.annotation is not None for w in walls), "total": len(walls),
+        })
+    return True
+
+
+def _review_batch(run: AiRun, db: Session, sheet: Sheet, image: Image.Image, batch: list[WallInstance]):
+    from app.services.ai import wall_pipeline_providers as provider
+
+    source_images = {}
+    with ExitStack() as stack:
+        for wall in batch:
+            source_id = ((wall.review_type or wall.wall_type) or {}).get("sheet_id")
+            if source_id and source_id not in source_images:
+                source = db.get(Sheet, source_id)
+                if source and source.project_id == sheet.project_id:
+                    source_images[source_id] = stack.enter_context(Image.open(source.image_path))
+        return _call(db, run, "claude", provider.verify_walls, image,
+                     [_provider_wall(w) for w in batch], source_images)
+
+
+def _verify(run: AiRun, db: Session, sheet: Sheet, image: Image.Image, walls: list[WallInstance]) -> bool:
+    pending = [wall for wall in walls if wall.verification is None or run.kind == REVERIFY]
+    _stage(db, run, "claude_verification", progress={"completed": len(walls) - len(pending), "total": len(walls)})
+    if pending and not configured("claude"):
+        raise llm.AIError("Configure ANTHROPIC_API_KEY to continue with wall verification.")
+    for offset, batch in enumerate(_batches(pending)):
+        if not _verified_scale(db, run, sheet):
+            return False
+        answers, usage = _review_batch(run, db, sheet, image, batch)
+        if not _verified_scale(db, run, sheet):
+            return False
+        for wall in batch:
+            if wall.id not in answers:
+                raise llm.AIError("Claude omitted a wall verification. Resume to retry the incomplete batch.")
+            result = dict(answers[wall.id])
+            effective = wall.review_type or wall.wall_type
+            issues = list(result.get("issues") or [])
+            if not effective:
+                issues.append("No wall type was supported by the source information.")
+            elif effective.get("conflicting_sources"):
+                issues.append("The source pages contain conflicting definitions for this tag.")
+            current_detection = wall.detection.get("rescan_evidence") or wall.detection
+            if current_detection.get("requires_review") and not wall.review_type:
+                issues.append("Jev flagged this wall identification for review.")
+            if len((wall.annotation or {}).get("boundaries") or []) < 2:
+                issues.append("Both wall sides could not be established.")
+            if issues:
+                result["status"], result["issues"] = "needs_review", list(dict.fromkeys(issues))
+            wall.verification = {**result, "model": usage.get("model"), "processed_at": now().isoformat()}
+            if run.kind == REVERIFY:
+                actor = db.get(User, run.created_by) if run.created_by else None
+                add_event(wall, actor, "reverified", tag=(effective or {}).get("tag"), verification=wall.verification)
+        _stage(db, run, "claude_verification", progress={
+            "completed": len(walls) - len(pending) + offset * BATCH_SIZE + len(batch), "total": len(walls),
+        })
+    return True
+
+
+def _floor_job(run: AiRun, db: Session) -> None:
+    sheet, page = _load_floor_plan(run, db)
+    with Image.open(sheet.image_path) as image:
+        checkpoint = run.result or {}
+        if page.detected_at is None or (checkpoint.get("rescan") and not checkpoint.get("rescan_complete")):
+            if not configured("jev"):
+                raise llm.AIError("Configure TYPESAFE_API_KEY and turn off AI mock mode to identify walls.")
+            _detect(run, db, sheet, page, image)
+        db.refresh(sheet, with_for_update=True)
+        check_saved_pdf_scale(db, sheet)
+        _stage(db, run, "scale_verification", progress=None)
+        if not _verified_scale(db, run, sheet):
+            return
+        if page.red_ready_at is None:
+            page.red_ready_at = now()
+        _stage(db, run, "red_detection")
+        walls = db.query(WallInstance).filter_by(sheet_id=sheet.id).order_by(WallInstance.position).all()
+        if run.kind == REVERIFY:
+            walls = [wall for wall in walls if wall.id == (run.result or {}).get("wall_id")]
+            if not walls or not walls[0].annotation:
+                raise llm.AIError("That wall has no saved annotation to reverify.")
+        if (run.kind == REVERIFY or _annotate(run, db, sheet, image, walls)) and _verify(run, db, sheet, image, walls):
+            _stage(db, run, "estimator_review", progress={"completed": len(walls), "total": len(walls)})
+
+
+def add_event(wall: WallInstance, actor: User | None, action: str, **details) -> None:
+    wall.history = [*wall.history, {
+        "at": now().isoformat(), "by": actor.email if actor else "system",
+        "user_id": actor.id if actor else None, "action": action, **details,
+    }]
+
+
+def execute(run: AiRun, db: Session) -> None:
+    if run.kind == CATALOG:
+        _catalog_job(run, db)
+    else:
+        _floor_job(run, db)

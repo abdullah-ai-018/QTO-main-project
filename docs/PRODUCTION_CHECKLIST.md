@@ -19,7 +19,7 @@ library switch stays contained.
 ## AI providers
 
 - Paid tiers on every key used with client drawings (free tiers may train on inputs).
-- Client consent before sending drawings to a provider, especially outside the US (DeepSeek).
+- Obtain client permission for sending drawings to Jev, Gemini, and Claude. Uploads queue Jev analysis when its key is configured.
 - Rotate every key that was ever shared in chat, email or screenshots.
 - Set `AI_DAILY_BUDGET_USD` (0 means no limit). Re-check the prices in
   `backend/app/services/ai/pricing.py` against the provider pages listed there; a model missing from

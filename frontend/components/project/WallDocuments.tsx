@@ -1,0 +1,189 @@
+"use client";
+
+import Link from "next/link";
+import { useState } from "react";
+import { api } from "@/lib/api";
+import { sheetTypeLabel } from "@/lib/format";
+import type { PlanFile } from "@/lib/types";
+import DocumentContext from "./DocumentContext";
+
+export interface WallPageStatus {
+  sheet_id: string;
+  page_number: number;
+  kind: string | null;
+  has_wall_types: boolean;
+  stage: string;
+  error: string | null;
+  warning?: string | null;
+}
+
+interface ExtractedWallType {
+  tag: string;
+  color: string;
+  description?: string | null;
+  material?: string | null;
+  thickness?: string | null;
+  assembly?: string | null;
+  evidence?: { text?: string } | null;
+  requires_review?: boolean;
+  page_number: number;
+  sheet_id: string;
+}
+
+export interface WallDocumentStatus {
+  file_id: string;
+  stage: string;
+  status: "idle" | "queued" | "running" | "failed" | "done";
+  error: string | null;
+  page_count: number;
+  pages_done: number;
+  pages: WallPageStatus[];
+  wall_types: ExtractedWallType[];
+}
+
+const STAGE: Record<string, string> = {
+  pdf_upload: "PDF upload",
+  page_classification: "Page classification",
+  wall_information: "Wall information extraction",
+  wall_identification: "Wall identification",
+  scale_verification: "Scale verification",
+  red_detection: "Red detection",
+  gemini_annotation: "Gemini annotation",
+  claude_verification: "Claude verification",
+  estimator_review: "Estimator review",
+  final_results: "Final wall results",
+  ready: "Ready",
+};
+
+function stageLabel(stage: string) {
+  return STAGE[stage] || stage.replaceAll("_", " ");
+}
+
+export default function WallDocuments({ projectId, files, workflows, onRefresh, onDelete }: {
+  projectId: string;
+  files: PlanFile[];
+  workflows: WallDocumentStatus[];
+  onRefresh: () => Promise<unknown>;
+  onDelete: (file: PlanFile) => Promise<void>;
+}) {
+  const [submitting, setSubmitting] = useState<string[]>([]);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const byFile = new Map(workflows.map((workflow) => [workflow.file_id, workflow]));
+
+  async function start(fileId: string) {
+    setSubmitting((files) => [...files, fileId]);
+    setErrors((errors) => ({ ...errors, [fileId]: "" }));
+    try {
+      await api(`/files/${fileId}/wall-workflow`, { method: "POST" });
+      await onRefresh();
+    } catch (error) {
+      setErrors((errors) => ({ ...errors, [fileId]: (error as Error).message }));
+    } finally {
+      setSubmitting((files) => files.filter((id) => id !== fileId));
+    }
+  }
+
+  if (!files.length) return null;
+  return (
+    <div className="stack" style={{ gap: 10, marginBottom: 20 }}>
+      {files.map((file) => {
+        const workflow = byFile.get(file.id);
+        const analyzing = file.status === "ready" && (workflow?.status === "running" || workflow?.status === "queued");
+        const busy = submitting.includes(file.id);
+        const pendingPdf = file.status === "uploaded" || file.status === "processing";
+        const errorsForFile = errors[file.id] || workflow?.error || (file.status === "failed" && file.error);
+        const canStart = file.status === "ready" && workflow &&
+          (workflow.status === "idle" || workflow.status === "failed");
+        const classifiedPages = workflow?.pages.filter((page) => page.kind).length ?? 0;
+        const extractedPages = workflow?.pages.filter((page) => page.has_wall_types && page.stage === "ready").length ?? 0;
+        const informationPages = workflow?.pages.filter((page) => page.has_wall_types).length ?? 0;
+        const pagesWithWarnings = workflow?.pages.filter((page) => page.warning).length ?? 0;
+        return (
+          <section key={file.id} className="panel" aria-label={file.filename}>
+            <div className="panel-head" style={{ flexWrap: "wrap", borderBottom: errorsForFile || workflow?.pages.length ? undefined : 0 }}>
+              <strong style={{ overflowWrap: "anywhere" }}>{file.filename}</strong>
+              <span className="spacer" />
+              <span className="small muted" role="status">
+                {pendingPdf && `Rendering PDF pages ${file.pages_done}${file.page_count ? ` of ${file.page_count}` : ""}`}
+                {file.status === "failed" && "PDF rendering failed"}
+                {file.status === "ready" && !workflow && `${file.page_count} pages ready`}
+                {file.status === "ready" && workflow?.status === "idle" && "Page classification pending"}
+                {file.status === "ready" && workflow?.status === "failed" && `${stageLabel(workflow.stage)} failed`}
+                {analyzing && (workflow.stage === "wall_information"
+                  ? `Extracting wall information · ${extractedPages} of ${informationPages} pages`
+                  : `Classifying pages · ${classifiedPages} of ${workflow.page_count}`)}
+                {workflow?.status === "done" && (workflow.wall_types.length ? "Wall information extracted" : "No wall types found")}
+              </span>
+              {pagesWithWarnings > 0 && (
+                <span className="badge warn">{pagesWithWarnings} {pagesWithWarnings === 1 ? "page" : "pages"} to review</span>
+              )}
+              {canStart && (
+                <button className="primary" disabled={busy} onClick={() => start(file.id)}>
+                  {busy ? "Starting…" : workflow.status === "failed" ? "Retry analysis" : "Analyze wall information"}
+                </button>
+              )}
+              <button className="ghost danger small" onClick={() => void onDelete(file).catch((error: Error) => {
+                setErrors((errors) => ({ ...errors, [file.id]: error.message }));
+              })}>Delete</button>
+            </div>
+            {errorsForFile && (
+              <p className="small error" role="alert" style={{ margin: 0, padding: "10px 16px" }}>{errorsForFile}</p>
+            )}
+            {!!workflow?.pages.length && (
+              <details style={{ padding: "10px 16px" }}>
+                <summary className="small">Page classification and wall types</summary>
+                <div className="table-wrap" style={{ marginTop: 8 }}>
+                  <table className="list small">
+                    <thead><tr><th>PDF page</th><th>Page classification</th><th>Status</th></tr></thead>
+                    <tbody>
+                      {workflow.pages.map((page) => (
+                        <tr key={page.sheet_id}>
+                          <td><Link href={`/projects/${projectId}/sheets/${page.sheet_id}`}>Page {page.page_number}</Link></td>
+                          <td>{page.kind ? sheetTypeLabel(page.kind) : "Pending"}</td>
+                          <td>
+                            {page.error || (page.has_wall_types && page.stage === "ready" ? "Wall information checked" : stageLabel(page.stage))}
+                            {page.warning && <div className="xs warn">{page.warning}</div>}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {!!workflow.wall_types.length && (
+                  <div className="table-wrap" style={{ marginTop: 12 }}>
+                    <table className="list small">
+                      <thead><tr><th>Wall tag</th><th>Printed wall information</th><th>Source</th></tr></thead>
+                      <tbody>
+                        {workflow.wall_types.map((wallType, index) => (
+                          <tr key={`${wallType.sheet_id}-${wallType.tag}-${index}`}>
+                            <td>
+                              <span className="row" style={{ gap: 6 }}>
+                                <span className="swatch" style={{ background: wallType.color }} aria-hidden="true" />
+                                <strong>{wallType.tag}</strong>
+                                {wallType.requires_review && <span className="badge warn">Review</span>}
+                              </span>
+                            </td>
+                            <td>
+                              {[wallType.description, wallType.thickness, wallType.material, wallType.assembly]
+                                .filter(Boolean).join(" · ") || "Tag only"}
+                              {wallType.evidence?.text && wallType.evidence.text !== wallType.description && (
+                                <div className="muted xs">{wallType.evidence.text}</div>
+                              )}
+                            </td>
+                            <td><Link href={`/projects/${projectId}/sheets/${wallType.sheet_id}`}>Page {wallType.page_number}</Link></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </details>
+            )}
+          </section>
+        );
+      })}
+      <DocumentContext projectId={projectId} files={files} />
+    </div>
+  );
+}
+

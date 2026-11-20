@@ -8,8 +8,7 @@ import numpy as np
 
 from app.core.db import SessionLocal
 from app.models import Project, Sheet, User
-from app.seed import main as seed, sample_plan_pdf
-from app.services.detection.doors import detect_doors
+from app.seed import DEMO_DOORS, main as seed, sample_plan_pdf
 from app.services.detection.raster_walls import detect_raster
 from app.services.detection.rooms import detect_rooms
 
@@ -39,32 +38,10 @@ def call(method, path, body=None, token=None):
         return e.code, e.read().decode()
 
 
-# ---------------- unit: doors
-doc = fitz.open(stream=sample_plan_pdf(), filetype="pdf")
-d = detect_doors(doc[0], DPI, PPF)
-check(d["stats"]["doors"] == 12 and all(x["width_in"] == 36 and x["leaf_line"] for x in d["doors"]),
-      f"demo: 12 single 3'-0\" doors with leaf lines ({d['stats']})")
-
-pdoc = fitz.open()
-p = pdoc.new_page(width=600, height=400)
-ft = 9  # 1/8" scale: 9 pt per ft
-k = 0.5523
-h1, h2 = (200, 200), (200 + 6 * ft, 200)  # pair of 3'-0" leaves, hinges 6' apart, meeting in the middle
-for h, s in ((h1, 1), (h2, -1)):
-    r = 3 * ft
-    tip = (h[0], h[1] + r)
-    mid = (h[0] + s * r, h[1])
-    p.draw_line(h, tip, width=0.5)
-    p.draw_bezier(tip, (h[0] + s * k * r, h[1] + r), (h[0] + s * r, h[1] + k * r), mid, width=0.3)
-p.draw_circle((450, 100), 3 * ft, width=0.3)  # a full circle (column, fixture): not a door
-p.draw_bezier((400, 300), (420, 300), (440, 300), (460, 300), width=0.3)  # a straight "curve": not a door
-dd = detect_doors(p, DPI, PPF)
-check(dd["stats"]["doors"] == 1 and dd["doors"][0]["kind"] == "double" and dd["doors"][0]["width_in"] == 72,
-      f"double door found as one 6'-0\" pair, circle and straight curve ignored ({dd['stats']}, {dd['doors']})")
-
 # ---------------- unit: rooms from scanned walls
-from app.services.detection.wall_detect import detect, page_words  # noqa: E402
+from app.services.detection.wall_detect import detect, page_words
 
+doc = fitz.open(stream=sample_plan_pdf(), filetype="pdf")
 vec = detect(doc[0], DPI, PPF)
 pix = doc[0].get_pixmap(dpi=DPI)
 rv = detect_rooms(vec["walls"], (pix.width, pix.height), PPF, None, page_words(doc[0], DPI / 72))
@@ -106,22 +83,30 @@ check(items[0]["evidence"]["room_name"] and items[0]["evidence"]["geometry"]["ar
 s, _ = call("POST", f"/ai/runs/{run['id']}/apply-rooms", {"rooms": [{**rooms[0], "classification_id": next(c for c in classes if c['kind'] == 'linear')['id']}]}, tok)
 check(s == 400, "rooms need an area condition")
 
-s, drun = call("POST", f"/sheets/{plan.id}/detect-doors", {}, tok)
-check(s == 201 and len(drun["result"]["doors"]) == 12, "detect-doors API: 12 doors")
-s, door_c = call("POST", f"/projects/{proj.id}/classifications", {"name": "Door 3'-0\"", "kind": "count", "opening_width_ft": 3, "opening_height_ft": 7}, tok)
-s, drun = call("POST", f"/sheets/{plan.id}/detect-doors", {}, tok)
-check(all(x["classification_id"] == door_c["id"] for x in drun["result"]["doors"]), "matching door condition suggested by width")
-s, ditems = call("POST", f"/ai/runs/{drun['id']}/apply-doors", {"doors": [{"index": i, "classification_id": door_c["id"]} for i in range(12)]}, tok)
-check(s == 201 and len(ditems) == 12 and ditems[0]["quantity"] == 1, "12 door counts added")
+s, _ = call("POST", f"/sheets/{plan.id}/detect-doors", {}, tok)
+check(s == 404, "automatic door detection is retired")
+s, _ = call("POST", f"/ai/runs/{run['id']}/apply-doors", {"doors": []}, tok)
+check(s == 404, "automatic door annotation is retired")
+
+s, door_c = call("POST", f"/projects/{proj.id}/classifications",
+                 {"name": "Manual opening", "kind": "count", "opening_width_ft": 3, "opening_height_ft": 7}, tok)
+check(s == 201, "manual count conditions remain available")
+ditems = []
+origin = 250 * DPI / 72
+for x, y in DEMO_DOORS:
+    s, item = call("POST", f"/sheets/{plan.id}/items",
+                   {"points": [[origin + x * PPF, origin + y * PPF]], "classification_id": door_c["id"]}, tok)
+    check(s == 201 and item["quantity"] == 1, "manual opening count saved")
+    ditems.append(item)
 s, summ = call("GET", f"/projects/{proj.id}/summary", token=tok)
 row = next(r for r in summ["rows"] if r["classification_id"] == door_c["id"])
 check(row["quantity"] == 12, "summary counts 12 doors")
 
-# Detected walls stop at every door: linking the doors to that wall type must not deduct them again.
+# Wall takeoff lines end at each door gap. The summary must account for each opening once.
 wall_c = next(c for c in classes if c["kind"] == "linear")
-s, wrun = call("POST", f"/sheets/{plan.id}/detect-walls", {}, tok)
-ws = [{"points": w["points"], "classification_id": wall_c["id"], "index": i} for i, w in enumerate(wrun["result"]["walls"])]
-s, _ = call("POST", f"/ai/runs/{wrun['id']}/apply-walls", {"walls": ws}, tok)
+for w in vec["walls"]:
+    s, _ = call("POST", f"/sheets/{plan.id}/items", {"points": w["points"], "classification_id": wall_c["id"]}, tok)
+    check(s == 201, "wall takeoff line saved")
 s, _ = call("PATCH", f"/classifications/{door_c['id']}", {"deduct_from_id": wall_c["id"]}, tok)
 s, summ = call("GET", f"/projects/{proj.id}/summary", token=tok)
 wrow = next(r for r in summ["rows"] if r["classification_id"] == wall_c["id"])

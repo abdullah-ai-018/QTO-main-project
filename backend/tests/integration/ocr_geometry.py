@@ -115,14 +115,6 @@ print("     scale from OCR:", scan["scale_text"], scan["pixels_per_foot"])
 if not scan["pixels_per_foot"]:
     call("PATCH", f"/sheets/{scan['id']}", {"pixels_per_foot": scan["dpi"] * 0.125, "scale_text": '1/8"', "scale_source": "preset"}, tok)
 k = scan["dpi"] / 150
-s, run = call("POST", f"/sheets/{scan['id']}/detect-walls", {"rect": [v * k for v in box]}, tok)
-check(s == 201 and run["result"]["stats"]["source"] == "raster", "scan detected from the image")
-check(run["result"]["stats"].get("ocr_words", 0) > 10, f"OCR words available ({run['result']['stats'].get('ocr_words')})")
-check(run["result"]["stats"].get("tagged", 0) >= 2, f"wall tags matched on the scan ({run['result']['stats'].get('tagged')})")
-b1 = [w for w in run["result"]["walls"] if w.get("tag") == "B1"]
-check(b1 and abs(b1[0]["points"][0][1] - b1[0]["points"][1][1]) < 80, "B1 goes to the long top wall, not a wall end")
-check("Wall tags read by OCR" in run["result"].get("notes", ""), "note says tags came from OCR")
-
 s, rr = call("POST", f"/sheets/{scan['id']}/detect-rooms", {"rect": [v * k for v in box]}, tok)
 names = [x["name"] for x in rr["result"]["rooms"]]
 check(len(names) == 13, f"13 rooms on the scan ({len(names)})")

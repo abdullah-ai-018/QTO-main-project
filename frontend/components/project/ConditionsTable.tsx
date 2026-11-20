@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Icon from "@/components/layout/Icon";
 import { api } from "@/lib/api";
-import type { Classification, DrywallTypesResult, Kind } from "@/lib/types";
+import type { Classification, Kind } from "@/lib/types";
 
 const PALETTE = ["#1e4d78", "#2f8f5b", "#b42318", "#6b4bb5", "#c2410c", "#0e7490", "#a16207", "#be185d"];
 
@@ -60,27 +60,6 @@ export default function ConditionsTable({ projectId }: { projectId: string }) {
       setRows([...rows, c]);
     } catch (e) {
       setError((e as Error).message);
-    }
-  }
-
-  const [deciding, setDeciding] = useState(false);
-  const [decided, setDecided] = useState("");
-
-  async function decideDrywall() {
-    setError("");
-    setDecided("");
-    setDeciding(true);
-    try {
-      const r = await api<DrywallTypesResult>(`/projects/${projectId}/ai/drywall-types`, { method: "POST" });
-      setRows(r.classifications);
-      const open = r.classifications.filter((c) => c.kind === "linear" && c.is_drywall === null).length;
-      setDecided(`${r.decided} wall type${r.decided === 1 ? "" : "s"} checked by ${r.model || "Jev"}`
-        + (r.manual ? `, ${r.manual} kept as set by hand` : "")
-        + (open ? `. ${open} need your decision.` : "."));
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setDeciding(false);
     }
   }
 
@@ -180,15 +159,8 @@ export default function ConditionsTable({ projectId }: { projectId: string }) {
                 <div className="xs muted" style={{ marginTop: 2 }}>{sec.help}</div>
               </div>
               <span className="spacer" />
-              {sec.kind === "linear" && list.length > 0 && (
-                <button onClick={decideDrywall} disabled={deciding}
-                  title="Jev reads each wall type's legend line. Over 85% = drywall, under 15% = not drywall, in between you decide.">
-                  {deciding ? "Checking legend..." : "Decide drywall types"}
-                </button>
-              )}
               <button onClick={() => add(sec.kind)}><Icon name="plus" size={15} />{sec.add}</button>
             </div>
-            {sec.kind === "linear" && decided && <p className="xs muted" role="status" style={{ padding: "8px 16px 0", margin: 0 }}>{decided}</p>}
             {list.length === 0 ? (
               <p className="small muted" style={{ padding: 16, margin: 0 }}>None yet.</p>
             ) : (

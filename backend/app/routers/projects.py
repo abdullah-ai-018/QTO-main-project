@@ -83,8 +83,12 @@ def update_project(project_id: str, body: ProjectPatch, db: Session = Depends(ge
 
 @router.delete("/projects/{project_id}", status_code=204)
 def delete_project(project_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)):
+    from app.services.context.indexing import remember_context_deletion, request_context_cleanup
+
     p = get_project(db, project_id, user)
+    remember_context_deletion(db, "project", project_id)
     db.delete(p)
     db.commit()
+    request_context_cleanup()
     shutil.rmtree(os.path.join(settings.storage_dir, "projects", project_id), ignore_errors=True)
     return Response(status_code=204)

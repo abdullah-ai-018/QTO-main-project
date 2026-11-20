@@ -1,0 +1,42 @@
+# Document context storage
+
+An upload keeps its original PDF and rendered page images in the existing QTO storage volume. Each completed render also writes that page's context to `drywall_context`, a separate PostgreSQL database on the private Compose network. The context service has its own `context_pgdata` volume.
+
+## What gets saved
+
+| Record | Saved fields and links |
+|---|---|
+| Document | Existing upload UUID, project UUID, original filename and file reference, page count, and PDF metadata |
+| Asset | Stable ID for the original PDF, page image or thumbnail, linked to its source document or page |
+| Page | Existing sheet UUID, document UUID, PDF page number, sheet number and title, page and thumbnail references, dimensions, DPI, scale and extraction status |
+| Text | Stable text IDs, page UUID, original text, pixel bounding boxes, source and OCR confidence when available |
+| Category | Category ID and a separate link ID for each category attached to a page |
+| Entity | Stable entity ID, page UUID, kind, label, normalized value and source evidence |
+| Reference | Stable reference ID, source page UUID, printed or native link evidence, and target page or entity ID when one target can be identified |
+
+Coordinates use the rendered page's pixel dimensions. Original text and OCR evidence remain separate from the normalized search values. Text indexes support lookup by phrase, and document relationship records use source IDs from the current PDF. Missing and ambiguous references retain their evidence and status.
+
+## Rendering and retries
+
+The renderer commits each sheet and its image artifacts before saving native and cached text in a separate transaction. Once rendering completes and the wall catalog is queued, a follow-up task runs any additional OCR and fills missing context. Existing upload size settings determine which files the server accepts. Context extraction runs locally.
+
+In the project PDF list, expand **Saved PDF context** to see counts, open page evidence and search by text or drawing reference. Use **Index saved PDF** for an earlier upload or **Retry context** for missing or incomplete pages. Indexing saves available text across the PDF first, then fills in extra OCR. A retry uses the same source IDs and skips ready pages. A page that needs OCR or has an extraction error stays visible in the viewer and carries an explicit context status.
+
+The source project governs access. Deleting a PDF or project records a cleanup request for its context graph. Context browsing and search require the same project access as the source files.
+
+## Local deployment
+
+`docker compose up --build -d` starts the private `context-db` service alongside the existing app. Use `CONTEXT_DATABASE_URL` to connect the API and worker to your provisioned PostgreSQL database, or use the local Compose defaults. Set `CONTEXT_DB_PASSWORD` and a matching URL-encoded database URL when overriding the bundled database credentials.
+
+Future estimator questions can retrieve source excerpts and resolved references from the saved records. The search API returns source IDs, page numbers and evidence coordinates for citations.
+
+## Verification
+
+| Check | Observed result |
+|---|---|
+| Existing plan set in the running Docker stack | All 34 pages ready in `drywall_context`. The upload record is in `drywall`, and the original PDF is on the app's storage volume. |
+| Live context data | 18,636 text records, 5,675 entities, 52 page-category links, 12 reference candidates and 69 asset records. |
+| Live search | `cellar plan` returned coordinate-linked evidence on page 10, among other pages. |
+| Generated 128-page PDF through the renderer in isolated databases | All 128 context pages ready. Page 128 text and the page 1 → 128 link were both verified. |
+
+The live plan's 12 reference candidates had no confirmed target at verification time. The generated PDF verified explicit source-to-target links with matching page IDs.

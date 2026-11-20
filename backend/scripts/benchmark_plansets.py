@@ -20,7 +20,6 @@ import time
 import fitz
 import numpy as np
 
-from app.services.detection.doors import detect_doors
 from app.services.detection.rooms import detect_rooms
 from app.services.detection.wall_detect import detect, page_words
 from app.services.documents.ocr import ocr_image, title_block_info
@@ -134,10 +133,9 @@ def run_plans(slug: str, sheets: set[str]) -> dict:
             w = detect(pg, DPI, ppf, skip_light=True)
             size = (int(pg.rect.width * DPI / 72), int(pg.rect.height * DPI / 72))
             r = detect_rooms(w["walls"], size, ppf, None, page_words(pg, DPI / 72))
-            d = detect_doors(pg, DPI, ppf)
             entry.update({"wall_lf": w["stats"]["total_lf"], "walls": len(w["walls"]),
                           "room_sf": r["stats"].get("total_sqft", 0), "rooms": r["stats"]["rooms"],
-                          "doors": d["stats"]["doors"], "seconds": round(time.time() - t, 1)})
+                          "seconds": round(time.time() - t, 1)})
         cache["sheets"][key] = entry
         print(f"  {slug} plans p{i + 1} {number}: {entry}", flush=True)
         json.dump(cache, open(path, "w"), indent=1)
@@ -147,11 +145,11 @@ def run_plans(slug: str, sheets: set[str]) -> dict:
 def report(slugs: list[str]) -> str:
     lines = ["# Benchmark: our detection vs the estimator's markups", "",
              "Local run, no AI. Estimator quantities are OCR'd from the legend on each markup sheet;",
-             "ours come from vector wall, room and door detection on the same sheet of the plan set.", ""]
+             "ours come from vector wall and room detection on the same sheet of the plan set.", ""]
     for slug in slugs:
         mk = read_markups(slug)
-        lines += [f"## {slug}", "", "| Sheet | Estimator walls LF | Ours LF | Estimator doors | Ours doors | Estimator ceilings SF | Ours rooms SF | Scale |",
-                  "|---|---|---|---|---|---|---|---|"]
+        lines += [f"## {slug}", "", "| Sheet | Estimator walls LF | Ours LF | Estimator ceilings SF | Ours rooms SF | Scale |",
+                  "|---|---|---|---|---|---|"]
         by_sheet: dict[str, dict] = {}
         for p in mk["pages"]:
             if p.get("words"):
@@ -159,13 +157,11 @@ def report(slugs: list[str]) -> str:
             key = norm_sheet(p["sheet"])
             if not key:
                 continue
-            agg = by_sheet.setdefault(key, {"walls": 0.0, "doors": 0.0, "ceilings": 0.0, "rows": 0, "sheet": p["sheet"]})
+            agg = by_sheet.setdefault(key, {"walls": 0.0, "ceilings": 0.0, "rows": 0, "sheet": p["sheet"]})
             for r in p["rows"]:
                 c = classify(r["label"])
                 if c == "walls" and r["unit"] == "LF":
                     agg["walls"] += r["qty"]
-                elif c == "doors" and r["unit"] == "EA":
-                    agg["doors"] += r["qty"]
                 elif c == "ceilings" and r["unit"] == "SF":
                     agg["ceilings"] += r["qty"]
                 agg["rows"] += 1
@@ -173,7 +169,7 @@ def report(slugs: list[str]) -> str:
         for key, e in by_sheet.items():
             o = ours.get(key, {})
             fmt = lambda v: f"{v:,.0f}" if isinstance(v, (int, float)) and v else "-"  # noqa: E731
-            lines.append(f"| {e['sheet']} | {fmt(e['walls'])} | {fmt(o.get('wall_lf'))} | {fmt(e['doors'])} | {fmt(o.get('doors'))} | "
+            lines.append(f"| {e['sheet']} | {fmt(e['walls'])} | {fmt(o.get('wall_lf'))} | "
                          f"{fmt(e['ceilings'])} | {fmt(o.get('room_sf'))} | {o.get('scale') or ('not in plans' if not o else 'none found')} |")
         lines.append("")
     return "\n".join(lines)

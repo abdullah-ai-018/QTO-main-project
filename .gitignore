@@ -11,3 +11,5 @@ data/
 docs/*.pdf
 backend/evals/report.json
 .coverage
+.vscode/
+.pytest_cache/

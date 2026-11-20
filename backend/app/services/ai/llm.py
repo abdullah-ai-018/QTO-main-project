@@ -22,17 +22,12 @@ def api_key() -> str:
     return os.environ.get("ANTHROPIC_API_KEY") or settings.anthropic_api_key
 
 
-def ai_enabled() -> bool:
-    return settings.ai_mock or bool(api_key())
-
-
 _client: anthropic.Anthropic | None = None
 
 
 def _get_client() -> anthropic.Anthropic:
     global _client
     if _client is None:
-        # Same key ai_enabled() checks, so "AI is on" never ends in an authentication error.
         _client = anthropic.Anthropic(api_key=api_key(), max_retries=3, timeout=300)
     return _client
 
@@ -55,11 +50,9 @@ def extract_json(system: str, content: list[dict], schema: dict, max_tokens: int
     """Ask Claude for JSON matching `schema`. Returns (data, usage). `model` overrides CLAUDE_MODEL."""
     model = model or settings.claude_model
     if settings.ai_mock:
-        from app.services.ai.llm_mock import mock_extract
-
-        return mock_extract(schema)
-    if not ai_enabled():
-        raise AIError("AI is not set up. Add ANTHROPIC_API_KEY to the .env file and restart.")
+        raise AIError("Turn off AI mock mode to run live Claude verification.")
+    if not api_key():
+        raise AIError("Claude is not configured. Add ANTHROPIC_API_KEY to the .env file and restart.")
     try:
         kwargs = {}
         if "haiku" not in model:
@@ -90,20 +83,24 @@ def extract_json(system: str, content: list[dict], schema: dict, max_tokens: int
     except anthropic.APIConnectionError:
         raise AIError("Could not reach the Anthropic API.")
 
-    if resp.stop_reason == "refusal":
-        raise AIError("The model declined to read this region.")
-    if resp.stop_reason == "max_tokens":
-        raise AIError("The answer was too long and got cut off. Try a smaller region.")
-    text = next((b.text for b in resp.content if b.type == "text"), None)
-    if not text:
-        raise AIError("The model returned no answer.")
-    try:
-        data = json.loads(text)
-    except json.JSONDecodeError:
-        raise AIError("The model returned invalid JSON.")
     usage = {
         "model": resp.model,
         "input_tokens": resp.usage.input_tokens or 0,
         "output_tokens": resp.usage.output_tokens or 0,
     }
-    return data, usage
+    try:
+        if resp.stop_reason == "refusal":
+            raise AIError("Claude declined to verify the supplied walls.")
+        if resp.stop_reason == "max_tokens":
+            raise AIError("Claude reached its verification response token limit.")
+        text = next((b.text for b in resp.content if b.type == "text"), None)
+        if not text:
+            raise AIError("Claude returned no verification assessment.")
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise AIError("Claude returned invalid verification JSON.") from exc
+        return data, usage
+    except AIError as exc:
+        exc.usage = usage
+        raise

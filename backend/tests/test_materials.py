@@ -92,10 +92,11 @@ def test_door_on_another_sheet_does_not_see_these_walls():
 
 
 def test_demo_plan_doors_all_sit_in_wall_gaps():
-    """Detected doors on the demo plan's walls (which stop at every door): none deducted twice."""
-    from app.services.detection.doors import detect_doors
-    from evals.fixtures import DPI, PPF as DEMO_PPF, demo_page, demo_walls_px
+    """Manually counted openings in gaps are deducted once."""
+    from app.seed import DEMO_DOORS
+    from evals.fixtures import DPI, ORIGIN_PT, PPF as DEMO_PPF, demo_walls_px
     walls = [item("w", 1.0, w["points"]) for w in demo_walls_px()]
-    doors = [item("d", 1, [d["at"]]) for d in detect_doors(demo_page(), DPI, DEMO_PPF)["doors"]]
+    origin = ORIGIN_PT * DPI / 72
+    doors = [item("d", 1, [[origin + x * DEMO_PPF, origin + y * DEMO_PPF]]) for x, y in DEMO_DOORS]
     r = row(summarize([wall_type(), door_type()], walls + doors, {}, {"s1": DEMO_PPF}), "w")
     assert r["openings_in_wall_gaps"] == 12 and r["openings_deducted_sqft"] == 0

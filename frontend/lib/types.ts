@@ -53,10 +53,76 @@ export interface Sheet {
   scale_text: string | null;
   pixels_per_foot: number | null;
   scale_source: "none" | "detected" | "preset" | "calibrated" | "ai";
+  scale_verified: boolean;
+  scale_verification?: ScaleVerification | null;
   sort_order: number;
   discipline: string | null;
   sheet_type: string | null;
   walls_complete: boolean;
+}
+
+export type WallWorkflowStage = "pdf_upload" | "page_classification" | "wall_information" | "wall_identification"
+  | "scale_verification" | "red_detection" | "gemini_annotation" | "claude_verification" | "estimator_review" | "final_results";
+
+export type WallReviewAction = "keep" | "remove" | "change_type" | "reverify";
+
+export interface ScaleVerification {
+  method: "automatic" | "manual" | "preset" | "calibrated" | "unresolved" | "held";
+  label?: string | null;
+  reason?: string;
+  evidence?: string;
+  page_number?: number;
+}
+
+export interface WorkflowWallType {
+  tag: string;
+  color: string;
+  description?: string | null;
+  material?: string | null;
+  thickness?: string | null;
+  assembly?: string | null;
+  sheet_id: string;
+  page_number: number;
+  evidence?: string | Record<string, unknown> | null;
+  requires_review?: boolean;
+  conflicting_sources?: boolean;
+}
+
+export interface WorkflowWall {
+  id: string;
+  tag: string | null;
+  color: string | null;
+  wall_type: WorkflowWallType | null;
+  detection_box: [number, number, number, number] | null;
+  detection_paths: Point[][];
+  confidence: number | null;
+  evidence: string | Record<string, unknown> | null;
+  annotation: { boundaries: Point[][]; centerline: Point[]; confidence: number | null; reason: string | null } | null;
+  verification: { status: "verified" | "needs_review"; reason: string | null; issues: string[]; confidence: number | null } | null;
+  requires_review: boolean;
+  review_status: "pending" | "kept" | "removed";
+  review_tag: string | null;
+  review_type?: WorkflowWallType | null;
+  history: { at: string; by: string; action: string; tag?: string | null; note?: string | null }[];
+}
+
+export interface WallWorkflow {
+  sheet_id: string;
+  file_id: string;
+  page_number: number;
+  page_kind: string | null;
+  scale_verified: boolean;
+  scale_verification?: ScaleVerification | null;
+  pixels_per_foot?: number | null;
+  red_ready: boolean;
+  stage: WallWorkflowStage;
+  status: "idle" | "queued" | "running" | "waiting_scale" | "failed" | "done";
+  error: string | null;
+  progress: { completed: number; total: number } | null;
+  coverage: { regions_checked: number; limited_regions: { box: number[]; reason: string }[]; callouts_found?: number; walls_linked?: number; tag_warning?: string } | null;
+  rescanning?: boolean;
+  wall_types: WorkflowWallType[];
+  walls: WorkflowWall[];
 }
 
 export interface TrainingStats {
@@ -65,31 +131,6 @@ export interface TrainingStats {
   walls: number;
   not_walls: number;
   manual_walls: number;
-}
-
-export type AiKind = "sheet_info" | "wall_types" | "door_schedule";
-
-export interface AiRun {
-  id: string;
-  project_id: string;
-  sheet_id: string | null;
-  kind: AiKind;
-  status: "queued" | "running" | "done" | "failed" | "applied";
-  rect: number[] | null;
-  result: Record<string, any> | null; // eslint-disable-line @typescript-eslint/no-explicit-any
-  error: string | null;
-  model: string | null;
-  input_tokens: number;
-  output_tokens: number;
-  created_at: string;
-}
-
-export interface AiStatus {
-  enabled: boolean;
-  model: string;
-  effort: string;
-  wall_check: string[]; // providers that will check walls: "claude", "gemini"
-  gemini_model: string | null;
 }
 
 export interface AiVote {
@@ -104,15 +145,6 @@ export interface AiVote {
 }
 
 export type WallVerdict = "wall" | "not_wall" | "not_drywall" | "review";
-
-export interface AiWallDecision {
-  index: number;
-  verdict: WallVerdict;
-  why: string;
-  classification_id: string | null;
-  votes: AiVote[];
-  trace?: WallTrace[]; // the tagged wall(s) this segment was traced into
-}
 
 /** Proof stored on a takeoff item: how it was found and who approved or changed it. */
 export interface Evidence {
@@ -131,9 +163,6 @@ export interface Evidence {
   room_name?: string;
   history?: { at: string; by: string; action: string }[];
 }
-
-/** A condition the AI proposes; same fields as a new Classification plus `exists`. */
-export type ClassificationDraft = Omit<Classification, "id" | "project_id" | "sort_order"> & { exists?: boolean };
 
 export interface Classification {
   id: string;
@@ -173,17 +202,12 @@ export interface DrywallProof {
   manual?: boolean;
 }
 
-export interface DrywallTypesResult {
-  decided: number;
-  manual: number;
-  unanswered: string[];
-  model: string | null;
-  classifications: Classification[];
-}
-
 export interface WallTrace {
   seed: number;
+  annotation_id?: number;
   tag: string;
+  tag_at?: Point;
+  tag_verified?: boolean;
   segments: number[];
   length_ft: number;
 }
@@ -226,4 +250,49 @@ export interface Summary {
   rows: SummaryRow[];
   totals: Record<string, number>;
   settings: ProjectSettings;
+}
+
+/* ---------- QTO Assistant ---------- */
+export type AssistantStatus = "answered" | "no_answer" | "out_of_scope" | "other_trade" | "unavailable" | "not_ready";
+
+export interface AssistantCitation {
+  label: string;
+  sheet_id: string | null;
+  file_id: string | null;
+  page_number: number | null;
+  sheet_number: string;
+  quote: string;
+}
+
+export interface AssistantStart {
+  greeting: string;
+  suggestions: string[];
+  ready: boolean;
+  note: string | null;
+}
+
+export interface AssistantReply {
+  answer: string;
+  status: AssistantStatus;
+  citations: AssistantCitation[];
+  suggestions: string[];
+}
+
+export interface AssistantHistoryTurn {
+  role: "user" | "assistant";
+  content: string;
+}
+
+/** One chat bubble kept in the panel and in sessionStorage. */
+export interface AssistantMessage {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  status?: AssistantStatus;
+  citations?: AssistantCitation[];
+  suggestions?: string[];
+  note?: string | null;
+  greeting?: boolean;
+  /** The question to send again when this message is a failure notice. */
+  retry?: string;
 }
