@@ -81,7 +81,7 @@ def forgot_password(body: ForgotIn, db: Session = Depends(get_db)):
                          expires_at=now + timedelta(minutes=settings.password_reset_minutes)))
     db.commit()
     link = f"{settings.app_url.rstrip('/')}/reset-password?token={token}"
-    text = (f"Hello {user.name or ''},\n\nUse this link to choose a new password for Drywall Takeoff. "
+    text = (f"Hello {user.name or ''},\n\nUse this link to choose a new password for Protake. "
             f"It works once and expires in {settings.password_reset_minutes} minutes:\n\n{link}\n\n"
             "If you did not ask for this, ignore this email; your password stays the same.")
     if not mailer.send_email(user.email, "Choose a new password", text):

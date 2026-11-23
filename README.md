@@ -1,4 +1,4 @@
-# QTO: AI-assisted drywall takeoff
+# Protake: AI-assisted drywall takeoff
 
 QTO turns architectural PDF plan sets into a reviewable drywall takeoff. It reads the wall and partition information printed in the drawings, finds every wall tag on the floor plans, and lets an estimator review each result on the original drawing, with the evidence next to it. A built-in **QTO Assistant** answers questions about the project using only what is saved from its PDFs.
 

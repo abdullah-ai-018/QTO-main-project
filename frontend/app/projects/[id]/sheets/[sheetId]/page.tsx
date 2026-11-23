@@ -899,14 +899,14 @@ function Gallery({ sheets, currentId, projectId, onClose }: { sheets: Sheet[]; c
       </div>
       <div className="gallery-grid">
         {sheets.map((s) => (
-          <StripThumb key={s.id} sheet={s} on={s.id === currentId} href={`/projects/${projectId}/sheets/${s.id}`} />
+          <GalleryThumb key={s.id} sheet={s} on={s.id === currentId} href={`/projects/${projectId}/sheets/${s.id}`} />
         ))}
       </div>
     </div>
   );
 }
 
-function StripThumb({ sheet, on, href }: { sheet: Sheet; on: boolean; href: string }) {
+function GalleryThumb({ sheet, on, href }: { sheet: Sheet; on: boolean; href: string }) {
   const url = useAuthedImage(`/sheets/${sheet.id}/thumbnail`);
   const ref = useRef<HTMLAnchorElement>(null);
   useEffect(() => { if (on) ref.current?.scrollIntoView({ block: "center" }); }, [on]);

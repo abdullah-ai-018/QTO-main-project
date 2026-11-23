@@ -10,7 +10,7 @@ from app.core.config import settings
 from app.core.migrate import migrate
 from app.routers import ai, assistant, auth, classifications, document_context, files, items, projects, reports, rooms_doors, sheets, team, training, wall_takeoff, walls
 
-app = FastAPI(title="Drywall Takeoff API", version="0.1.0")
+app = FastAPI(title="Protake API", version="0.1.0")
 MAX_BODY = (settings.max_upload_mb + 1) * 1024 * 1024  # largest PDF plus the multipart wrapping
 
 
