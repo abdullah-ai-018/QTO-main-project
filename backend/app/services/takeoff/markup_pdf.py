@@ -52,6 +52,28 @@ def _type_label(c) -> str:
     return f"{base} @ {_ft_in(h)} HT" if h else base
 
 
+LABEL_PT, MIN_LABEL_PT = 8.6, 6.4
+
+
+def _fit_label(label: str, width: float, font: str = "hebo") -> tuple[str, float]:
+    """The label at the largest size from LABEL_PT down to MIN_LABEL_PT that fits one legend row.
+    insert_textbox writes nothing at all when text does not fit, so a long wall type name used to vanish
+    from the legend. Past the smallest size the name is cut (ASCII '...': the base-14 fonts have no
+    ellipsis glyph), keeping the height suffix."""
+    size = LABEL_PT
+    while size >= MIN_LABEL_PT:
+        if fitz.get_text_length(label, fontname=font, fontsize=size) <= width:
+            return label, size
+        size = round(size - 0.4, 1)
+    head, sep, tail = label.rpartition(" @ ")
+    if not sep:
+        head, tail = label, ""
+    suffix = f" @ {tail}" if sep else ""
+    while head and fitz.get_text_length(head + "..." + suffix, fontname=font, fontsize=MIN_LABEL_PT) > width:
+        head = head[:-1]
+    return head.rstrip() + "..." + suffix, MIN_LABEL_PT
+
+
 def _band_width_pt(thickness_in: float | None, ppf: float | None, dpi: float) -> float:
     """The wall's own thickness, in page points, so the colour covers the wall instead of tracing a line."""
     if not thickness_in or not ppf:
@@ -162,10 +184,11 @@ def _legend(page: fitz.Page, project_name: str, sheet, totals: dict, classes: di
         col = _rgb(c.color)
         _wall_glyph(page, box.x0 + PAD, y + 1, col, derot)
 
+        label, size = _fit_label(_type_label(c), NAME_W - 2)  # textbox keeps a small inner margin
         page.insert_textbox(
             fitz.Rect(box.x0 + PAD + GLYPH_W + 2, y + 1,
                       box.x0 + PAD + GLYPH_W + 2 + NAME_W, y + 1 + ROW_H) * derot,
-            _type_label(c), fontsize=8.6, fontname="hebo", color=(0, 0, 0), rotate=page.rotation)
+            label, fontsize=size, fontname="hebo", color=(0, 0, 0), rotate=page.rotation)
 
         qx = box.x0 + PAD + GLYPH_W + 2 + NAME_W
         page.insert_textbox(

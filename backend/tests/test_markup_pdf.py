@@ -75,3 +75,19 @@ def test_walls_only_leaves_areas_and_counts_off(tmp_path):
     text = doc[0].get_text()
     assert "31.2 LF" in text
     assert "177.8 SF" not in text and "2 EA" not in text
+
+
+def test_long_wall_type_label_still_fits_the_legend_row():
+    """insert_textbox writes nothing when text overflows: a long name must shrink, then be cut."""
+    import fitz
+
+    from app.services.takeoff.markup_pdf import MIN_LABEL_PT, NAME_W, _fit_label
+
+    long = 'Wall A - 5/8" Type X both sides, 3-5/8" stu... @ 10\'-0" HT'
+    label, size = _fit_label(long, NAME_W - 2)
+    assert label == long and MIN_LABEL_PT <= size < 8.6
+    assert fitz.get_text_length(label, fontname="hebo", fontsize=size) <= NAME_W - 2
+    huge = "X" * 120 + " @ 10'-0\" HT"
+    label, size = _fit_label(huge, NAME_W - 2)
+    assert label.endswith("... @ 10'-0\" HT") and size == MIN_LABEL_PT
+    assert fitz.get_text_length(label, fontname="hebo", fontsize=size) <= NAME_W - 2

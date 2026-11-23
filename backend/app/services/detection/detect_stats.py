@@ -27,6 +27,12 @@ class WallDetectStats(TypedDict, total=False):
     dash_removed_lf: float
     scope_filtered: int  # hairline / grey pens dropped
     tagged: int  # walls given a type from a printed tag (also set by the router on scans, from OCR)
+    tag_candidates: int  # words whose text is a wall type tag (vector)
+    tag_dropped: int  # of those, dropped by their symbol: grid bubble, callout, other symbol
+    tag_dropped_why: str  # e.g. "in_circle:4, callout:2"
+    tag_symbol: str  # the sheet's wall-tag symbol learned from lettered tags, "" if none
+    tag_scope_removed: int  # untagged walls unlike the sheet's tagged drywall walls (scope_by_tags)
+    tag_scope_removed_lf: float
     # raster only
     raster: int
     candidates: int
