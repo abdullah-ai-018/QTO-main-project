@@ -112,7 +112,7 @@ export default function ConditionsTable({ projectId }: { projectId: string }) {
     const p = c.drywall_proof;
     const value = c.is_drywall === null ? "" : c.is_drywall ? "yes" : "no";
     const tip = [p?.legend_line && `Legend: ${p.legend_line}`,
-      p?.prob != null && `${p.model || "Jev"}: ${Math.round(p.prob * 100)}% drywall (needs over ${Math.round((p.threshold ?? 0.85) * 100)}%)`,
+      p?.prob != null && `${p.model || "Auto"}: ${Math.round(p.prob * 100)}% drywall (needs over ${Math.round((p.threshold ?? 0.85) * 100)}%)`,
       p?.manual && `Set by hand by ${p.by}`].filter(Boolean).join("\n");
     return (
       <td>

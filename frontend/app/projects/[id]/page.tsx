@@ -180,13 +180,13 @@ export default function ProjectPage() {
   return (
     <AppShell>
       <ProcessingOverlay projectId={id} files={files} workflows={workflows} uploading={uploading} modal={uploadedHere} />
-      <main className="page">
-        <div className="crumbs"><Link href="/projects">Projects</Link></div>
+      <main className="page pj-page pj-proj">
+        <div className="crumbs"><Link href="/projects">← Projects</Link></div>
         {project && (
-          <div className="page-head pj-banner">
+          <div className="pj-ph">
             <div style={{ minWidth: 0 }}>
               <h1>{project.name}</h1>
-              <div className="sub row" style={{ gap: 14, flexWrap: "wrap" }}>
+              <div className="pj-meta">
                 {project.client && <span>{project.client}</span>}
                 {project.address && <span>{project.address}</span>}
                 {project.bid_due_date && (
@@ -221,12 +221,12 @@ export default function ProjectPage() {
           <>
             <div
               className={`dropzone ${over || wantUpload ? "over" : ""}`}
-              style={{ marginBottom: 16 }}
+              style={{ marginBottom: 12 }}
               onDragOver={(e) => { e.preventDefault(); setOver(true); }}
               onDragLeave={() => setOver(false)}
               onDrop={(e) => { e.preventDefault(); setOver(false); upload(e.dataTransfer.files); }}
             >
-              <Icon name="upload" size={22} className="muted" />
+              <Icon name="upload" size={18} className="muted" />
               <div style={{ flex: 1 }}>
                 <div style={{ fontWeight: 600 }}>{uploading ? "Uploading..." : "Drop plan PDFs here"}</div>
                 <div className="xs muted">Each PDF page becomes a sheet. Verify the scale on each floor plan before annotating.</div>
@@ -263,7 +263,7 @@ export default function ProjectPage() {
                     <input placeholder="Sheet number or title" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search sheets" />
                   </div>
                 </div>
-                <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))" }}>
+                <div className="grid pj-sheets">
                   {shown.map((s) => {
                     const sheetType = pageKinds.get(s.id) || s.sheet_type;
                     return (

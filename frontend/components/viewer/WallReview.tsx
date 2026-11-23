@@ -10,7 +10,7 @@ const STAGES: { key: WallWorkflowStage; label: string }[] = [
   { key: "wall_information", label: "Wall information extraction" },
   { key: "wall_identification", label: "Wall identification" },
   { key: "scale_verification", label: "Scale verification" },
-  { key: "red_detection", label: "Jev red detection" },
+  { key: "red_detection", label: "Auto detection" },
   { key: "gemini_annotation", label: "Gemini wall annotation" },
   { key: "claude_verification", label: "Claude verification" },
   { key: "estimator_review", label: "Estimator review" },
@@ -160,7 +160,7 @@ export default function WallReview(props: Props) {
         <fieldset className="wall-review-layers">
           <legend>Drawing layers</legend>
           <label className="check"><input type="checkbox" checked={props.showDetections} onChange={(event) => props.onDetections(event.target.checked)} />
-            <span className="wall-red-key" />Jev detections</label>
+            <span className="wall-red-key" />Auto detections</label>
           <label className="check"><input type="checkbox" checked={props.showAnnotations} disabled={!annotated}
             onChange={(event) => props.onAnnotations(event.target.checked)} />Gemini boundaries</label>
         </fieldset>
@@ -208,7 +208,7 @@ export default function WallReview(props: Props) {
             })}
           </ul>
         </section>
-      ) : status === "done" && !otherPage && <p className="small muted">Jev detected no walls on this page. Check the plan before completing the takeoff.</p>)}
+      ) : status === "done" && !otherPage && <p className="small muted">No walls were detected on this page. Check the plan before completing the takeoff.</p>)}
     </div>
   );
 }
@@ -233,8 +233,8 @@ function WallProperties({ wall, page, workflow, projectId, busy, running, onRevi
       <dl>
         <dt>Wall ID</dt><dd>{wall.id}</dd>
         <dt>Floor plan</dt><dd>PDF page {page}</dd>
-        {wall.review_tag && wall.review_tag !== wall.tag && <><dt>Jev tag</dt><dd>{wall.tag || "Unassigned"}</dd></>}
-        {wall.confidence != null && <><dt>Jev detection</dt><dd>{confidenceLabel(wall.confidence)}</dd></>}
+        {wall.review_tag && wall.review_tag !== wall.tag && <><dt>Detected tag</dt><dd>{wall.tag || "Unassigned"}</dd></>}
+        {wall.confidence != null && <><dt>Detection</dt><dd>{confidenceLabel(wall.confidence)}</dd></>}
         {detectionEvidence && <><dt>Detection evidence</dt><dd>{detectionEvidence}</dd></>}
         {type && <><dt>Type source</dt><dd><Link href={`/projects/${projectId}/sheets/${type.sheet_id}`}>PDF page {type.page_number}</Link>{type.description && ` · ${type.description}`}</dd></>}
         {type?.material && <><dt>Material</dt><dd>{type.material}</dd></>}

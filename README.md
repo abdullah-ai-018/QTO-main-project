@@ -100,6 +100,7 @@ All settings live in `.env`; every one is documented in [.env.example](.env.exam
 | `TYPESAFE_API_KEY`, `JEV_MODEL` | Jev page reading and tag detection |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | Wall boundary proposals |
 | `ANTHROPIC_API_KEY`, `CLAUDE_MODEL` | Verification |
+| `MAX_UPLOAD_MB`, `MAX_PDF_PAGES`, `AI_PARALLEL` | Largest PDF in MB (300) and in pages (600); how many pages are sent to the model at once during analysis (4) |
 | `DEEPSEEK_API_KEY`, `ASSISTANT_PROVIDER`, `ASSISTANT_GEMINI_MODEL` | QTO Assistant: `ASSISTANT_PROVIDER=deepseek` (default) or `gemini` (uses `GEMINI_API_KEY`, and `ASSISTANT_GEMINI_MODEL` if you want a smaller model) |
 | `AI_DAILY_BUDGET_USD` | Stops starting new AI jobs once the day's recorded spend reaches this amount (0 = no limit) |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_STARTTLS`, `APP_URL` | "Forgot password?" email. Without `SMTP_HOST` nothing is sent (in dev the reset link is written to the backend log); `APP_URL` is where the emailed link points |

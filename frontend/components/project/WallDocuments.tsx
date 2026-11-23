@@ -91,7 +91,7 @@ export default function WallDocuments({ projectId, files, workflows, onRefresh, 
         const analyzing = file.status === "ready" && (workflow?.status === "running" || workflow?.status === "queued");
         const busy = submitting.includes(file.id);
         const pendingPdf = file.status === "uploaded" || file.status === "processing";
-        const errorsForFile = errors[file.id] || workflow?.error || (file.status === "failed" && file.error);
+        const errorsForFile = errors[file.id] || workflow?.error || file.error;
         const canStart = file.status === "ready" && workflow &&
           (workflow.status === "idle" || workflow.status === "failed");
         const classifiedPages = workflow?.pages.filter((page) => page.kind).length ?? 0;

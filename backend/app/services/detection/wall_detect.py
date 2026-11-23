@@ -617,28 +617,6 @@ def attach_tags(walls: list[Wall], words: list[tuple[float, float, str]],
     return len(matched)
 
 
-def tag_result_walls(walls: list[dict], words: list[tuple[float, float, str]],
-                     tag_map: dict[str, str], ppf: float) -> int:
-    """Same as attach_tags, for walls already turned into result dicts (scanned sheets + OCR words)."""
-    reach = ppf * 6
-    pairs: list[tuple[float, int, int]] = []
-    for wi, (x, y, text) in enumerate(words):
-        if _tag_key(text) not in tag_map:
-            continue
-        for k, w in enumerate(walls):
-            d, clamped = _point_segment(x, y, *w["points"][0], *w["points"][1], with_clamp=True)
-            # A tag labels the middle of a wall, not the end of one that happens to stop nearby.
-            d += ppf if clamped else 0.0
-            if d < reach:
-                pairs.append((d, wi, k))
-    matched = _assign_nearest_first(pairs, words)
-    for wi, k in matched:
-        x, y, text = words[wi]
-        walls[k]["tag"], walls[k]["classification_id"] = text.strip(), tag_map[_tag_key(text)]
-        walls[k]["tag_at"] = [round(x, 1), round(y, 1)]
-    return len(matched)
-
-
 def _point_segment(px, py, ax, ay, bx, by, with_clamp: bool = False):
     """Distance from a point to a segment: project onto the segment, clamp to its ends.
     With with_clamp, also says whether the foot of the perpendicular fell outside the segment."""

@@ -124,7 +124,8 @@ def test_uploaded_pdf_workflow_resumes_and_preserves_detection_and_review(monkey
         failed_catalog = client.get(project_url).json()["files"][0]
         assert failed_catalog["status"] == "failed" and failed_catalog["pages_done"] == 3
         assert failed_catalog["error"] == "Jev is temporarily unavailable."
-        assert events == [("classify", 1), ("classify", 2), ("classify", 3), ("extract", 1)]
+        # the pages are classified several at a time, so their order is not fixed
+        assert sorted(events[:3]) == [("classify", 1), ("classify", 2), ("classify", 3)] and events[3:] == [("extract", 1)]
         done_catalog = client.post(f"/files/{file_id}/wall-workflow").json()
         assert done_catalog["status"] == "done"
         # The catalog job also marks the tags on every floor plan while the PDF is processed (one Jev call per plan).

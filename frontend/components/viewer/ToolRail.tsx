@@ -40,18 +40,26 @@ export const TOOL_GROUPS: { name: string; tools: ToolDef[] }[] = [
 
 export const ALL_TOOLS: ToolDef[] = TOOL_GROUPS.flatMap((g) => g.tools);
 
-/** The vertical tool rail: hover a tool to read its name and shortcut, click it to use it. */
-export default function ToolRail({ tool, onChoose, disabled }: { tool: Tool; onChoose: (t: Tool) => void; disabled?: Partial<Record<Tool, boolean>> }) {
+/** The vertical tool rail: one bar that never scrolls. The first button opens the gallery of all plans. */
+export default function ToolRail({ tool, onChoose, disabled, galleryOpen, onGallery }: {
+  tool: Tool; onChoose: (t: Tool) => void; disabled?: Partial<Record<Tool, boolean>>;
+  galleryOpen: boolean; onGallery: () => void;
+}) {
   return (
     <nav className="toolrail" aria-label="Tools">
+      <div className="rail-group">
+        <button type="button" className={`rail-btn ${galleryOpen ? "on" : ""}`} aria-pressed={galleryOpen} onClick={onGallery}
+          aria-label="Gallery of all plans" data-tip="Gallery · all plans" title="See all the plans and open one">
+          <Icon name="sheets" size={19} />
+        </button>
+      </div>
       {TOOL_GROUPS.map((group) => (
         <div key={group.name} className="rail-group" role="group" aria-label={group.name}>
-          <span className="rail-name">{group.name}</span>
           {group.tools.map((t) => (
             <button key={t.id} type="button" className={`rail-btn ${tool === t.id ? "on" : ""}`} aria-pressed={tool === t.id}
               disabled={disabled?.[t.id]} onClick={() => onChoose(t.id)} aria-label={`${t.label} (${t.key.toUpperCase()})`}
               data-tip={`${t.label}  ·  ${t.key.toUpperCase()}`} title={t.hint}>
-              <Icon name={t.icon} size={20} />
+              <Icon name={t.icon} size={19} />
             </button>
           ))}
         </div>

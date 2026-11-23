@@ -5,7 +5,7 @@ import "./globals.css";
 const archivo = Archivo({ subsets: ["latin"], axes: ["wdth"], variable: "--font-archivo", display: "swap" });
 
 export const metadata: Metadata = {
-  title: "Drywall Takeoff",
+  title: "Protake",
   description: "Measure drywall from plan PDFs and get board, framing and finishing quantities",
 };
 

@@ -94,13 +94,6 @@ export default function HeightPanel({ projectId, sheet, workflow, busy, onVerify
 
   return (
     <div className="hp">
-      {workflow && workflow.marks_found !== null && workflow.marks_found !== undefined && (
-        <p className="xs hp-marks" role="status">
-          {workflow.marks_found > 0
-            ? `Jev marked ${workflow.marks_found} wall ${workflow.marks_found === 1 ? "tag" : "tags"} on this page${workflow.red_ready && saved ? "." : ": they show on the plan once the scale is verified and the height is saved."}`
-            : "Jev found no wall tag printed on this page (zoning, roof and detail pages often have none)."}
-        </p>
-      )}
       <section className="hp-step">
         <h3>1. Scale</h3>
         {sheet.pixels_per_foot ? (

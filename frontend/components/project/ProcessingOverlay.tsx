@@ -19,7 +19,7 @@ const DONE_AFTER_MS = 4000; // quiet for this long before "all done" is shown, s
 
 /**
  * Shown in the middle of the screen while an uploaded PDF is being prepared: a turning circle and what is happening now
- * (rendering the pages, saving each page's text, Jev reading the pages and the wall legends, marking the tags).
+ * (rendering the pages, saving each page's text, reading the pages and the wall legends, marking the tags).
  * When everything is finished it says so, once.
  */
 export default function ProcessingOverlay({ projectId, files, workflows, uploading, modal }: {
@@ -82,12 +82,12 @@ export default function ProcessingOverlay({ projectId, files, workflows, uploadi
       state: contextBusy ? "active" : rendering.length || uploading ? "waiting" : "done",
     },
     {
-      label: "Jev: reading each page and its type",
+      label: "Reading each page and its type",
       detail: classifying ? `${classified} of ${classifying} pages` : "",
       state: analysing.length && !reading ? "active" : analysing.length && reading ? "done" : rendering.length || uploading ? "waiting" : "done",
     },
     {
-      label: "Jev: reading the wall legends and marking the wall tags on the floor plans",
+      label: "Reading the wall legends and marking the wall tags on the floor plans",
       detail: reading ? "this takes a few minutes" : "",
       state: reading ? "active" : analysing.length || rendering.length || uploading ? "waiting" : "done",
     },
@@ -99,7 +99,7 @@ export default function ProcessingOverlay({ projectId, files, workflows, uploadi
     return (
       <div className="po-banner" role="status" aria-live="polite">
         <span className="po-mini" aria-hidden="true" />
-        <span>A PDF of this project is being prepared{now ? ` · ${now.label}${now.detail ? ` · ${now.detail}` : ""}` : ""}. Jev runs once for everyone: when it is done, every teammate can work on it.</span>
+        <span>A PDF of this project is being prepared{now ? ` · ${now.label}${now.detail ? ` · ${now.detail}` : ""}` : ""}. It is prepared once for everyone: when it is done, every teammate can work on it.</span>
       </div>
     );
   }
@@ -110,7 +110,7 @@ export default function ProcessingOverlay({ projectId, files, workflows, uploadi
           <div className="po-check" aria-hidden="true">✓</div>
           <h2>Your project is ready</h2>
           <p className="muted">
-            The pages are rendered, Jev has finished reading them, and the context of every page is saved.
+            The pages are rendered, every page is read, and the context of every page is saved.
             The chatbot can start its work from the floor plans.
           </p>
           <button className="primary" onClick={() => { worked.current = false; setFinished(false); }}>Open the floor plans</button>

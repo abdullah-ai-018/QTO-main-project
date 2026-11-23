@@ -16,7 +16,6 @@ from math import ceil
 
 from PIL import Image
 
-from app.core.config import settings
 from app.services.ai import llm, vision_providers as vp, wall_pipeline_providers as wp
 
 Box = list[float]

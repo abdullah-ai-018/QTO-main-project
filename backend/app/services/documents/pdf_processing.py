@@ -11,6 +11,7 @@ from collections import Counter
 from fractions import Fraction
 
 import fitz  # PyMuPDF
+from PIL import Image
 
 from app.core.config import settings
 from app.core.db import SessionLocal
@@ -143,14 +144,37 @@ def is_scanned(page: "fitz.Page", text: str | None = None) -> bool:
     return len(text.strip()) < 20 and not page.get_drawings() and bool(page.get_images())
 
 
-def _render(page: "fitz.Page", out_path: str, max_px: int, dpi: float) -> tuple[int, int, float]:
+def _render(page: "fitz.Page", out_path: str, max_px: int, dpi: float, thumb_path: str | None = None) -> tuple[int, int, float]:
+    """Save the page as an image (no larger than max_px on its long side) and, when asked, its small thumbnail."""
     pw, ph = page.rect.width, page.rect.height
+    if not pw or not ph:
+        raise ValueError("This page has no size")
     zoom = dpi / 72
     if max(pw, ph) * zoom > max_px:
         zoom = max_px / max(pw, ph)
     pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
     pix.save(out_path)
+    if thumb_path:
+        small = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+        small.thumbnail((THUMB_PX, THUMB_PX), Image.LANCZOS)
+        small.save(thumb_path)
     return pix.width, pix.height, zoom * 72
+
+
+def check_pdf(path: str) -> tuple[int, str]:
+    """(page count, "") for a PDF this app can work with, else (0, what is wrong in plain words)."""
+    try:
+        with fitz.open(path) as doc:
+            if doc.needs_pass or doc.is_encrypted:
+                return 0, "This PDF is password protected. Remove the password and upload it again."
+            if doc.page_count < 1:
+                return 0, "This PDF has no pages."
+            if doc.page_count > settings.max_pdf_pages:
+                return doc.page_count, f"This PDF has {doc.page_count} pages; the limit is {settings.max_pdf_pages}. Split it and upload the parts."
+            doc.load_page(0)  # a damaged page tree fails here, not in the middle of processing
+            return doc.page_count, ""
+    except Exception:  # noqa: BLE001 - any parse failure means the file is not a usable PDF
+        return 0, "This file could not be read as a PDF. It may be damaged."
 
 
 RENDER_BATCH = 8  # pages rendered together, then saved one by one so the progress still moves page by page
@@ -241,6 +265,53 @@ def _save_rendered_context(db, page: fitz.Page, sheet: Sheet, ocr_words: list[di
         return False
 
 
+def _add_page(db, f: PlanFile, page: "fitz.Page", i: int, out_dir: str, start_order: int, planned: dict, rendered: dict,
+              capture_context: bool) -> bool:
+    """Save one page as a sheet: image, thumbnail, number, title, scale and its saved text. Returns whether context
+    capture is still on."""
+    file_id = f.id
+    existing = db.query(Sheet).filter_by(file_id=file_id, page_index=i).order_by(Sheet.created_at, Sheet.id).first()
+    if existing is not None:  # a retry: only what is missing is made again
+        if not os.path.isfile(existing.image_path):
+            _render(page, existing.image_path, max(existing.width, existing.height) + 1, existing.dpi, existing.thumb_path)
+        elif not os.path.isfile(existing.thumb_path):
+            _render(page, existing.thumb_path, THUMB_PX, 1000)
+        f.pages_done = max(f.pages_done, i + 1)
+        db.commit()
+        return _save_rendered_context(db, page, existing, None) if capture_context else False
+    sid = planned.get(i) or uid()
+    img = os.path.join(out_dir, f"{sid}.png")
+    thumb = os.path.join(out_dir, f"{sid}_thumb.png")
+    if i in rendered and os.path.isfile(img) and os.path.isfile(thumb):
+        width, height, dpi = rendered[i]
+    else:
+        width, height, dpi = _render(page, img, settings.max_render_px, settings.render_dpi, thumb)
+
+    number, title = guess_sheet_info(page)
+    text = page_text(page)
+    words = None
+    if is_scanned(page, text):
+        # No text layer: read the sheet image with OCR (cached for wall tags and room names later).
+        try:
+            words = sheet_ocr(img)
+            if words:
+                o_num, o_title, text = title_block_info(words, width, height)
+                number, title = number or o_num, title or o_title
+        except Exception:  # noqa: BLE001 - OCR is a nice-to-have; never fail the upload on it
+            log.exception("OCR failed on page %s of %s", i + 1, f.filename)
+    scale = detect_scale(text)
+    sheet = Sheet(
+        id=sid, project_id=f.project_id, file_id=f.id, page_index=i, number=number or f"Page {i + 1}", title=title,
+        image_path=img, thumb_path=thumb, width=width, height=height, dpi=dpi,
+        scale_text=scale[0] if scale else None, pixels_per_foot=dpi * scale[1] if scale else None,
+        scale_source="detected" if scale else "none", sort_order=start_order + i,
+    )
+    db.add(sheet)
+    f.pages_done = max(f.pages_done, i + 1)
+    db.commit()
+    return _save_rendered_context(db, page, sheet, words) if capture_context else False
+
+
 def process_file(file_id: str) -> None:
     db = SessionLocal()
     try:
@@ -255,84 +326,51 @@ def process_file(file_id: str) -> None:
         first = db.query(Sheet.sort_order, Sheet.page_index).filter_by(file_id=file_id).order_by(Sheet.page_index).first()
         start_order = first.sort_order - first.page_index if first else db.query(Sheet).filter_by(project_id=f.project_id).count()
 
+        unreadable: list[int] = []
         with fitz.open(f.path) as doc:
             f.page_count = doc.page_count
             db.commit()
             capture_context = _start_context_capture(db, f, doc)
             planned: dict[int, str] = {}
             rendered: dict[int, tuple[int, int, float]] = {}
-            for i, page in enumerate(doc):
-                if i % RENDER_BATCH == 0:
-                    have = {x for (x,) in db.query(Sheet.page_index).filter(Sheet.file_id == file_id)}
-                    batch = [k for k in range(i, min(i + RENDER_BATCH, doc.page_count)) if k not in have]
-                    planned = {k: uid() for k in batch}
-                    rendered = _prerender(f.path, [{"index": k, "image": os.path.join(out_dir, f"{sid}.png"),
-                                                    "thumb": os.path.join(out_dir, f"{sid}_thumb.png"),
-                                                    "max_px": settings.max_render_px, "dpi": settings.render_dpi}
-                                                   for k, sid in planned.items()])
-                f = db.query(PlanFile).filter_by(id=file_id).populate_existing().with_for_update().one_or_none()
-                if f is None:
-                    return
-                existing = (db.query(Sheet).filter_by(file_id=file_id, page_index=i)
-                            .order_by(Sheet.created_at, Sheet.id).first())
-                if existing is not None:
-                    if not os.path.isfile(existing.image_path):
-                        _render(page, existing.image_path, max(existing.width, existing.height) + 1, existing.dpi)
-                    if not os.path.isfile(existing.thumb_path):
-                        _render(page, existing.thumb_path, THUMB_PX, 1000)
-                    f.pages_done = max(f.pages_done, i + 1)
-                    db.commit()
-                    if capture_context:
-                        capture_context = _save_rendered_context(db, page, existing, None)
-                    continue
-                sid = planned.get(i) or uid()
-                img = os.path.join(out_dir, f"{sid}.png")
-                thumb = os.path.join(out_dir, f"{sid}_thumb.png")
-                if i in rendered and os.path.isfile(img) and os.path.isfile(thumb):
-                    width, height, dpi = rendered[i]
-                else:
-                    width, height, dpi = _render(page, img, settings.max_render_px, settings.render_dpi)
-                    _render(page, thumb, THUMB_PX, 1000)
+            ahead = None  # the next batch, being rendered in other processes while this one is saved
 
-                number, title = guess_sheet_info(page)
-                text = page_text(page)
-                words = None
-                if is_scanned(page, text):
-                    # No text layer: read the sheet image with OCR (cached for wall tags and room names later).
+            def batch_jobs(start: int) -> tuple[dict[int, str], list[dict]]:
+                have = {x for (x,) in db.query(Sheet.page_index).filter(Sheet.file_id == file_id)}
+                chosen = {k: uid() for k in range(start, min(start + RENDER_BATCH, doc.page_count)) if k not in have}
+                return chosen, [{"index": k, "image": os.path.join(out_dir, f"{sid}.png"),
+                                 "thumb": os.path.join(out_dir, f"{sid}_thumb.png"),
+                                 "max_px": settings.max_render_px, "dpi": settings.render_dpi} for k, sid in chosen.items()]
+
+            with ThreadPoolExecutor(1) as renderer:
+                for i in range(doc.page_count):
+                    if i % RENDER_BATCH == 0:
+                        if ahead is None:
+                            planned, jobs = batch_jobs(i)
+                            rendered = _prerender(f.path, jobs)
+                        else:
+                            planned, waiting = ahead
+                            rendered = waiting.result()
+                        ahead = None
+                        if i + RENDER_BATCH < doc.page_count:
+                            later, jobs = batch_jobs(i + RENDER_BATCH)
+                            ahead = (later, renderer.submit(_prerender, f.path, jobs))
+                    f = db.query(PlanFile).filter_by(id=file_id).populate_existing().with_for_update().one_or_none()
+                    if f is None:  # the file was deleted while it was being processed
+                        return
                     try:
-                        words = sheet_ocr(img)
-                        if words:
-                            o_num, o_title, text = title_block_info(words, width, height)
-                            number, title = number or o_num, title or o_title
-                    except Exception:  # noqa: BLE001 - OCR is a nice-to-have; never fail the upload on it
-                        log.exception("OCR failed on page %s of %s", i + 1, f.filename)
-                scale = detect_scale(text)
-                sheet = Sheet(
-                    id=sid,
-                    project_id=f.project_id,
-                    file_id=f.id,
-                    page_index=i,
-                    number=number or f"Page {i + 1}",
-                    title=title,
-                    image_path=img,
-                    thumb_path=thumb,
-                    width=width,
-                    height=height,
-                    dpi=dpi,
-                    scale_text=scale[0] if scale else None,
-                    pixels_per_foot=dpi * scale[1] if scale else None,
-                    scale_source="detected" if scale else "none",
-                    sort_order=start_order + i,
-                )
-                db.add(sheet)
-                f.pages_done = max(f.pages_done, i + 1)
-                db.commit()
-                if capture_context:
-                    capture_context = _save_rendered_context(db, page, sheet, words)
+                        capture_context = _add_page(db, f, doc[i], i, out_dir, start_order, planned, rendered, capture_context)
+                    except Exception:  # noqa: BLE001 - one damaged page must not lose the other pages
+                        db.rollback()
+                        log.exception("Page %s of %s could not be processed", i + 1, file_id)
+                        unreadable.append(i + 1)
 
         f = db.query(PlanFile).filter_by(id=file_id).populate_existing().with_for_update().one_or_none()
         if f is not None:
-            f.status = "ready"
+            f.status = "ready" if len(unreadable) < f.page_count else "failed"
+            if unreadable:
+                shown = ", ".join(map(str, unreadable[:12])) + (" and more" if len(unreadable) > 12 else "")
+                f.error = f"{len(unreadable)} page(s) could not be read and were left out: {shown}."
             db.commit()
     except Exception as e:  # noqa: BLE001 - surface any failure to the user
         db.rollback()

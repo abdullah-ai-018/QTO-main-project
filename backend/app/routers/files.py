@@ -13,6 +13,7 @@ from app.core.db import get_db
 from app.core.deps import get_file, get_project
 from app.models import PlanFile, Sheet, User, uid
 from app.schemas import PlanFileOut
+from app.services.documents.pdf_processing import check_pdf
 from app.worker import index_document_context_task, process_file_task
 
 router = APIRouter(tags=["files"])
@@ -65,7 +66,13 @@ async def upload_file(project_id: str, file: UploadFile, db: Session = Depends(g
         os.remove(path)
         raise
 
-    f = PlanFile(id=fid, project_id=project_id, filename=name, path=path, size_bytes=size, sha256=digest.hexdigest())
+    pages, problem = check_pdf(path)
+    if problem:
+        os.remove(path)
+        raise HTTPException(400, problem)
+
+    f = PlanFile(id=fid, project_id=project_id, filename=name, path=path, size_bytes=size, page_count=pages,
+                 sha256=digest.hexdigest())
     db.add(f)
     archive_replaced(db, f)
     db.commit()

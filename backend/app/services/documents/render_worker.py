@@ -10,7 +10,7 @@ import sys
 
 import fitz
 
-from app.services.documents.pdf_processing import THUMB_PX, _render
+from app.services.documents.pdf_processing import _render
 
 
 def main(path: str, jobs: list[dict]) -> dict:
@@ -18,8 +18,10 @@ def main(path: str, jobs: list[dict]) -> dict:
     with fitz.open(path) as doc:
         for job in jobs:
             page = doc[job["index"]]
-            width, height, dpi = _render(page, job["image"], job["max_px"], job["dpi"])
-            _render(page, job["thumb"], THUMB_PX, 1000)
+            try:
+                width, height, dpi = _render(page, job["image"], job["max_px"], job["dpi"], job["thumb"])
+            except Exception:  # noqa: BLE001 - the caller renders (or reports) the pages left out
+                continue
             out[str(job["index"])] = [width, height, dpi]
     return out
 

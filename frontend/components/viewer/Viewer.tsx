@@ -38,7 +38,7 @@ export interface SideLines {
 interface Props {
   sideLines?: SideLines | null;
   /** Right-click on a traced wall (Select tool): where to show its menu. */
-  onWallMenu?: (id: string, x: number, y: number) => void;
+  onWallMenu?: (id: string, x: number, y: number, at: Point) => void;
   /** Right-click on empty sheet: where to show the menu and the point in sheet pixels. */
   onStageMenu?: (x: number, y: number, at: Point) => void;
   /** Fill floor found the outline of a room. */
@@ -46,7 +46,8 @@ interface Props {
   /** A short message for the estimator (for example: the room is not closed). */
   onNotice?: (message: string) => void;
   /** Fill the room around this point (from the right-click menu). */
-  fillAt?: { n: number; at: Point } | null;
+  /** near: the point is on a wall or a line, so try just beside it. */
+  fillAt?: { n: number; at: Point; near?: boolean } | null;
   /** Zoom buttons and menu: each change of n zooms by factor around the middle of the sheet. */
   zoomSignal?: { n: number; factor: number } | null;
   imageUrl: string | null;
@@ -123,9 +124,9 @@ export default function Viewer(props: Props) {
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+    const ro = new ResizeObserver(() => setSize({ w: Math.max(2, el.clientWidth), h: Math.max(2, el.clientHeight) }));
     ro.observe(el);
-    setSize({ w: el.clientWidth, h: el.clientHeight });
+    setSize({ w: Math.max(2, el.clientWidth), h: Math.max(2, el.clientHeight) });
     return () => ro.disconnect();
   }, []);
 
@@ -146,7 +147,7 @@ export default function Viewer(props: Props) {
   // Fit once when the image first appears, and whenever the parent asks.
   const fitted = useRef(false);
   useEffect(() => {
-    if (img && !fitted.current && size.w > 100) {
+    if (img && !fitted.current && size.w > 100 && size.h > 100) {
       fit();
       fitted.current = true;
     }
@@ -279,18 +280,28 @@ export default function Viewer(props: Props) {
   };
 
   /** Fill floor: outline the room around a point and hand it to the page, or say why it could not. */
-  const fillRoom = (pt: Point) => {
+  const fillRoom = (pt: Point, near = false) => {
     if (!img) return;
     const walls = items.filter((i) => i.kind === "linear").map((i) => i.points);
-    const result = floodRoom(img, width, height, walls, pt);
-    if ("error" in result) props.onNotice?.(result.error);
-    else props.onFloor?.(result.points);
+    // On a wall or a plan line the point itself is not inside a room: look a little to each side of it.
+    const around: Point[] = near
+      ? [pt, ...[14, 28, 48].flatMap((r) => [0, 1, 2, 3, 4, 5, 6, 7].map((k): Point => [pt[0] + r * Math.cos(k * Math.PI / 4), pt[1] + r * Math.sin(k * Math.PI / 4)]))]
+      : [pt];
+    let last = floodRoom(img, width, height, walls, around[0]);
+    for (let i = 1; "error" in last && i < around.length; i++) last = floodRoom(img, width, height, walls, around[i]);
+    if ("error" in last) props.onNotice?.(last.error);
+    else props.onFloor?.(last.points);
+  };
+  /** The point of a pointer event in sheet pixels. */
+  const sheetPoint = (e: Konva.KonvaEventObject<PointerEvent>): Point => {
+    const p = e.target.getStage()?.getPointerPosition();
+    return p ? [(p.x - view.x) / view.scale, (p.y - view.y) / view.scale] : [0, 0];
   };
   const fillSeen = useRef(0);
   useEffect(() => {
     if (props.fillAt && props.fillAt.n !== fillSeen.current) {
       fillSeen.current = props.fillAt.n;
-      fillRoom(props.fillAt.at);
+      fillRoom(props.fillAt.at, props.fillAt.near);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.fillAt]);
@@ -464,7 +475,7 @@ export default function Viewer(props: Props) {
               e.evt.preventDefault();
               e.cancelBubble = true;
               props.onSelect(id);
-              props.onWallMenu(id, e.evt.clientX, e.evt.clientY);
+              props.onWallMenu(id, e.evt.clientX, e.evt.clientY, sheetPoint(e));
             };
             const select = (e: Konva.KonvaEventObject<MouseEvent>) => {
               if (tool !== "select") return; // let drawing tools receive the click
@@ -503,7 +514,7 @@ export default function Viewer(props: Props) {
                   e.evt.preventDefault();
                   e.cancelBubble = true;
                   props.onSelect(it.id);
-                  props.onWallMenu(it.id, e.evt.clientX, e.evt.clientY);
+                  props.onWallMenu(it.id, e.evt.clientX, e.evt.clientY, sheetPoint(e));
                 }} />
             );
           })}

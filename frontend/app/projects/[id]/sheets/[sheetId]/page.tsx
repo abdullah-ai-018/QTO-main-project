@@ -6,7 +6,8 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Tool, WallOverlay } from "@/components/viewer/Viewer";
 import Icon from "@/components/layout/Icon";
-import MenuBar, { type Menu } from "@/components/viewer/MenuBar";
+import DownloadMenu from "@/components/viewer/DownloadMenu";
+import ContextMenu, { type MenuEntry } from "@/components/viewer/ContextMenu";
 import ToolRail, { ALL_TOOLS } from "@/components/viewer/ToolRail";
 import HeightPanel from "@/components/viewer/HeightPanel";
 import TagPicker from "@/components/viewer/TagPicker";
@@ -58,15 +59,15 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const [buildClosed, setBuildClosed] = useState<string | null>(null);
   const [buildSide, setBuildSide] = useState<0 | 1>(0);
   const [showFor, setShowFor] = useState<string | null>(null); // a wall whose counted materials are shown (read only)
-  const [wallMenu, setWallMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [wallMenu, setWallMenu] = useState<{ id: string; x: number; y: number; at: Point } | null>(null);
   const [stageMenu, setStageMenu] = useState<{ x: number; y: number; at: Point } | null>(null);
   const [clipboard, setClipboard] = useState<string | null>(null);
   const [pasteStep, setPasteStep] = useState(0);
   const [zoomSignal, setZoomSignal] = useState<{ n: number; factor: number } | null>(null);
-  const [fillAt, setFillAt] = useState<{ n: number; at: Point } | null>(null);
+  const [fillAt, setFillAt] = useState<{ n: number; at: Point; near?: boolean } | null>(null);
   const [notice, setNotice] = useState("");
   const [showSide, setShowSide] = useState(true);
-  const [showStrip, setShowStrip] = useState(true);
+  const [galleryOpen, setGalleryOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [selectedWallId, setSelectedWallId] = useState<string | null>(null);
   const [focusWall, setFocusWall] = useState<{ at: Point } | null>(null);
@@ -480,14 +481,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     }
   }
 
-  // The right-click menu closes on any click outside it.
-  useEffect(() => {
-    if (!wallMenu) return;
-    const close = (e: PointerEvent) => { if (!(e.target as HTMLElement | null)?.closest?.(".wall-menu")) setWallMenu(null); };
-    window.addEventListener("pointerdown", close);
-    return () => window.removeEventListener("pointerdown", close);
-  }, [wallMenu]);
-
   /** Right-click, "Double trace": the wall becomes two traces (face A and face B), each with its own materials. */
   async function doubleTrace(id: string) {
     setWallMenu(null);
@@ -497,7 +490,10 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       setItems((xs) => [...xs.map((x) => (x.id === reply.item.id ? reply.item : x)), reply.twin]);
       setSelectedId(reply.item.id);
       setBuildClosed(null);
-      setBuildFor(reply.item.id); // start with face A; click the other trace for face B
+      // Each face takes its board from the legend by itself. The materials are only asked for when a side has none.
+      const run = reply.takeoff.rows.flatMap((r) => r.runs).find((r) => r.id === reply.item.id);
+      if (run?.needs_material) setBuildFor(reply.item.id);
+      else say(`Both sides are set from the legend: ${run?.sides_detail.map((d) => `${d.side.replace("Side ", "")}: ${d.material || "no board"}${d.layers ? ` × ${d.layers}` : ""}`).join(" · ") || "done"}.`);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -666,95 +662,39 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       removed: wall.review_status === "removed",
     }));
   }, [workflow]);
-  const hasSel = !!sel;
-  const menus: Menu[] = [
-    { name: "File", items: [
-      { label: "Back to the project", href: `/projects/${projectId}` },
-      { label: "Upload or replace a PDF…", href: `/projects/${projectId}?upload=1` },
-      { divider: true, label: "-" },
-      { label: "Export to Excel", onClick: () => void download(`/projects/${projectId}/export.xlsx`, "takeoff.xlsx") },
-      { label: "Export to PDF", onClick: () => void download(`/projects/${projectId}/export.pdf`, "takeoff.pdf") },
-      { label: "Export to CSV", onClick: () => void download(`/projects/${projectId}/export.csv`, "takeoff.csv") },
-    ] },
-    { name: "Edit", items: [
-      { label: "Undo", shortcut: "Ctrl+Z", disabled: !undoStack.current.length, onClick: () => void step("undo") },
-      { label: "Redo", shortcut: "Ctrl+Shift+Z", disabled: !redoStack.current.length, onClick: () => void step("redo") },
-      { divider: true, label: "-" },
-      { label: "Copy", shortcut: "Ctrl+C", disabled: !hasSel, onClick: copySelected },
-      { label: "Paste", shortcut: "Ctrl+V", disabled: !clipboard, onClick: () => void pasteItem() },
-      { label: "Duplicate", shortcut: "Ctrl+D", disabled: !hasSel, onClick: () => void pasteItem(selectedId || undefined) },
-      { label: "Delete", shortcut: "Del", disabled: !hasSel, onClick: () => selectedId && void deleteItem(selectedId) },
-    ] },
-    { name: "Object", items: [
-      { label: "Bigger 10%", shortcut: "]", disabled: !hasSel, onClick: () => void resizeSelected(1.1) },
-      { label: "Smaller 10%", shortcut: "[", disabled: !hasSel, onClick: () => void resizeSelected(1 / 1.1) },
-      { label: "Resize to…", disabled: !hasSel, onClick: resizeTo },
-      { divider: true, label: "-" },
-      { label: "Double trace wall (two sides)", disabled: !(sel?.kind === "linear") || !!(sel?.evidence as { face?: string } | null)?.face, onClick: () => selectedId && void doubleTrace(selectedId) },
-      { label: "Back to one trace", disabled: !(sel?.evidence as { face?: string } | null)?.face, onClick: () => selectedId && void singleTrace(selectedId) },
-      { label: "Show materials", disabled: sel?.kind !== "linear", onClick: () => { if (selectedId) { setShowFor(selectedId); setBuildFor(null); setBuildClosed(selectedId); } } },
-      { label: "Change materials…", disabled: sel?.kind !== "linear", onClick: () => { if (selectedId) { setShowFor(null); setBuildClosed(null); setBuildFor(selectedId); } } },
-    ] },
-    { name: "Select", items: [
-      { label: "Select tool", shortcut: "V", onClick: () => chooseTool("select") },
-      { label: "Deselect", shortcut: "Esc", disabled: !hasSel, onClick: () => setSelectedId(null) },
-      { divider: true, label: "-" },
-      { label: "Previous sheet", disabled: !prev, href: prev ? `/projects/${projectId}/sheets/${prev.id}` : undefined },
-      { label: "Next sheet", disabled: !next, href: next ? `/projects/${projectId}/sheets/${next.id}` : undefined },
-    ] },
-    { name: "View", items: [
-      { label: "Zoom in", onClick: () => setZoomSignal({ n: Date.now(), factor: 1.25 }) },
-      { label: "Zoom out", onClick: () => setZoomSignal({ n: Date.now(), factor: 0.8 }) },
-      { label: "Fit the sheet", shortcut: "0", onClick: () => setFitSignal((n) => n + 1) },
-    ] },
-    { name: "Window", items: [
-      { label: "Side panel (height and walls)", checked: showSide, onClick: () => setShowSide((v) => !v) },
-      { label: "Sheet pages strip", checked: showStrip, onClick: () => setShowStrip((v) => !v) },
-    ] },
-    { name: "Help", items: [
-      { label: "Tools and shortcuts", shortcut: "?", onClick: () => setHelpOpen(true) },
-    ] },
-  ];
   const scaleNote = !sheet?.scale_verified ? "unverified"
     : sheet.scale_verification?.method === "automatic" ? "auto-verified" : "verified";
 
   return (
     <div className="viewer-shell">
-      <div className="viewer-toolbar" role="toolbar" aria-label="Menu and sheet">
-        <div className="sheet-id">
-          <Link href={`/projects/${projectId}`} className="btn ghost icon" title="Back to the project" aria-label="Back to the project" style={{ border: "none" }}>
-            <Icon name="back" size={18} />
-          </Link>
-          <strong>{sheet?.number}</strong>
-          <span className="t" title={sheet?.title}>{sheet?.title}</span>
-          <a className="btn ghost icon" style={{ border: "none", opacity: prev ? 1 : .35, pointerEvents: prev ? "auto" : "none" }}
-            href={prev ? `/projects/${projectId}/sheets/${prev.id}` : undefined} title="Previous sheet" aria-label="Previous sheet"><Icon name="back" size={15} /></a>
-          <a className="btn ghost icon" style={{ border: "none", opacity: next ? 1 : .35, pointerEvents: next ? "auto" : "none" }}
-            href={next ? `/projects/${projectId}/sheets/${next.id}` : undefined} title="Next sheet" aria-label="Next sheet"><Icon name="next" size={15} /></a>
-        </div>
-        <MenuBar menus={menus} />
-        <span className="spacer" />
-        <button className="tool" disabled={!undoStack.current.length} onClick={() => step("undo")} title="Undo (Ctrl+Z)" aria-label="Undo"><Icon name="undo" size={18} /></button>
-        <button className="tool" disabled={!redoStack.current.length} onClick={() => step("redo")} title="Redo (Ctrl+Shift+Z)" aria-label="Redo"><Icon name="redo" size={18} /></button>
-        <span className="tbar-sep" />
-        <button className="tool" onClick={() => void download(`/projects/${projectId}/export.xlsx`, "takeoff.xlsx")} title="Export the takeoff to an Excel sheet">
-          <Icon name="excel" size={18} />Excel
-        </button>
-        <button className="tool" onClick={() => void download(`/projects/${projectId}/export.pdf`, "takeoff.pdf")} title="Export the takeoff to a PDF">
-          <Icon name="pdf" size={18} />PDF
-        </button>
-        <Link className="tool" href={`/projects/${projectId}?upload=1`} title="Upload a PDF, or replace one that went wrong">
-          <Icon name="upload" size={18} />Upload PDF
+      <div className="viewer-toolbar" role="toolbar" aria-label="Sheet">
+        <Link href={`/projects/${projectId}`} className="vt-brand" title="Back to the project" aria-label="Back to the project">
+          <img src="/protake-mark.png" alt="" height={22} /><img src="/protake-word.png" alt="Protake" height={6} />
         </Link>
+        <span className="vt-plan" title={sheet?.title}>
+          <strong>{sheet?.number}</strong>
+          <span>{sheet?.title}</span>
+        </span>
+        <div className="vt-nav" role="group" aria-label="Previous and next plan">
+          <a className={prev ? "" : "off"} href={prev ? `/projects/${projectId}/sheets/${prev.id}` : undefined} title="Previous plan" aria-label="Previous plan"><Icon name="back" size={17} /></a>
+          <a className={next ? "" : "off"} href={next ? `/projects/${projectId}/sheets/${next.id}` : undefined} title="Next plan" aria-label="Next plan"><Icon name="next" size={17} /></a>
+        </div>
+        <span className="spacer" />
+        <div className="vt-undo" role="group" aria-label="Undo and redo">
+          <button className="tool" disabled={!undoStack.current.length} onClick={() => step("undo")} title="Undo (Ctrl+Z)" aria-label="Undo"><Icon name="undo" size={17} /></button>
+          <button className="tool" disabled={!redoStack.current.length} onClick={() => step("redo")} title="Redo (Ctrl+Shift+Z)" aria-label="Redo"><Icon name="redo" size={17} /></button>
+        </div>
+        <DownloadMenu
+          onPdf={() => void download(`/projects/${projectId}/export.pdf`, "annotated-plans.pdf")}
+          onExcel={() => void download(`/projects/${projectId}/export.xlsx`, "takeoff.xlsx")} />
       </div>
 
       <div className="viewer-body">
-        <ToolRail tool={tool} onChoose={chooseTool} disabled={{ calibrate: busy || processing }} />
-        {showStrip && <nav className="strip" aria-label="Select PDF page">
-          {sheets.map((s) => (
-            <StripThumb key={s.id} sheet={s} on={s.id === sheetId} href={`/projects/${projectId}/sheets/${s.id}`} />
-          ))}
-        </nav>}
+        <ToolRail tool={tool} onChoose={chooseTool} disabled={{ calibrate: busy || processing }}
+          galleryOpen={galleryOpen} onGallery={() => setGalleryOpen((v) => !v)} />
+        {galleryOpen && (
+          <Gallery sheets={sheets} currentId={sheetId} projectId={projectId} onClose={() => setGalleryOpen(false)} />
+        )}
 
         {sheet ? (
           <Viewer
@@ -774,7 +714,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             onCalibrate={calibrate}
             fitSignal={fitSignal}
             wallOverlays={overlays}
-            onWallMenu={(id, x, y) => { setStageMenu(null); setWallMenu({ id, x, y }); }}
+            onWallMenu={(id, x, y, at) => { setStageMenu(null); setWallMenu({ id, x, y, at }); }}
             onStageMenu={(x, y, at) => { setWallMenu(null); setStageMenu({ x, y, at }); }}
             onFloor={createFloor}
             onNotice={setError}
@@ -817,33 +757,44 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
           const target = items.find((x) => x.id === wallMenu.id);
           const isWall = target?.kind === "linear" && (target.evidence as { kind?: string } | null)?.kind === "wall_run";
           const doubled = !!(target?.evidence as { face?: string } | null)?.face;
-          const close = () => setWallMenu(null);
-          return (
-            <div className="wall-menu" role="menu" style={{ left: Math.min(wallMenu.x, window.innerWidth - 250), top: Math.max(8, Math.min(wallMenu.y, window.innerHeight - 380)) }}
-              onKeyDown={(e) => { if (e.key === "Escape") close(); }}>
-              {isWall && (doubled
-                ? <button type="button" role="menuitem" onClick={() => void singleTrace(wallMenu.id)}>Back to one trace</button>
-                : <button type="button" role="menuitem" onClick={() => void doubleTrace(wallMenu.id)}>Double trace wall (two sides)</button>)}
-              {isWall && <button type="button" role="menuitem" onClick={() => { setShowFor(wallMenu.id); setBuildFor(null); setBuildClosed(wallMenu.id); close(); }}>Show materials</button>}
-              {isWall && <button type="button" role="menuitem" onClick={() => { setShowFor(null); setBuildClosed(null); setBuildFor(wallMenu.id); close(); }}>Change materials…</button>}
-              <button type="button" role="menuitem" onClick={() => { copySelected(); close(); }}>Copy <kbd>Ctrl+C</kbd></button>
-              <button type="button" role="menuitem" onClick={() => { void pasteItem(wallMenu.id); close(); }}>Duplicate <kbd>Ctrl+D</kbd></button>
-              <button type="button" role="menuitem" onClick={() => { void resizeSelected(1.1); close(); }}>Bigger 10% <kbd>]</kbd></button>
-              <button type="button" role="menuitem" onClick={() => { void resizeSelected(1 / 1.1); close(); }}>Smaller 10% <kbd>[</kbd></button>
-              <button type="button" role="menuitem" onClick={() => { resizeTo(); close(); }}>Resize to…</button>
-              <button type="button" role="menuitem" className="danger" onClick={() => { void deleteItem(wallMenu.id); close(); }}>Delete <kbd>Del</kbd></button>
-            </div>
-          );
+          const id = wallMenu.id;
+          const entries: MenuEntry[] = [
+            ...(isWall ? [
+              { label: "Show materials", icon: "layers" as const, onClick: () => { setShowFor(id); setBuildFor(null); setBuildClosed(id); } },
+              { label: "Change materials…", icon: "resize" as const, onClick: () => { setShowFor(null); setBuildClosed(null); setBuildFor(id); } },
+              doubled
+                ? { label: "Back to one trace", icon: "wall" as const, onClick: () => void singleTrace(id) }
+                : { label: "Double trace (two sides)", icon: "wall" as const, onClick: () => void doubleTrace(id) },
+              { divider: true as const },
+            ] : []),
+            { label: "Copy", icon: "copy" as const, shortcut: "Ctrl+C", onClick: copySelected },
+            { label: "Duplicate", icon: "paste" as const, shortcut: "Ctrl+D", onClick: () => void pasteItem(id) },
+            { divider: true as const },
+            { label: "Bigger 10%", icon: "plus" as const, shortcut: "]", onClick: () => void resizeSelected(1.1) },
+            { label: "Smaller 10%", icon: "minus" as const, shortcut: "[", onClick: () => void resizeSelected(1 / 1.1) },
+            { label: "Resize to…", icon: "resize" as const, onClick: resizeTo },
+            { divider: true as const },
+            { label: "Fill floor here", icon: "fill" as const, shortcut: "F", hint: "Fill and measure the room this wall is in", onClick: () => setFillAt({ n: Date.now(), at: wallMenu.at, near: true }) },
+            { divider: true as const },
+            { label: "Delete", icon: "trash" as const, shortcut: "Del", danger: true, onClick: () => void deleteItem(id) },
+          ];
+          return <ContextMenu x={wallMenu.x} y={wallMenu.y} entries={entries} onClose={() => setWallMenu(null)} />;
         })()}
 
         {stageMenu && (
-          <div className="wall-menu" role="menu" style={{ left: Math.min(stageMenu.x, window.innerWidth - 250), top: Math.max(8, Math.min(stageMenu.y, window.innerHeight - 140)) }}
-            onKeyDown={(e) => { if (e.key === "Escape") setStageMenu(null); }}>
-            <button type="button" role="menuitem" onClick={() => { setFillAt({ n: Date.now(), at: stageMenu.at }); setStageMenu(null); }}>Fill floor here</button>
-            <button type="button" role="menuitem" disabled={!clipboard}
-              onClick={() => { void pasteItem(undefined, stageMenu.at); setStageMenu(null); }}>Paste here <kbd>Ctrl+V</kbd></button>
-            <button type="button" role="menuitem" onClick={() => { setFitSignal((n) => n + 1); setStageMenu(null); }}>Fit sheet <kbd>0</kbd></button>
-          </div>
+          <ContextMenu x={stageMenu.x} y={stageMenu.y} onClose={() => setStageMenu(null)} entries={[
+            { label: "Fill floor here", icon: "fill", shortcut: "F", hint: "Fill and measure the room around this point", onClick: () => setFillAt({ n: Date.now(), at: stageMenu.at, near: true }) },
+            { divider: true },
+            { label: "Trace a wall", icon: "wall", shortcut: "L", onClick: () => chooseTool("linear") },
+            { label: "Draw an area", icon: "area", shortcut: "A", onClick: () => chooseTool("area") },
+            { label: "Ruler", icon: "measure", shortcut: "M", onClick: () => chooseTool("measure") },
+            { divider: true },
+            { label: "Paste here", icon: "paste", shortcut: "Ctrl+V", disabled: !clipboard, onClick: () => void pasteItem(undefined, stageMenu.at) },
+            { divider: true },
+            { label: "Zoom in", icon: "plus", onClick: () => setZoomSignal({ n: Date.now(), factor: 1.25 }) },
+            { label: "Zoom out", icon: "minus", onClick: () => setZoomSignal({ n: Date.now(), factor: 0.8 }) },
+            { label: "Fit the sheet", icon: "fit", shortcut: "0", onClick: () => setFitSignal((n) => n + 1) },
+          ]} />
         )}
 
         {notice && <div className="toast-info" role="status">{notice}</div>}
@@ -874,9 +825,12 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
           </div>
         )}
 
-        {showSide && <aside className="side" aria-label="Wall height">
-          <div className="side-tabs" role="tablist">
-            <button role="tab" aria-selected="true" className="active">Height</button>
+        {showSide ? <aside className="side" aria-label="Wall height">
+          <div className="side-head">
+            <span>Height and walls</span>
+            <button type="button" className="side-min" onClick={() => setShowSide(false)} title="Minimise the panel" aria-label="Minimise the panel">
+              <Icon name="next" size={15} />
+            </button>
           </div>
           <div className="side-body">
             {workflowLoadError && (
@@ -894,7 +848,11 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
                 onShowMaterials={(id) => { setTool("select"); setSelectedId(id); setBuildFor(null); setBuildClosed(id); setShowFor(id); }} />
             )}
           </div>
-        </aside>}
+        </aside> : (
+          <button type="button" className="side-open" onClick={() => setShowSide(true)} title="Open the panel" aria-label="Open the panel">
+            <Icon name="back" size={15} /> Height and walls
+          </button>
+        )}
       </div>
 
       <footer className="statusbar" aria-live="polite">
@@ -917,6 +875,33 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         <span className="spacer" />
         <span className="hint">Space + drag to pan, scroll to zoom, Shift for straight lines, Cmd/Ctrl+Z to undo</span>
       </footer>
+    </div>
+  );
+}
+
+/** All the plans of the project as thumbnails: pick one to open it. */
+function Gallery({ sheets, currentId, projectId, onClose }: { sheets: Sheet[]; currentId: string; projectId: string; onClose: () => void }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const away = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!box.current?.contains(target) && !target?.closest?.(".toolrail")) onClose();
+    };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("pointerdown", away);
+    window.addEventListener("keydown", esc);
+    return () => { window.removeEventListener("pointerdown", away); window.removeEventListener("keydown", esc); };
+  }, [onClose]);
+  return (
+    <div className="gallery" ref={box} role="dialog" aria-label="All plans">
+      <div className="gallery-head"><b>Plans</b><span>{sheets.length}</span>
+        <button type="button" className="side-min" onClick={onClose} aria-label="Close the gallery"><Icon name="close" size={15} /></button>
+      </div>
+      <div className="gallery-grid">
+        {sheets.map((s) => (
+          <StripThumb key={s.id} sheet={s} on={s.id === currentId} href={`/projects/${projectId}/sheets/${s.id}`} />
+        ))}
+      </div>
     </div>
   );
 }

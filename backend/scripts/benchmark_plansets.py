@@ -23,7 +23,7 @@ import numpy as np
 from app.services.detection.rooms import detect_rooms
 from app.services.detection.wall_detect import detect, page_words
 from app.services.documents.ocr import ocr_image, title_block_info
-from app.services.documents.pdf_processing import SHEET_NUMBER, detect_scale, guess_sheet_info, page_text
+from app.services.documents.pdf_processing import detect_scale, guess_sheet_info, page_text
 
 DATA = "/app/data/plansets"
 OUT = "/app/data/benchmark"

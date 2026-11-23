@@ -450,3 +450,12 @@ def test_a_wall_definition_the_app_is_unsure_about_comes_with_a_please_check_not
 def test_a_clear_wall_definition_gets_no_uncertainty_note(monkeypatch):
     Harness(monkeypatch, evidence=[{**EVIDENCE[0], "tag": "2A", "uncertain": ""}, EVIDENCE[1]])
     assert "not fully sure" not in ask(FakeDB(), "What is the material of wall 2A?")["answer"]
+
+
+def test_a_summary_the_model_cannot_back_up_falls_back_to_the_apps_own_outline(monkeypatch):
+    outline = {"kind": "outline", "text": "Project outline: 1 PDF file(s), 2 sheet(s) on record.\nFile a.pdf (2 pages):",
+               "sheet_id": None, "file_id": None, "page_number": None, "sheet_number": "", "title": "", "box": None}
+    Harness(monkeypatch, analysis={**ANALYSIS, "intent": "summary", "corrected_question": "Give me a summary of this PDF"}, answers=[], evidence=[outline])
+    monkeypatch.setattr(qto_assistant, "answer_from_evidence", lambda *a, **k: None)
+    result = ask(FakeDB(), "Give me a summary of this PDF")
+    assert result["status"] == "answered" and "Project outline: 1 PDF file(s)" in result["answer"]

@@ -1,5 +1,6 @@
 "use client";
 
+import Icon from "@/components/layout/Icon";
 import type { WallTakeoff, WallTakeoffNumbers, WallTakeoffRow, WallTakeoffTotals } from "@/lib/types";
 
 type Run = WallTakeoffRow["runs"][number];
@@ -50,15 +51,14 @@ export default function TakeoffPanel({ takeoff, hasHeight, floorName, selectedId
   return (
     <section className={`hp-step ${hasHeight ? "" : "hp-off"}`}>
       <details className="tk-folder" open>
-        <summary>
-          <h3 style={{ display: "inline" }}>📁 {floorName || "This floor"}</h3>
-          <span className="xs muted"> · {runs} {runs === 1 ? "wall" : "walls"} traced{rows.length ? ` · ${rows.length} wall ${rows.length === 1 ? "type" : "types"}` : ""}</span>
+        <summary className="tk-folder-head">
+          <Icon name="folder" size={16} className="tk-folder-ic" />
+          <span className="tk-folder-name">{floorName || "This floor"}</span>
+          <span className="tk-pill">{runs} {runs === 1 ? "wall" : "walls"}</span>
         </summary>
         {rows.length === 0 ? (
-          <p className="xs muted" style={{ margin: "6px 0 0" }}>
-            {hasHeight
-              ? "Pick the Wall tool, click along a wall (corner to corner), then double-click or press Enter. You choose the colour and which legend wall type it is; the length, area and materials are counted for you."
-              : "Save the floor's wall height first. Then trace walls and they are counted here."}
+          <p className="tk-empty">
+            {hasHeight ? "Pick the Wall tool and trace a wall. It is counted here." : "Save the wall height, then trace walls."}
           </p>
         ) : (
           <>
@@ -70,13 +70,10 @@ export default function TakeoffPanel({ takeoff, hasHeight, floorName, selectedId
                       <span className="tk-chev" aria-hidden="true">▸</span>
                       <span className="swatch" style={{ background: row.color }} />
                       <b>{row.tag}</b>
-                      <span className="muted xs">{row.item_count} {row.item_count === 1 ? "wall" : "walls"}</span>
+                      <span className="tk-count">{row.item_count}</span>
                       <span className="spacer" />
                       <span className="qty">{n(row.quantity)} ft · {n(row.wall_sqft, 0)} sq ft</span>
                     </summary>
-                    <p className="xs muted" style={{ margin: "4px 0" }}>
-                      {n(row.quantity)} ft × {row.height_ft ? `${n(row.height_ft)} ft high` : "mixed heights"} = {n(row.wall_sqft, 0)} sq ft of wall
-                    </p>
                     {row.board_applies ? (
                       <ul className="tk-mats" aria-label={`Materials for ${row.tag}`}>
                         <li><span>Board</span><b>{n(row.board_sqft, 0)} sq ft · {row.board_sheets} sheets ({row.board_size} ft)</b></li>
@@ -93,24 +90,26 @@ export default function TakeoffPanel({ takeoff, hasHeight, floorName, selectedId
                         ))}
                       </ul>
                     ) : (
-                      <p className="xs muted" style={{ margin: "2px 0" }}>Concrete or masonry wall: length and area only, no drywall board counted.</p>
+                      <p className="tk-empty">Concrete or masonry: length and area only.</p>
                     )}
                     {row.project.item_count > row.item_count && (
-                      <p className="xs muted" style={{ margin: "2px 0" }}>
-                        All floors: {n(row.project.quantity)} ft · {n(row.project.wall_sqft, 0)} sq ft{row.board_applies ? ` · ${row.project.board_sheets} sheets` : ""}
-                      </p>
+                      <p className="tk-all">All floors · {n(row.project.quantity)} ft · {n(row.project.wall_sqft, 0)} sq ft{row.board_applies ? ` · ${row.project.board_sheets} sheets` : ""}</p>
                     )}
                     <ul className="tk-runs">
                       {row.runs.map((run, index) => (
                         <li key={run.id} className={`tk-run ${selectedId === run.id || selectedId === run.twin_id ? "on" : ""}`}>
-                          <div className="xs tk-run-head">
-                            <button className="ghost small tk-pick" onClick={() => onSelectRun(run.id)} aria-label={`Select wall ${index + 1} of ${row.tag}`}>
-                              Wall {index + 1}{run.double ? " · double" : ""}{run.needs_double ? " · ⚠ double sided" : ""}: {n(run.length_ft)} ft · {n(run.wall_sqft, 0)} sq ft
+                          <div className="tk-run-head">
+                            <button className="tk-pick" onClick={() => onSelectRun(run.id)} aria-label={`Select wall ${index + 1} of ${row.tag}`}>
+                              Wall {index + 1} · {n(run.length_ft)} ft{run.double ? " · 2 sides" : ""}
+                              {run.needs_double ? <span className="tk-warn"> ⚠ double sided</span> : null}
                             </button>
-                            <span className="spacer" />
-                            <button className="ghost small" onClick={() => onShowMaterials(run.id)}>Materials</button>
-                            <button className="ghost small" onClick={() => onRemoveRun(run.id)} aria-label={`Remove wall ${index + 1} of ${row.tag}`}>Remove</button>
+                            <button className="tk-ib" onClick={() => onShowMaterials(run.id)} title="Materials" aria-label={`Materials of wall ${index + 1} of ${row.tag}`}><Icon name="layers" size={14} /></button>
+                            <button className="tk-ib tk-del" onClick={() => onRemoveRun(run.id)} title="Remove" aria-label={`Remove wall ${index + 1} of ${row.tag}`}><Icon name="trash" size={14} /></button>
                           </div>
+                          {!run.double && !run.needs_double && run.board_applies && run.sides_detail.length === 2
+                            && run.sides_detail[0].material === run.sides_detail[1].material && run.sides_detail[0].layers === run.sides_detail[1].layers && (
+                            <p className="tk-same">Same board on both sides · counted as one wall</p>
+                          )}
                           {(run.double || row.runs.length > 1) && <SideLines run={run} indent />}
                         </li>
                       ))}
@@ -120,9 +119,7 @@ export default function TakeoffPanel({ takeoff, hasHeight, floorName, selectedId
               ))}
             </ul>
             {takeoff && (
-              <p className="xs" style={{ margin: "8px 0 0", paddingTop: 8, borderTop: "1px solid var(--rule)" }}>
-                <b>This floor:</b> {materials(takeoff.totals.floor)}
-              </p>
+              <p className="tk-total"><b>Floor total</b>{materials(takeoff.totals.floor)}</p>
             )}
           </>
         )}

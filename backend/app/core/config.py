@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     render_dpi: int = 150
     max_render_px: int = 8000
     max_upload_mb: int = 300
+    max_pdf_pages: int = 600
     # Anthropic verifies saved detections and annotations.
     anthropic_api_key: str = ""
     claude_model: str = "claude-opus-5-5"
@@ -29,6 +30,7 @@ class Settings(BaseSettings):
     typesafe_api_key: str = ""  # Jev decision model
     jev_model: str = "jev-latest"
     wall_check_tier2: str = "claude-sonnet-5-5"  # verification model override; empty uses claude_model
+    ai_parallel: int = 4  # pages sent to the model at the same time during analysis
     wall_check_max_walls: int = 400  # per floor plan
     # DeepSeek answers the QTO Assistant's questions from the saved PDF context only (text, never images).
     deepseek_api_key: str = ""

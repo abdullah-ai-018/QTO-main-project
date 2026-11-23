@@ -85,20 +85,28 @@ def test_marking_floor_plans_during_processing_skips_other_pages_and_survives_on
 
         marked = []
 
-        def detect(_run, _db, sheet, page, _image):
+        def apply(_run, _db, sheet, page, _found, _usage):
             marked.append(sheet.id)
-            if sheet.id == "s2":
-                raise llm.AIError("Jev is temporarily unavailable.")
             page.detected_at = wf.now()
             _db.commit()
 
-        monkeypatch.setattr(wf, "_detect", detect)
+        failing = {"s2"}
+
+        def locate(sheet_id):
+            if sheet_id in failing:
+                raise llm.AIError("Jev is temporarily unavailable.")
+            return [], {"model": "test"}
+
+        monkeypatch.setattr(wf, "_detect_inputs", lambda _db, sheet: (sheet.id,))
+        monkeypatch.setattr(wf, "_locate", locate)
+        monkeypatch.setattr(wf, "_apply_detections", apply)
         wf._mark_all_floor_plans(run, db, planned)
 
-        assert marked == ["s0", "s2"]  # the schedule page is not a floor plan
+        assert marked == ["s0"]  # the schedule page is not a floor plan, and the failed plan keeps only its warning
         assert db.get(WallPage, "s0").detected_at is not None and db.get(WallPage, "s0").catalog_warning is None
         assert "could not be marked" in db.get(WallPage, "s2").catalog_warning
         marked.clear()
+        failing.clear()
         wf._mark_all_floor_plans(run, db, planned)
         assert marked == ["s2"]  # a plan that was already marked is not paid for again
 

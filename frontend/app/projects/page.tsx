@@ -15,6 +15,24 @@ const FILTERS = [
   { id: "closed", label: "Closed" },
 ] as const;
 
+/** A number that counts up when it first appears. */
+function Count({ value }: { value?: number }) {
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    if (value === undefined) return;
+    let frame = 0;
+    const start = performance.now();
+    const tick = (now: number) => {
+      const k = Math.min(1, (now - start) / 900);
+      setShown(Math.round(value * (1 - Math.pow(1 - k, 3))));
+      if (k < 1) frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [value]);
+  return <b>{value === undefined ? "–" : shown.toLocaleString()}</b>;
+}
+
 export default function ProjectsPage() {
   const ready = useRequireAuth();
   const router = useRouter();
@@ -63,28 +81,28 @@ export default function ProjectsPage() {
 
   return (
     <AppShell>
-      <main className="page">
-        <section className="hero" aria-label="Overview">
-          <div>
+      <main className="page pj-page">
+        <header className="pj-head">
+          <svg className="pj-plan" viewBox="0 0 360 150" aria-hidden="true">
+            <path pathLength={1} className="pj-draw" d="M20 130 V30 H170 V70 H250 V30 H340 V130 Z" />
+            <path pathLength={1} className="pj-draw" style={{ animationDelay: ".6s" }} d="M170 70 V130 M250 70 V130 M20 80 H110" />
+            <path pathLength={1} className="pj-draw pj-dim" style={{ animationDelay: "1.2s" }} d="M20 144 H340 M20 139 V149 M340 139 V149" />
+          </svg>
+          <div className="pj-title">
+            <span className="pj-over">Workspace</span>
             <h1>Projects</h1>
-            <p className="muted" style={{ margin: "4px 0 0" }}>Upload a plan set, trace the walls, and get the board count.</p>
+            <p>Upload a plan set, trace the walls, and get the board count.</p>
           </div>
-          <div className="stats">
-            <div className="stat"><b>{projects?.length ?? "–"}</b><span>projects</span></div>
-            <div className="stat"><b>{projects ? projects.filter((p) => !["won", "lost"].includes(p.status)).length : "–"}</b><span>open bids</span></div>
-            <div className="stat"><b>{projects ? projects.reduce((t, p) => t + p.sheet_count, 0) : "–"}</b><span>sheets</span></div>
-          </div>
-        </section>
-        <div className="page-head">
-          <div>
-            <h2 style={{ margin: 0 }}>Your projects</h2>
-            <div className="sub">{projects ? `${projects.length} project${projects.length === 1 ? "" : "s"}, soonest bid first` : " "}</div>
-          </div>
-          <span className="spacer" />
-          <button className="primary" onClick={() => setShowForm((s) => !s)} aria-expanded={showForm}>
+          <button className="primary pj-new" onClick={() => setShowForm((s) => !s)} aria-expanded={showForm}>
             <Icon name="plus" size={16} /> New project
           </button>
-        </div>
+        </header>
+        <section className="pj-stats" aria-label="Overview">
+          <span className="pj-stat"><Count value={projects?.length} /> projects</span>
+          <span className="pj-stat"><Count value={projects ? projects.filter((p) => !["won", "lost"].includes(p.status)).length : undefined} /> open bids</span>
+          <span className="pj-stat"><Count value={projects ? projects.reduce((n, p) => n + p.sheet_count, 0) : undefined} /> plan sheets</span>
+        </section>
+        
 
         {showForm && (
           <form className="panel" onSubmit={create} style={{ marginBottom: 20 }}>
@@ -154,17 +172,18 @@ export default function ProjectsPage() {
           <div className="empty"><p style={{ margin: 0 }}>No projects match. Try another search or filter.</p></div>
         ) : (
           <div className="pj-grid">
-            {shown.map((p) => {
+            {shown.map((p, index) => {
               const due = dueText(p.bid_due_date);
               const st = STATUS[p.status] || { label: p.status, cls: "" };
               return (
-                <Link key={p.id} href={`/projects/${p.id}`} className="pj-card">
+                <Link key={p.id} href={`/projects/${p.id}`} className="pj-card" style={{ ["--i" as string]: index }}>
                   <div className="pj-top">
-                    <span className="pj-icon" aria-hidden="true"><Icon name="folder" size={20} /></span>
+                    <span className="pj-icon" aria-hidden="true"><Icon name="folder" size={15} /></span>
                     <span className={`badge ${st.cls}`}>{st.label}</span>
                   </div>
                   <h3 className="pj-name">{p.name}</h3>
                   <p className="pj-sub">{[p.client, p.address].filter(Boolean).join(" · ") || "No client or address yet"}</p>
+                  <span className="pj-go" aria-hidden="true">Open →</span>
                   <div className="pj-foot">
                     <span><b>{p.sheet_count}</b> {p.sheet_count === 1 ? "sheet" : "sheets"}</span>
                     {p.bid_due_date ? (

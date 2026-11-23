@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { Logo } from "@/components/layout/AppShell";
 import PlanMotion from "@/components/layout/PlanMotion";
 import { api } from "@/lib/api";
 import type { User } from "@/lib/types";
@@ -63,12 +62,24 @@ export default function AuthForm({ mode }: { mode: Mode }) {
 
   return (
     <div className="auth">
+      <div className="auth-bg" aria-hidden="true" />
+      <svg className="auth-lines" viewBox="0 0 1200 700" preserveAspectRatio="none" aria-hidden="true">
+        <path d="M0 520 L420 520 L420 330 L860 330 L860 140 L1200 140" />
+        <path d="M0 610 L640 610 L640 430 L1200 430" style={{ animationDuration: "19s" }} />
+        <path className="au-solid" pathLength={1} d="M120 650 L560 650" />
+        <path className="au-solid" pathLength={1} d="M860 90 L1160 90" style={{ animationDelay: "3s" }} />
+      </svg>
+      <div className="auth-chip" style={{ top: "18%", right: "40%" }} aria-hidden="true"><b>✓</b> Walls found</div>
+      <div className="auth-chip" style={{ bottom: "14%", right: "38%", animationDelay: "-3s" }} aria-hidden="true"><b>✓</b> Board counted</div>
+      <div className="auth-brand"><img src="/protake-mark.png" alt="" height={28} /><img src="/protake-word.png" alt="Protake" height={8} /></div>
       <section className="auth-art">
-        <div className="brand"><Logo size={28} /> Drywall Takeoff</div>
-        <PlanMotion />
         <div className="lede">
-          <h2>From plan set to board count before lunch.</h2>
+          <h2>From plan set to <em>board count</em> before lunch.</h2>
           <p>Upload the PDFs, let it find walls, rooms and doors, check what it found, and export the material list.</p>
+        </div>
+        <div className="auth-device" aria-hidden="true">
+          <div className="bar"><i /><i /><i /></div>
+          <PlanMotion />
         </div>
       </section>
       <section className="auth-form">

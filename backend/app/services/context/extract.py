@@ -279,7 +279,7 @@ def _floor_heights(lines: list[dict]) -> list[dict]:
             x = _centre(dim[2])[0]
             if right - 60 <= x <= right + LEVEL_REACH_PX:
                 strings.setdefault(round(x / 30), []).append(dim)
-        best, best_pairs, best_key = None, [], None
+        best_pairs, best_key = [], None
         for key, column in sorted(strings.items()):
             pairs = []
             for low, high in zip(marks, marks[1:]):
@@ -289,7 +289,7 @@ def _floor_heights(lines: list[dict]) -> list[dict]:
                 if len(between) == 1:
                     pairs.append((low, high, between[0]))
             if len(pairs) > len(best_pairs):
-                best, best_pairs, best_key = column, pairs, key
+                best_pairs, best_key = pairs, key
         # Other tall dimensions drawn inside the same floor are the second kind of height: floor to ceiling,
         # clear height, slab depth. The drawing does not say which, so each is kept as a candidate to verify.
         main_value = {(low[0], high[0]): dim[1] for low, high, dim in best_pairs}

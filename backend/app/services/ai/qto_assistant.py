@@ -330,6 +330,14 @@ def answer(db, context, project_id: str, user, message: str, sheet_id: str | Non
         # The drawings do hold values, even though the model gave no checked answer: show them, ask for a check.
         return _reply(note, "answered", _option_citations(retrieval, plan["corrected_question"], evidence),
                       _suggestions(db, context, project_id, sheet_id, question))
+    if verified is None and plan["intent"] == "summary":
+        # The model's summary did not pass the checks twice. The outline the app built itself is exact, so show that.
+        outline = next((item for item in evidence if item.get("kind") == "outline"), None)
+        if outline:
+            text = str(outline["text"])
+            return _reply(f"Here is the outline of the project, as the app has read it:\n\n{text}", "answered",
+                          [_citation(outline, text.splitlines()[0])],
+                          _suggestions(db, context, project_id, sheet_id, question))
     if verified is None:
         return _reply(guard.not_sure(evidence), "no_answer",
                       suggestions=_suggestions(db, context, project_id, sheet_id, question))

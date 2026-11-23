@@ -2,6 +2,7 @@
 
 import re
 from colorsys import hsv_to_rgb
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -232,7 +233,7 @@ def _account(run: AiRun, provider: str, usage: dict) -> None:
     run.model = " / ".join(s["model"] for s in stats.values())[:60]
 
 
-def _call(db: Session, run: AiRun, provider: str, func, *args):
+def _check_budget(db: Session, run: AiRun) -> None:
     from app.routers.ai import spent_today
 
     budget = settings.ai_daily_budget_usd
@@ -240,6 +241,35 @@ def _call(db: Session, run: AiRun, provider: str, func, *args):
         org_id = db.query(Project.org_id).filter_by(id=run.project_id).scalar()
         if spent_today(db, org_id) >= budget:
             raise llm.AIError("The daily AI budget is used up. Resume this workflow after the budget resets.")
+
+
+def _call_many(db: Session, run: AiRun, provider: str, func, jobs: list[tuple]) -> list:
+    """The same model call for several pages at once (the wait for the answer is what takes the time).
+
+    Returns, in job order, either (output, usage) or the AIError of that call. The calls themselves touch no database;
+    their cost is booked here, one by one, on the caller's thread."""
+    if not jobs:
+        return []
+    _check_budget(db, run)
+
+    def one(job):
+        try:
+            return func(*job)
+        except llm.AIError as exc:
+            return exc
+
+    with ThreadPoolExecutor(max(1, min(settings.ai_parallel, len(jobs)))) as pool:
+        results = list(pool.map(one, jobs))
+    for result in results:
+        usage = getattr(result, "usage", None) if isinstance(result, llm.AIError) else result[1]
+        if usage:
+            _account(run, provider, usage)
+    db.commit()
+    return results
+
+
+def _call(db: Session, run: AiRun, provider: str, func, *args):
+    _check_budget(db, run)
     try:
         output, usage = func(*args)
     except llm.AIError as exc:
@@ -271,19 +301,34 @@ def _catalog_job(run: AiRun, db: Session) -> None:
         planned.append((sheet, page))
     db.commit()
     with fitz.open(plan.path) as document:
-        for index, (sheet, page) in enumerate(planned):
-            if page.classification is not None:
-                continue
+        todo = [(index, sheet, page) for index, (sheet, page) in enumerate(planned) if page.classification is None]
+        lines_of = {sheet.id: _text(sheet, document) for _, sheet, _ in todo}
+        from_text = {sheet.id: classify_page_from_text(lines_of[sheet.id]) for _, sheet, _ in todo}
+        # Printed titles settle most pages without a model call; the rest are read by the model, a few at a time.
+        asked = [(index, sheet, page) for index, sheet, page in todo if from_text[sheet.id] is None]
+        answers: dict[str, object] = {}
+        step = max(1, settings.ai_parallel)
+        for k in range(0, len(asked), step):
+            chunk = asked[k:k + step]
+            _stage(db, run, "page_classification", progress={"completed": chunk[0][0], "total": len(planned)})
+
+            def classify(path, lines, number):
+                with Image.open(path) as image:
+                    return provider.classify_page(image, lines, number)
+
+            results = _call_many(db, run, "jev", classify, [(sheet.image_path, lines_of[sheet.id], sheet.page_index + 1)
+                                                            for _, sheet, _ in chunk])
+            answers.update({sheet.id: result for (_, sheet, _), result in zip(chunk, results)})
+        for index, sheet, page in todo:
             page.catalog_stage, page.catalog_error = "page_classification", None
             _stage(db, run, "page_classification", progress={"completed": index, "total": len(planned)})
             try:
-                lines = _text(sheet, document)
-                outcome = classify_page_from_text(lines)  # Printed titles settle most pages without a model call.
-                usage = {"model": "page-text"}
+                outcome, usage = from_text[sheet.id], {"model": "page-text"}
                 if outcome is None:
-                    with Image.open(sheet.image_path) as image:
-                        outcome, usage = _call(db, run, "jev", provider.classify_page,
-                                               image, lines, sheet.page_index + 1)
+                    answer = answers[sheet.id]
+                    if isinstance(answer, Exception):
+                        raise answer
+                    outcome, usage = answer
                 page.classification = {**outcome, "model": usage.get("model"), "processed_at": now().isoformat()}
                 if outcome["kind"] == FLOOR_PLAN:
                     db.refresh(sheet, with_for_update=True)
@@ -329,20 +374,25 @@ def _catalog_job(run: AiRun, db: Session) -> None:
 def _mark_all_floor_plans(run: AiRun, db: Session, planned: list[tuple[Sheet, WallPage]]) -> None:
     """Find every catalog tag on every floor plan while the PDF is processed, so the marks are ready to open.
 
-    A floor plan that cannot be read does not stop the others; its warning says what to do.
+    The plans are searched a few at a time (the model's answer is the wait). A floor plan that cannot be read does not
+    stop the others; its warning says what to do.
     """
     plans = [(sheet, page) for sheet, page in planned
              if (page.classification or {}).get("kind") == FLOOR_PLAN and page.detected_at is None]
-    for index, (sheet, page) in enumerate(plans):
-        _stage(db, run, "wall_identification", progress={"completed": index, "total": len(plans)})
-        try:
-            with Image.open(sheet.image_path) as image:
-                _detect(run, db, sheet, page, image)
-        except llm.AIError as exc:
-            db.rollback()
-            page = db.get(WallPage, sheet.id)
-            page.catalog_warning = f"Wall tags could not be marked on this floor plan: {str(exc)[:300]}"
-            db.commit()
+    step = max(1, settings.ai_parallel)
+    for k in range(0, len(plans), step):
+        chunk = plans[k:k + step]
+        _stage(db, run, "wall_identification", progress={"completed": k, "total": len(plans)})
+        inputs = [_detect_inputs(db, sheet) for sheet, _ in chunk]
+        results = _call_many(db, run, "jev", _locate, inputs)
+        for (sheet, page), result in zip(chunk, results):
+            if isinstance(result, llm.AIError):
+                db.rollback()
+                page = db.get(WallPage, sheet.id)
+                page.catalog_warning = f"Wall tags could not be marked on this floor plan: {str(result)[:300]}"
+                db.commit()
+                continue
+            _apply_detections(run, db, sheet, page, *result)
 
 
 def _load_floor_plan(run: AiRun, db: Session) -> tuple[Sheet, WallPage]:
@@ -371,10 +421,8 @@ def _definition_regions(types: list[dict], sheet: Sheet) -> list[list[float]]:
             for line in (entry.get("evidence") or {}).get("lines", []) if line.get("box")]
 
 
-def _detect(run: AiRun, db: Session, sheet: Sheet, page: WallPage, image: Image.Image) -> None:
-    from app.services.ai import tag_locator
-
-    _stage(db, run, "wall_identification")
+def _detect_inputs(db: Session, sheet: Sheet) -> tuple:
+    """What the tag search needs for one floor plan (read on the caller's thread: it uses the database and the PDF)."""
     types = catalog(db, sheet)
     plan = db.get(PlanFile, sheet.file_id)
     with fitz.open(plan.path) as document:
@@ -383,8 +431,28 @@ def _detect(run: AiRun, db: Session, sheet: Sheet, page: WallPage, image: Image.
     # A bare number ("1", "10") is a wall type in the catalog, but printed on a plan it is also a room number, a grid
     # bubble or a detail mark. Searching for it would flood the plan with false marks, so only lettered tags are marked.
     searchable = [entry for entry in types if not str(entry["tag"]).strip().isdigit()]
-    detections, usage = _call(db, run, "jev", tag_locator.locate_tags,
-                              image, lines, searchable, source, _definition_regions(types, sheet))
+    return sheet.image_path, lines, searchable, source, _definition_regions(types, sheet)
+
+
+def _locate(path: str, lines, searchable, source, regions):
+    from app.services.ai import tag_locator
+
+    with Image.open(path) as image:
+        return tag_locator.locate_tags(image, lines, searchable, source, regions)
+
+
+def _detect(run: AiRun, db: Session, sheet: Sheet, page: WallPage, image: Image.Image) -> None:
+    """Search one floor plan now (a rescan) and keep what is found."""
+    _stage(db, run, "wall_identification")
+    from app.services.ai import tag_locator
+
+    _, lines, searchable, source, regions = _detect_inputs(db, sheet)
+    detections, usage = _call(db, run, "jev", tag_locator.locate_tags, image, lines, searchable, source, regions)
+    _apply_detections(run, db, sheet, page, detections, usage)
+
+
+def _apply_detections(run: AiRun, db: Session, sheet: Sheet, page: WallPage, detections: list, usage: dict) -> None:
+    types = catalog(db, sheet)
     if len(detections) > settings.wall_check_max_walls:
         raise llm.AIError(f"This floor plan exceeds the configured {settings.wall_check_max_walls}-wall limit.")
     by_tag = {tag_key(entry["tag"]): entry for entry in types}

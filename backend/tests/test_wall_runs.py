@@ -275,7 +275,7 @@ def test_a_double_traced_wall_gives_each_face_its_own_material_without_counting_
     assert client.post(f"/items/{item}/double-trace").status_code == 409
 
     # each face is set on its own; the other face stays as it is
-    a = client.put(f"/items/{item}/wall-build", json={"sides": [{"name": "Side A", "material": "Type X", "layers": 1}]}).json()
+    client.put(f"/items/{item}/wall-build", json={"sides": [{"name": "Side A", "material": "Type X", "layers": 1}]}).json()
     b = client.put(f"/items/{twin}/wall-build", json={"sides": [{"name": "Side A", "material": "ignored", "layers": 3},
                                                                 {"name": "Side B", "material": "cement board", "layers": 2}]}).json()
     detail = {d["side"]: d for d in b["takeoff"]["rows"][0]["sides_detail"]}
