@@ -69,7 +69,8 @@ Answers are produced by the DeepSeek API from text only; no drawing images are s
 | QTO Assistant | Working, verified end to end against the live DeepSeek API |
 | Review workflow and audit history | Working |
 | Wall boundaries (vector geometry, Gemini fallback) and Claude verification | Geometry tracing is free of AI cost; the Gemini choice and fallback calls and Claude verification are covered by tests with stubbed providers and not yet validated against the live providers |
-| Wall length and area for the assistant | Planned |
+| Wall tracing, materials per side, double trace, fill floor, exports | Working |
+| Wall length, area and materials for the assistant | Working (answers from the traced walls) |
 
 Known limits: partition detail grids whose material is only drawn inside the detail (rather than printed as text) cannot yet be read into the catalog, so the assistant says it cannot find that material. Scanned pages need a manual scale calibration. AI accuracy and cost depend on the enabled models and the drawings.
 
@@ -87,8 +88,8 @@ Requirements: Docker with Docker Compose, and API keys for the providers you wan
    docker compose up --build
    ```
 4. Open [http://localhost:3000](http://localhost:3000) and create an account. The API is on port 8000.
-5. Upload a PDF that contains floor plans and wall information. Use **Analyze wall information** on the project page for an existing upload, or **Retry analysis** after a failure.
-6. Open a floor plan, choose **AI walls** and start the page run. Review each mark, then open the QTO Assistant to ask questions.
+5. Create a project and upload a PDF. It is checked, rendered and analysed once for everyone (about 8 minutes for 34 pages); a popup shows the steps.
+6. Open a floor plan, verify the scale, save the floor's wall height, then trace walls with the Wall tool. Download an annotated PDF or an Excel sheet, and ask the chatbot questions. See the [user guide](docs/USER_GUIDE.md).
 
 ## Configuration
 
@@ -131,16 +132,19 @@ frontend/
   app/            Next.js routes
   components/     assistant, layout, project, viewer
   lib/            API client, shared types, helpers
-docs/             architecture, document context, production checklist
+docs/             setup, user guide, architecture, pipeline, API, development
 data/             client plan sets and benchmark output (git-ignored)
 ```
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md)
-- [Document context](docs/DOCUMENT_CONTEXT.md)
-- [Data flow diagram](docs/FLOWCHART.html)
-- [Production checklist](docs/PRODUCTION_CHECKLIST.md)
+Start at [docs/README.md](docs/README.md). The pages:
+
+- [Setup](docs/SETUP.md): run it, reset it, logins, troubleshooting
+- [User guide](docs/USER_GUIDE.md): every screen and tool
+- [Architecture](docs/ARCHITECTURE.md) and [pipeline](docs/PIPELINE.md): how it works, with timings
+- [API](docs/API.md) and [development](docs/DEVELOPMENT.md): routes, code layout, tests, branches
+- [Document context](docs/DOCUMENT_CONTEXT.md), [data flow diagram](docs/FLOWCHART.html), [production checklist](docs/PRODUCTION_CHECKLIST.md)
 - [Backend test guide](backend/tests/README.md)
 
 ## Security and privacy

@@ -40,3 +40,12 @@ library switch stays contained.
   over HTTPS). Serve the app and the API on the same site (e.g. `app.example.com` and
   `api.example.com`), or browsers treat the cookie as third-party and drop it. Set `CORS_ORIGINS` to the
   app's exact origin: changes sent with the cookie from any other origin are refused.
+
+## Added with the current system
+
+- Set `SMTP_*` and `APP_URL` so "Forgot password?" sends real email (without them the link is only logged).
+- Keep `MAX_UPLOAD_MB` and `MAX_PDF_PAGES` in step with the proxy limit and the server's memory: four pages are
+  rendered at once (each a few hundred MB for a very large sheet).
+- `AI_PARALLEL` (default 4) sends that many pages to the model at once; lower it if a provider rate-limits you.
+- Replaced uploads are archived, not deleted: plan storage grows. Delete a project to free its files.
+- Back up both PostgreSQL databases (application and context) and the storage volume together.

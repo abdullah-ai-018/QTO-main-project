@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>QTO wall workflow</title>
+<title>Protake workflow</title>
 <style>
   :root { color-scheme: light; color: #17253a; background: #f3f6f9; }
   * { box-sizing: border-box; }
@@ -25,43 +25,47 @@
 </head>
 <body>
 <main>
-  <h1>QTO wall workflow</h1>
+  <h1>Protake workflow</h1>
   <ol>
     <li>
-      <h2>Upload PDF</h2>
-      <p>The worker renders each page and reads PDF text or OCR evidence.</p>
+      <h2>Upload the PDF</h2>
+      <p>The file is checked (password, damage, empty, page limit). A copy of the same plan that was uploaded before is archived: hidden, not deleted.</p>
     </li>
     <li>
-      <h2>Classify pages with Jev</h2>
-      <p>Identify floor plans and source pages containing wall information.</p>
+      <h2>Render the pages</h2>
+      <p>The worker renders eight pages at a time in several processes and saves each page image, thumbnail, sheet number, title and scale, while the next batch renders.</p>
     </li>
     <li>
-      <h2>Extract wall information with Jev</h2>
-      <p>Store verified wall tags and printed specifications with their source pages.</p>
+      <h2>Save the text of every page</h2>
+      <p>Text, dimensions, materials, tags, floor heights, clear heights, ceiling heights and section references go to the separate context database for the chatbot.</p>
     </li>
     <li>
-      <h2>Identify walls on a selected floor plan with Jev</h2>
-      <p>Save each location, stable wall ID, confidence, and supported tag association.</p>
+      <h2>Classify the pages</h2>
+      <p>A printed title settles most pages. The model reads the rest, four at a time. This runs once for everyone on the project.</p>
+    </li>
+    <li>
+      <h2>Read the wall legends</h2>
+      <p>Wall tag rows on the wall-information pages become the catalog of wall types with their printed specification.</p>
+    </li>
+    <li>
+      <h2>Mark the tags on every floor plan</h2>
+      <p>Each catalog tag is located from the text layer, then OCR, then the image, four plans at a time. The project is ready.</p>
     </li>
     <li class="decision">
-      <h2>Verify page scale</h2>
-      <p>The workflow pauses here until the estimator confirms or calibrates this floor plan's scale.</p>
-    </li>
-    <li class="detection">
-      <h2>Display the red detection layer</h2>
-      <p>Render the original Jev observations in page-image coordinates, with a visibility control.</p>
-    </li>
-    <li>
-      <h2>Annotate walls with Gemini</h2>
-      <p>Draw the visible boundaries for the supplied walls in consistent wall-type colors. The red layer remains independently visible.</p>
-    </li>
-    <li>
-      <h2>Verify annotations with Claude</h2>
-      <p>Record alignment, coverage, tag and type findings for estimator review.</p>
+      <h2>Verify the scale and save the wall height</h2>
+      <p>In the plan viewer the estimator confirms the page scale and saves the floor's height (the chatbot can suggest it). The tag marks then show on the plan.</p>
     </li>
     <li class="person">
-      <h2>Review and save wall results</h2>
-      <p>Keep a wall, remove it from final results, change its type, or request reverification. Each action is recorded with the wall ID and review history.</p>
+      <h2>Trace the walls</h2>
+      <p>Pick the Wall tool, trace, choose a colour and the legend wall type. Length, area and materials are counted. Fill floor measures a room.</p>
+    </li>
+    <li class="decision">
+      <h2>Check the sides of each wall</h2>
+      <p>The same board on both sides is counted as one wall. A different board on each side is flagged in red; Double trace gives each face its own board from the legend.</p>
+    </li>
+    <li class="person">
+      <h2>Download and ask</h2>
+      <p>Download an annotated PDF or an Excel sheet. The chatbot answers from the text, the catalog, the marks and the traced walls, with the sheet and page of every answer.</p>
     </li>
   </ol>
 </main>

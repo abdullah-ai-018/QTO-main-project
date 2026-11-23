@@ -20,7 +20,7 @@ Coordinates use the rendered page's pixel dimensions. Original text and OCR evid
 
 The renderer commits each sheet and its image artifacts before saving native and cached text in a separate transaction. Once rendering completes and the wall catalog is queued, a follow-up task runs any additional OCR and fills missing context. Existing upload size settings determine which files the server accepts. Context extraction runs locally.
 
-In the project PDF list, expand **Saved PDF context** to see counts, open page evidence and search by text or drawing reference. Use **Index saved PDF** for an earlier upload or **Retry context** for missing or incomplete pages. Indexing saves available text across the PDF first, then fills in extra OCR. A retry uses the same source IDs and skips ready pages. A page that needs OCR or has an extraction error stays visible in the viewer and carries an explicit context status.
+The saved text is not shown as a screen: the chatbot and the plan viewer read it. A retry runs from `POST /files/{id}/document-context/retry`, and a page whose text could not be saved can be indexed again without rendering.
 
 The source project governs access. Deleting a PDF or project records a cleanup request for its context graph. Context browsing and search require the same project access as the source files.
 
@@ -40,3 +40,12 @@ Future estimator questions can retrieve source excerpts and resolved references 
 | Generated 128-page PDF through the renderer in isolated databases | All 128 context pages ready. Page 128 text and the page 1 → 128 link were both verified. |
 
 The live plan's 12 reference candidates had no confirmed target at verification time. The generated PDF verified explicit source-to-target links with matching page IDs.
+
+## Entity kinds the chatbot uses for heights
+
+Floor plans print no heights, so the section sheets they point at are read (`extract._floor_heights`): `floor_level`
+(level marks such as 1ST FL.), `floor_height` (the floor-to-floor dimension between two marks), `clear_height` (a
+vertical dimension drawn inside the building between two marks, with the room name beside it), `floor_dimension`
+(other tall dimensions near the marks) and `ceiling_height` (a ceiling or "A.F.F." note, joined with the line
+before it). The chatbot groups them into floor, deck and ceiling heights. `EXTRACTOR_VERSION` (now 7) is raised
+whenever extraction learns something new, and older saved pages are indexed again.
