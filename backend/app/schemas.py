@@ -18,6 +18,15 @@ class RegisterIn(BaseModel):
     company: str = Field(min_length=1, max_length=200)
 
 
+class ForgotIn(BaseModel):
+    email: EmailStr
+
+
+class ResetIn(BaseModel):
+    token: str = Field(min_length=10, max_length=200)
+    password: str = Field(min_length=8, max_length=128)
+
+
 class LoginIn(BaseModel):
     email: EmailStr
     password: str
@@ -37,11 +46,28 @@ class TokenOut(BaseModel):
 
 
 # ---------- projects ----------
+MAX_PROJECT_MEMBERS = 3
+
+
+class MemberIn(BaseModel):
+    """A person added to a project: the creator chooses their email and password and shares them."""
+    email: EmailStr
+    password: str = Field(min_length=8, max_length=128)
+    name: str = Field(default="", max_length=200)
+
+
+class MemberOut(ORM):
+    id: str
+    email: str
+    name: str
+
+
 class ProjectIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     client: str = ""
     address: str = ""
     bid_due_date: date | None = None
+    members: list[MemberIn] = Field(default_factory=list, max_length=MAX_PROJECT_MEMBERS)
 
 
 class ProjectPatch(BaseModel):
@@ -100,10 +126,14 @@ class SheetOut(ORM):
     discipline: str | None = None
     sheet_type: str | None = None
     walls_complete: bool = False
+    wall_height_ft: float | None = None
+    wall_height_note: str | None = None
 
 
 class SheetPatch(BaseModel):
     walls_complete: bool | None = None
+    wall_height_ft: float | None = Field(default=None, gt=0, le=200, allow_inf_nan=False)
+    wall_height_note: str | None = Field(default=None, max_length=300)
     number: str | None = Field(default=None, max_length=50)
     title: str | None = Field(default=None, max_length=255)
     scale_text: str | None = Field(default=None, max_length=80)
@@ -115,6 +145,13 @@ class SheetPatch(BaseModel):
 
 
 # ---------- classifications ----------
+class DuplicateIn(BaseModel):
+    """Copy a traced item: a little way off on the same sheet, or (with sheet_id) at the same place on another sheet."""
+    dx: float = 0.0
+    dy: float = 0.0
+    sheet_id: str | None = None
+
+
 class ClassificationIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     kind: Kind
@@ -180,6 +217,7 @@ class ClassificationOut(ORM):
     deduct_from_id: str | None
     schedule_qty: int | None
     is_drywall: bool | None = None
+    build: dict | None = None
     drywall_prob: float | None = None
     drywall_proof: dict | None = None
 

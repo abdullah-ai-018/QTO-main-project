@@ -3,7 +3,7 @@
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
-from app.models import Classification, PlanFile, Project, Sheet, TakeoffItem, User
+from app.models import Classification, PlanFile, Project, ProjectMember, Sheet, TakeoffItem, User
 
 
 def _404(what: str):
@@ -14,6 +14,8 @@ def get_project(db: Session, project_id: str, user: User) -> Project:
     p = db.get(Project, project_id)
     if not p or p.org_id != user.org_id:
         raise _404("Project")
+    if user.role == "member" and not db.query(ProjectMember).filter_by(project_id=p.id, user_id=user.id).first():
+        raise _404("Project")  # a member sees only the project they were added to
     return p
 
 

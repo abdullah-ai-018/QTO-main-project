@@ -9,6 +9,21 @@ import re
 GREETING = ("Hello! I'm QTO Assistant. What would you like to know about your project? "
             "I have all the context of your project, so please ask me a question.")
 NO_ANSWER = "I'm sorry, I don't have an answer to that."
+NOT_SURE = ("I'm not sure about this one. I could not find a reliable answer in the saved PDF text, "
+            "so please check the drawings yourself.")
+
+
+def not_sure(evidence=()) -> str:
+    """The honest reply for a project question that cannot be answered, pointing at the sheets that came closest."""
+    places = []
+    for item in evidence or ():
+        number, page = item.get("sheet_number") or "", item.get("page_number")
+        label = f"{number} (page {page})" if number and page else number or (f"page {page}" if page else "")
+        if label and label not in places and item.get("kind") != "outline":
+            places.append(label)
+    if not places:
+        return NOT_SURE
+    return f"{NOT_SURE} The closest sheets I found are {', '.join(places[:4])}."
 OTHER_TRADE = "I'm currently a drywall assistant, so I can only help with drywall questions."
 UNAVAILABLE = "The assistant is temporarily unavailable. Please try again in a moment."
 NOT_READY = "Your project documents are still being read. Please try again in a moment."

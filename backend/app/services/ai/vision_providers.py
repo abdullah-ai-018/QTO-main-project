@@ -20,16 +20,16 @@ def _b64(png: bytes) -> str:
     return base64.standard_b64encode(png).decode()
 
 
-def _json_from_text(text: str, who: str, need: str = "walls") -> dict:
+def _json_from_text(text: str, who: str, need: str | None = "walls") -> dict:
     """Models without a strict schema mode sometimes wrap JSON in prose or a code fence.
-    need: the list field the answer must have."""
+    need: the list field the answer must have (None: any JSON object)."""
     text = (text or "").strip()
     m = re.search(r"\{.*\}", text, re.S)
     try:
         data = json.loads(m.group(0) if m else text)
     except (json.JSONDecodeError, AttributeError):
         raise AIError(f"{who} returned invalid JSON.")
-    if not isinstance(data, dict) or not isinstance(data.get(need), list):
+    if not isinstance(data, dict) or (need is not None and not isinstance(data.get(need), list)):
         raise AIError(f"{who} returned an answer in the wrong shape.")
     return data
 
@@ -82,16 +82,22 @@ class GeminiOutputLimit(AIError):
         self.usage = usage
 
 
-def ask_gemini(system: str, prompt: str, schema: dict, images: list[bytes], need: str = "walls") -> tuple[dict, dict]:
+def ask_gemini(system: str, prompt: str, schema: dict, images: list[bytes], need: str | None = "walls",
+               max_output_tokens: int | None = None, model: str | None = None) -> tuple[dict, dict]:
+    """max_output_tokens: when given, a single call with only that limit (short answers); need=None accepts any object."""
     parts = [{"type": "image", "data": _b64(b), "mime_type": "image/png"} for b in images]
     parts.append({"type": "text", "text": f"{prompt}\n\nAnswer with only one JSON object matching this schema:\n{json.dumps(schema)}"})
-    model = settings.gemini_model
+    model = model or settings.gemini_model
     hydrogen = model.startswith("gemini-4-hydrogen")
     # The limit includes reasoning tokens. Hydrogen supports a 64K synchronous response.
     limits = (32768, 65536) if hydrogen else (16000, 32768)
+    if max_output_tokens is not None:
+        limits = (max_output_tokens,)
     usage = {"model": model, "input_tokens": 0, "output_tokens": 0, "calls": 0}
     for attempt, limit in enumerate(limits):
         config = {"max_output_tokens": limit}
+        if max_output_tokens is not None:
+            config["thinking_level"] = "minimal"  # short answers: spend the budget on the answer, not on reasoning
         if attempt and hydrogen:
             config["thinking_level"] = "medium"
         body = {"model": model, "system_instruction": system, "input": parts, "generation_config": config,
@@ -118,6 +124,15 @@ def ask_gemini(system: str, prompt: str, schema: dict, images: list[bytes], need
             exc.usage = usage
             raise
     raise GeminiOutputLimit(usage)
+
+
+def ask_gemini_text(system: str, user: str, *, max_tokens: int = 1500) -> tuple[dict, dict]:
+    """The assistant's text-only question to Gemini (a stand-in for DeepSeek while that account has no credit).
+    Uses the small model named by ASSISTANT_GEMINI_MODEL (default GEMINI_MODEL) with minimal reasoning."""
+    if not settings.gemini_api_key:
+        raise AIError("Set GEMINI_API_KEY to use the assistant with Gemini.")
+    return ask_gemini(system, user, {}, [], need=None, max_output_tokens=max_tokens,
+                      model=settings.assistant_gemini_model or None)
 
 
 # ------------------------------------------------------------------ DeepSeek (text-only chat completions)

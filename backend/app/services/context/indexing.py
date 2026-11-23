@@ -49,12 +49,15 @@ def index_saved_pdf(file_id: str, retry_incomplete: bool = True) -> None:
 
 def _index_pages(source, context, plan, retry_incomplete: bool) -> None:
     from app.services.context import store
+    from app.services.context.extract import EXTRACTOR_VERSION
 
     if not _source_exists(source, plan.id):
         return
     file_id = plan.id
     statuses = store.page_statuses(context, file_id)
-    if len(statuses) >= plan.page_count and (not retry_incomplete or all(value == "ready" for value in statuses.values())):
+    stale = store.stale_pages(context, file_id, EXTRACTOR_VERSION) if retry_incomplete else set()
+    if (len(statuses) >= plan.page_count and not stale
+            and (not retry_incomplete or all(value == "ready" for value in statuses.values()))):
         return
     sheets = {}
     for sheet in source.query(Sheet).filter_by(file_id=file_id).order_by(Sheet.page_index, Sheet.created_at, Sheet.id):
@@ -73,6 +76,13 @@ def _index_pages(source, context, plan, retry_incomplete: bool) -> None:
                     return
                 statuses[sheet.id] = status
         if retry_incomplete:
+            # Pages saved by an older extractor are read again; OCR text already cached is reused, not paid for twice.
+            for page_index, sheet in sheets.items():
+                if sheet.id in stale:
+                    status = _index_sheet(source, context, file_id, pdf[page_index], sheet, allow_ocr=False)
+                    if status is None:
+                        return
+                    statuses[sheet.id] = status
             for page_index, sheet in sheets.items():
                 if statuses[sheet.id] != "ready":
                     if _index_sheet(source, context, file_id, pdf[page_index], sheet, allow_ocr=True) is None:

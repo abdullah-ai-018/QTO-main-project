@@ -5,7 +5,6 @@ import { useState } from "react";
 import { api } from "@/lib/api";
 import { sheetTypeLabel } from "@/lib/format";
 import type { PlanFile } from "@/lib/types";
-import DocumentContext from "./DocumentContext";
 
 export interface WallPageStatus {
   sheet_id: string;
@@ -59,12 +58,13 @@ function stageLabel(stage: string) {
   return STAGE[stage] || stage.replaceAll("_", " ");
 }
 
-export default function WallDocuments({ projectId, files, workflows, onRefresh, onDelete }: {
+export default function WallDocuments({ projectId, files, workflows, onRefresh, onDelete, onReplace }: {
   projectId: string;
   files: PlanFile[];
   workflows: WallDocumentStatus[];
   onRefresh: () => Promise<unknown>;
   onDelete: (file: PlanFile) => Promise<void>;
+  onReplace: (file: PlanFile) => void;
 }) {
   const [submitting, setSubmitting] = useState<string[]>([]);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -122,6 +122,7 @@ export default function WallDocuments({ projectId, files, workflows, onRefresh, 
                   {busy ? "Starting…" : workflow.status === "failed" ? "Retry analysis" : "Analyze wall information"}
                 </button>
               )}
+              <button className="ghost small" onClick={() => onReplace(file)} title="Upload a corrected PDF in place of this one">Replace PDF</button>
               <button className="ghost danger small" onClick={() => void onDelete(file).catch((error: Error) => {
                 setErrors((errors) => ({ ...errors, [file.id]: error.message }));
               })}>Delete</button>
@@ -182,7 +183,6 @@ export default function WallDocuments({ projectId, files, workflows, onRefresh, 
           </section>
         );
       })}
-      <DocumentContext projectId={projectId} files={files} />
     </div>
   );
 }

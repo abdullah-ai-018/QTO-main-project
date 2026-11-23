@@ -32,8 +32,20 @@ class Settings(BaseSettings):
     wall_check_max_walls: int = 400  # per floor plan
     # DeepSeek answers the QTO Assistant's questions from the saved PDF context only (text, never images).
     deepseek_api_key: str = ""
+    kreo_api_key: str = ""  # only for scripts/kreo_probe.py, an evaluation tool; the app does not call Kreo
     deepseek_model: str = "deepseek-flash"
     deepseek_base_url: str = "https://api.deepseek.com"
+    # Password-reset email. Without smtp_host nothing is sent (in dev the link is written to the log instead).
+    app_url: str = "http://localhost:3000"  # where the reset link points
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""  # defaults to smtp_user
+    smtp_starttls: bool = True  # false with port 465 means SSL from the start
+    password_reset_minutes: int = 60
+    assistant_provider: str = "deepseek"  # deepseek | gemini: which model answers the QTO Assistant's questions
+    assistant_gemini_model: str = ""  # a small, cheap Gemini model for the assistant; empty uses GEMINI_MODEL
     assistant_max_question_chars: int = 600
     assistant_evidence_chars: int = 24000  # PDF text handed to the model with each question
     assistant_history_turns: int = 6  # earlier chat turns kept for follow-up questions

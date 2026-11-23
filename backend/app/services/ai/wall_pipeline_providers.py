@@ -207,11 +207,15 @@ OPENING_TAG = re.compile(r"^(?:D[A-Z]?\d|W\d)", re.I)
 DIMENSION_NOTE = re.compile(r"^(?:MAX|MIN)\b", re.I)
 
 
+TAG_LIST = re.compile(r"(?<![\w-])[A-Z]{1,2}-?\d[A-Z]?\s*,\s*[A-Z]{1,2}-?\d[A-Z]?\s*,", re.I)  # "F-1, H-3, H-5": a use-group key
+
+
 def _non_wall_row(tag: str, text: str, own_line: str | None = None) -> bool:
     """Drop only rows that are certainly not wall tags: sheet numbers, R-value insulation labels, window
     schedule rows, door/window tag families without a wall material, dimension notes and detail titles.
     Everything else stays, with review flagged later."""
     return bool(SHEET_NUMBER.match(tag) or re.match(r"^R-\d", tag, re.I) or WINDOW_SCHEDULE.search(text)
+                or TAG_LIST.search(text)
                 or DIMENSION_NOTE.match(tag) or (OPENING_TAG.match(tag) and not MATERIAL.search(text))
                 or DETAIL_TITLE.search(text if own_line is None else own_line))
 
@@ -246,6 +250,90 @@ def _legend_candidates(lines: list[dict]) -> list[dict]:
     return candidates
 
 
+CELL_TAG = re.compile(r"^(?:\d{1,2}|\d{1,2}[A-Za-z])$")
+# Words that make a row a wall or partition description. A bare number is a wall tag only beside one of these.
+WALL_ROW_WORDS = re.compile(r"\b(?:rated|partition|shaft|chase|furred|masonry|cmu|gwb|gypsum)\b", re.I)
+WALL_SPEC = re.compile(r"\b(?:rated|partition|shaft wall|chase wall|furred|masonry|fire test|ga file)\b", re.I)
+CELL_ROW_BAND = 3.5     # tag cells within this many text heights vertically share one legend row
+CELL_BELOW = 7.0        # description lines below the tag, in text heights
+CELL_REACH = 70.0       # how far right of the tag a description can run, in text heights
+CELL_ABOVE = 1.6        # with no tag above it, a description may start this far (text heights) above its tag
+CELL_SAME_ROW = 1.8     # lines this close (in text heights) to a tag cell, which sits mid-paragraph, are its own row
+# A bare number is a wall type only when the line printed beside it describes a wall (a note number does not).
+NUMERIC_ROW_WORDS = re.compile(r"\b(?:rated|partition|shaft|chase|furred|masonry|cmu)\b", re.I)
+CMU = re.compile(r"\b(?:cmu|masonry|block)\b", re.I)
+CONCRETE = re.compile(r"\bconcrete\b", re.I)
+DRYWALL = re.compile(r"\b(?:gwb|gypsum|drywall|sheetrock|shaft liner)\b", re.I)
+STUDS = re.compile(r"\b(?:metal|steel)\s+(?:studs?|framed)\b|\bsteel[- ]framed\b", re.I)
+WOOD = re.compile(r"\b(?:wood studs?|plywood)\b", re.I)
+GLASS = re.compile(r"\bglass\b", re.I)
+
+
+def wall_category(text: str) -> str | None:
+    """What kind of wall a printed description is, judged only from the materials printed with the tag."""
+    cmu, concrete, drywall, studs = (bool(p.search(text)) for p in (CMU, CONCRETE, DRYWALL, STUDS))
+    if (cmu or concrete) and (drywall or studs):
+        return "mixed construction (masonry or concrete with drywall or studs)"
+    if cmu:
+        return "masonry (CMU) wall"
+    if concrete:
+        return "concrete wall"
+    if drywall:
+        return "steel-stud drywall partition" if studs else "drywall partition (gypsum board)"
+    if studs:
+        return "steel-stud framed wall"
+    if WOOD.search(text):
+        return "wood-framed wall"
+    if GLASS.search(text):
+        return "glass wall"
+    return "rated partition (construction not printed)" if WALL_ROW_WORDS.search(text) else None
+
+
+def _cell_legend_candidates(lines: list[dict]) -> list[dict]:
+    """Legend rows drawn as a small tag cell ("1", "2a", "3b") with the description to its right and below it.
+
+    The tag is its own text line, so the description is gathered by position: lines to the right of the cell up to
+    the next tag cell on the row, and lines below it up to the next cell in the same column.
+    """
+    cells = [line for line in lines if CELL_TAG.match(line["text"].strip()) and len(line["text"].strip()) <= 3]
+    candidates = []
+    for cell in cells:
+        x0, y0, x1, y1 = cell["box"]
+        height = max(y1 - y0, 1)
+        cy = _center(cell["box"])[1]
+        beside = [other["box"][0] for other in cells if other is not cell and other["box"][0] > x1
+                  and abs(_center(other["box"])[1] - cy) <= CELL_ROW_BAND * height]
+        right_limit = min([*beside, x1 + CELL_REACH * height])  # a description is a few inches wide, not the whole sheet
+        column = [_center(other["box"])[1] for other in cells if other is not cell and abs(other["box"][0] - x0) <= 2 * height]
+        # A description is laid out around its tag, so the lines belong to whichever tag in the column is nearest:
+        # the boundary with a neighbouring tag is halfway between the two.
+        above = max((y for y in column if y < cy - height), default=None)
+        below = min((y for y in column if y > cy + height), default=None)
+        top = (above + cy) / 2 if above is not None else cy - CELL_ABOVE * height
+        bottom = (below + cy) / 2 if below is not None else cy + CELL_BELOW * height
+        rows = [other for other in lines if other is not cell and not CELL_TAG.match(other["text"].strip())
+                and x1 - 4 <= other["box"][0] < right_limit - 4
+                and other["box"][3] - other["box"][1] >= 0.45 * height  # drawing marks (x, dimension ticks) are smaller
+                and top <= _center(other["box"])[1] <= bottom]
+        rows.sort(key=lambda item: (round(_center(item["box"])[1] / (height * 0.8)), item["box"][0]))
+        text = "\n".join(item["text"] for item in rows[:12])
+        if not WALL_ROW_WORDS.search(text) or _non_wall_row(cell["text"].strip(), text):
+            continue
+        if cell["text"].strip().isdigit():
+            own_row = " ".join(item["text"] for item in rows if abs(_center(item["box"])[1] - cy) <= CELL_SAME_ROW * height)
+            if not NUMERIC_ROW_WORDS.search(own_row):
+                continue  # "7  5/8" GYPSUM BOARD EACH SIDE" is note number 7, not wall type 7
+        candidates.append({"tag": cell["text"].strip().upper(), "lines": [cell, *rows[:12]], "text": text, "cell": True})
+    return candidates
+
+
+def _all_legend_candidates(lines: list[dict]) -> list[dict]:
+    """The text-row candidates plus the tag-cell rows; a cell row replaces the shorter same-line candidate."""
+    cells = _cell_legend_candidates(lines)
+    taken = {id(item["lines"][0]) for item in cells}
+    return [item for item in _legend_candidates(lines) if id(item["lines"][0]) not in taken] + cells
+
+
 def extract_wall_types(image: Image.Image, lines: list[dict], page_number: int, *,
                        specified_only: bool = False) -> tuple[list[dict], dict]:
     """Every wall tag row printed on an information page joins the catalog; nothing is dropped by a probability.
@@ -257,7 +345,7 @@ def extract_wall_types(image: Image.Image, lines: list[dict], page_number: int, 
         if specified_only:  # A page Jev did not flag may simply have no text; that is not a failure.
             return [], total
         raise _error("This information page has no readable PDF text or cached OCR. Extract its text before continuing.", total)
-    candidates = _legend_candidates(lines)
+    candidates = _all_legend_candidates(lines)
     if not candidates:
         if not specified_only:
             total["extraction_warning"] = "No wall tag rows could be read from this information page."
@@ -267,9 +355,11 @@ def extract_wall_types(image: Image.Image, lines: list[dict], page_number: int, 
         text = item["text"]
         materials = list(dict.fromkeys(match.group() for match in MATERIAL.finditer(text)))
         thickness, assembly = THICKNESS.search(text), ASSEMBLY.search(text)
-        specified = bool(materials or thickness or assembly)
+        # "2 HOUR RATED PARTITION" is a real specification even though it names no board or stud.
+        specified = bool(materials or thickness or assembly or WALL_SPEC.search(text))
         result.append({
             "tag": item["tag"], "description": text, "material": ", ".join(materials) or None,
+            "category": wall_category(text), "legend_row": bool(item.get("cell")),
             "thickness": next((value for value in thickness.groups() if value), None) if thickness else None,
             "assembly": assembly.group(1).strip() if assembly else None,
             # Informational only: how much printed specification accompanies the tag. Never a filter.

@@ -32,7 +32,7 @@ QTO turns architectural PDF plan sets into a reviewable drywall takeoff. It read
 3. **Build the catalog.** Wall tag rows on information pages become catalog entries with verbatim evidence. Sheet numbers, insulation labels, window schedule rows, door and window tags, and dimension notes are filtered out.
 4. **Locate tags.** Each catalog tag is found on each floor plan and saved as a stable wall instance.
 5. **Verify scale.** A positive, verified scale is required on each page. Clear vector scales are verified automatically; scans can be calibrated manually.
-6. **Review.** The viewer shows the Jev layer and the wall annotation layer independently. Gemini proposes wall boundaries and Claude compares the result against the plan and its source information, flagging anything doubtful.
+6. **Review.** The viewer shows the Jev layer and the wall annotation layer independently. Wall boundaries come from the PDF's vector geometry at no AI cost; a cheap Gemini Flash-Lite crop call only resolves ambiguous tags, and scanned pages or untraceable tags fall back to Gemini drawing. Claude compares the result against the plan and its source information, flagging anything doubtful.
 
 The full design is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), and the data flow is drawn in [docs/FLOWCHART.html](docs/FLOWCHART.html).
 
@@ -68,7 +68,7 @@ Answers are produced by the DeepSeek API from text only; no drawing images are s
 | Tag marks on floor plans (text, OCR, image) | Working, text and OCR tiers verified on real plans |
 | QTO Assistant | Working, verified end to end against the live DeepSeek API |
 | Review workflow and audit history | Working |
-| Gemini wall boundaries and Claude verification | Implemented and covered by tests with stubbed providers. Not yet validated against the live providers |
+| Wall boundaries (vector geometry, Gemini fallback) and Claude verification | Geometry tracing is free of AI cost; the Gemini choice and fallback calls and Claude verification are covered by tests with stubbed providers and not yet validated against the live providers |
 | Wall length and area for the assistant | Planned |
 
 Known limits: partition detail grids whose material is only drawn inside the detail (rather than printed as text) cannot yet be read into the catalog, so the assistant says it cannot find that material. Scanned pages need a manual scale calibration. AI accuracy and cost depend on the enabled models and the drawings.
@@ -100,8 +100,9 @@ All settings live in `.env`; every one is documented in [.env.example](.env.exam
 | `TYPESAFE_API_KEY`, `JEV_MODEL` | Jev page reading and tag detection |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | Wall boundary proposals |
 | `ANTHROPIC_API_KEY`, `CLAUDE_MODEL` | Verification |
-| `DEEPSEEK_API_KEY` | QTO Assistant |
+| `DEEPSEEK_API_KEY`, `ASSISTANT_PROVIDER`, `ASSISTANT_GEMINI_MODEL` | QTO Assistant: `ASSISTANT_PROVIDER=deepseek` (default) or `gemini` (uses `GEMINI_API_KEY`, and `ASSISTANT_GEMINI_MODEL` if you want a smaller model) |
 | `AI_DAILY_BUDGET_USD` | Stops starting new AI jobs once the day's recorded spend reaches this amount (0 = no limit) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_STARTTLS`, `APP_URL` | "Forgot password?" email. Without `SMTP_HOST` nothing is sent (in dev the reset link is written to the backend log); `APP_URL` is where the emailed link points |
 | `ENV` | `dev`, `staging` or `production`; production refuses default passwords and mock AI |
 
 ## Testing

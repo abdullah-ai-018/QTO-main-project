@@ -1,6 +1,7 @@
 """Drywall material estimates. All rules are rough industry defaults and are editable per project."""
 
 import math
+import re
 
 from app.models import DEFAULT_PROJECT_SETTINGS, Classification, TakeoffItem
 
@@ -32,10 +33,54 @@ def door_position(at, walls: list[list[list[float]]], width_px: float, tol_px: f
     return "gap" if near_end else "unknown"
 
 
+_BOARD = re.compile(r"(\d{1,2}/\d{1,2})\s*[\"”]?\s*(?:(TYPE\s*['\"‘’“”]?X['\"‘’“”]?)\s*)?(GWB|GYPSUM(?:\s+BOARD)?|CEMENT\s+BOARD)", re.I)
+
+
+def legend_material(text: str | None) -> str | None:
+    """The first board the legend prints for a wall type (for example 5/8" Type X GWB), so a side with no chosen
+    material still says what the legend expects there."""
+    found = _BOARD.search(text or "")
+    if not found:
+        return None
+    thickness, rated, kind = found.group(1), found.group(2), found.group(3).upper()
+    kind = "cement board" if kind.startswith("CEMENT") else "GWB"
+    return f"{thickness}\" {'Type X ' if rated else ''}{kind}"
+
+
+def build_of(item, c) -> dict:
+    """What goes on each side of a wall run: its own choice, else its wall type's, else the type's layers and sides.
+
+    "explicit" is true when the estimator chose it (layers of zero then mean no board at all on that side).
+    """
+    for source in ((getattr(item, "evidence", None) or {}).get("build"), getattr(c, "build", None)):
+        if isinstance(source, dict) and source.get("sides"):
+            framing = source.get("framing") if isinstance(source.get("framing"), dict) else {}
+            return {
+                "sides": [{"name": str(side.get("name") or f"Side {chr(65 + n)}"), "material": side.get("material") or None,
+                           "layers": max(0, int(side.get("layers") or 0))} for n, side in enumerate(source["sides"][:2])],
+                "include_framing": bool(framing.get("include", c.include_framing)),
+                "stud_spacing_in": float(framing.get("spacing_in") or c.stud_spacing_in), "explicit": True,
+            }
+    printed = legend_material(getattr(c, "notes", None))
+    return {"sides": [{"name": f"Side {chr(65 + n)}", "material": printed, "layers": c.layers} for n in range(c.sides)],
+            "include_framing": c.include_framing, "stud_spacing_in": c.stud_spacing_in, "explicit": False}
+
+
+def second_face(item, ids: set) -> bool:
+    """True for the second trace of a double-traced wall: it carries one face's board, while its first trace carries
+    the wall's length, area and framing (counting them twice would double the wall)."""
+    ev = getattr(item, "evidence", None) or {}
+    return ev.get("face") == "B" and ev.get("twin_of") in ids
+
+
 def summarize(classifications: list[Classification], items: list[TakeoffItem], settings: dict,
-              ppf_by_sheet: dict[str, float | None] | None = None) -> dict:
+              ppf_by_sheet: dict[str, float | None] | None = None,
+              height_by_sheet: dict[str, float | None] | None = None) -> dict:
     """ppf_by_sheet (sheet id -> pixels per foot) lets counted doors be checked against the walls
-    drawn around them; without it every opening is deducted."""
+    drawn around them; without it every opening is deducted.
+
+    height_by_sheet (sheet id -> wall height in feet) is the height entered for each floor. A wall traced on a floor
+    with a saved height uses that height; any other wall falls back to its condition's own height."""
     screws_per_sqft = _setting(settings, "screws_per_sqft")
     tape_per_1000 = _setting(settings, "tape_ft_per_1000_sqft")
     mud_per_1000 = _setting(settings, "mud_buckets_per_1000_sqft")
@@ -82,7 +127,9 @@ def summarize(classifications: list[Classification], items: list[TakeoffItem], s
               "screws": 0, "tape_lf": 0.0, "mud_buckets": 0.0}
 
     for c in classifications:
-        its = by_class.get(c.id, [])
+        all_its = by_class.get(c.id, [])
+        ids = {getattr(i, "id", None) for i in all_its}
+        its = [i for i in all_its if not second_face(i, ids)]
         qty = sum(i.quantity or 0.0 for i in its)
         missing_scale = any(i.quantity is None for i in its)
         row = {
@@ -107,23 +154,50 @@ def summarize(classifications: list[Classification], items: list[TakeoffItem], s
             "headers_added_sqft": 0.0,  # board above doors where the wall stops at the door
             "openings_in_wall_gaps": 0,  # doors not deducted: their wall already stops there
             "opening_qty": opening_qty.get(c.id),
+            "height_ft": None,          # the one height used, when every run of this wall type uses the same
+            "heights_ft": [],           # every height used
+            "height_from_floor": True,  # false when some run fell back to the condition's own height
+            "board_applies": getattr(c, "is_drywall", None) is not False,  # concrete and masonry walls are measured but take no board
+            "sides_detail": [],         # per side: the material, its layers and the square feet of it
         }
 
         board = 0.0
         if c.kind == "linear":
-            wall_area = qty * c.height_ft
-            gross = wall_area * c.sides * c.layers
+            floor_height = height_by_sheet or {}
+            heights = [(i, floor_height.get(i.sheet_id) or c.height_ft) for i in all_its if i.quantity]
+            wall_area = sum(i.quantity * height for i, height in heights if not second_face(i, ids))
+            used = sorted({round(height, 2) for _, height in heights})
+            row["heights_ft"] = used
+            row["height_ft"] = used[0] if len(used) == 1 else None
+            row["height_from_floor"] = all(floor_height.get(i.sheet_id) for i, _ in heights)
+            # Each run counts its own build when it has one, else its wall type's: per side, the layers of board.
+            gross, studs, track, detail, applies_any = 0.0, 0, 0.0, {}, False
+            for i, height in heights:
+                build = build_of(i, c)
+                faces = sum(side["layers"] for side in build["sides"])
+                applies = faces > 0 if build["explicit"] else row["board_applies"]
+                if not applies:
+                    continue
+                applies_any, area = True, i.quantity * height
+                gross += area * (faces if build["explicit"] else c.sides * c.layers)
+                for side in build["sides"]:
+                    if side["layers"]:
+                        key = (side["name"], side["material"], side["layers"])
+                        detail[key] = detail.get(key, 0.0) + area * side["layers"]
+                if build["include_framing"] and not second_face(i, ids):
+                    studs += math.ceil(i.quantity * 12 / build["stud_spacing_in"]) + 1  # one a spacing, plus the closing stud
+                    track += i.quantity * 2  # top + bottom track
+            if heights:
+                row["board_applies"] = applies_any
+            row["sides_detail"] = [{"side": side, "material": material, "layers": layers, "sqft": round(sqft, 2)}
+                                   for (side, material, layers), sqft in sorted(detail.items(), key=lambda kv: str(kv[0][0]))]
             board = max(0.0, gross + headers.get(c.id, 0.0) - deductions.get(c.id, 0.0))
             row["openings_deducted_sqft"] = round(min(deductions.get(c.id, 0.0), gross + headers.get(c.id, 0.0)), 2)
             row["headers_added_sqft"] = round(headers.get(c.id, 0.0), 2)
             row["openings_in_wall_gaps"] = in_gaps.get(c.id, 0)
             row["wall_sqft"] = round(wall_area, 2)
-            if c.include_framing:
-                # One stud every `spacing` inches per run, plus the closing stud.
-                row["studs"] = sum(
-                    math.ceil((i.quantity or 0) * 12 / c.stud_spacing_in) + 1 for i in its if i.quantity
-                )
-                row["track_lf"] = round(qty * 2, 2)  # top + bottom track
+            row["studs"] = studs
+            row["track_lf"] = round(track, 2)
         elif c.kind == "area":
             board = qty * c.layers
 

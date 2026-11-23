@@ -7,7 +7,7 @@ from app.core.auth import get_current_user, require_editor
 from app.core.db import get_db
 from app.core.deps import get_classification, get_item, get_sheet
 from app.models import Sheet, TakeoffItem, User
-from app.schemas import ItemIn, ItemOut, ItemPatch
+from app.schemas import DuplicateIn, ItemIn, ItemOut, ItemPatch
 from app.services.takeoff.geometry import compute_quantity, validate_holes, validate_points
 
 router = APIRouter(tags=["takeoff"])
@@ -114,3 +114,31 @@ def restore_item(item_id: str, db: Session = Depends(get_db), user: User = Depen
         _log(it, user, "restored")
         db.commit()
     return it
+
+
+@router.post("/items/{item_id}/duplicate", response_model=ItemOut, status_code=201)
+def duplicate_item(item_id: str, body: DuplicateIn, db: Session = Depends(get_db), user: User = Depends(require_editor)):
+    """Copy and paste: the same condition, shape and materials, as a new item. A double-traced wall is pasted as one
+    ordinary wall (its faces are made again with Double trace)."""
+    src = get_item(db, item_id, user)
+    if src.deleted_at:
+        raise HTTPException(404, "Item not found")
+    sheet = get_sheet(db, body.sheet_id or src.sheet_id, user)
+    source_sheet = db.get(Sheet, src.sheet_id)
+    if sheet.project_id != source_sheet.project_id:
+        raise HTTPException(400, "Paste on a sheet of the same project")
+    move = lambda pts: [[p[0] + body.dx, p[1] + body.dy] for p in pts]  # noqa: E731
+    points, holes = move(src.points), [move(h) for h in (src.holes or [])]
+    _check(src.kind, points)
+    evidence = {k: v for k, v in (src.evidence or {}).items() if k not in ("face", "twin_of", "history")}
+    if (src.evidence or {}).get("face"):
+        evidence.pop("build", None)  # a face-only build would leave the pasted wall with one side
+    now = _now()
+    evidence.update({"approved_by": user.email, "approved_at": now,
+                     "history": [{"at": now, "by": user.email, "action": "pasted from another item"}]})
+    copy = TakeoffItem(sheet_id=sheet.id, classification_id=src.classification_id, kind=src.kind, points=points,
+                       holes=holes, quantity=compute_quantity(src.kind, points, sheet.pixels_per_foot, holes),
+                       created_by=user.id, evidence=evidence)
+    db.add(copy)
+    db.commit()
+    return copy

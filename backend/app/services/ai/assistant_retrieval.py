@@ -1,7 +1,7 @@
 """Evidence retrieval for the QTO Assistant: everything it may say must come from what this returns.
 
-Every call reads the live project state (saved PDF context, the wall catalog Jev extracted, and the wall marks the
-app detected), so new uploads and reruns are reflected at once. Text taken from the PDF is untrusted data. It is
+Every call reads the live project state (saved PDF context, the wall catalog Jev extracted, the wall marks the
+app detected, and the walls the estimator traced), so new uploads and reruns are reflected at once. Text taken from the PDF is untrusted data. It is
 stripped of control characters and handed over as evidence, never as instructions.
 """
 
@@ -10,21 +10,22 @@ from collections import Counter, defaultdict
 from typing import TypedDict
 from unicodedata import normalize
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, defer
 
 from app.core.config import settings
 from app.models import PlanFile, Sheet, WallInstance
 from app.services.ai import wall_workflow
+from app.services.ai.assistant_traced import traced_evidence
 from app.services.ai.wall_pipeline_providers import tag_key
 from app.services.context import store
-from app.services.context.models import ContextPage, ContextText
+from app.services.context.models import ContextEntity, ContextPage, ContextReference, ContextText
 
 
 class Evidence(TypedDict):
     id: str
-    kind: str  # page_text | wall_definition | wall_marks | outline
+    kind: str  # page_text | page_entities | wall_definition | wall_marks | traced_walls | outline
     text: str
     sheet_id: str | None
     file_id: str | None
@@ -32,10 +33,13 @@ class Evidence(TypedDict):
     sheet_number: str
     title: str
     box: list | None
+    tag: str  # wall_definition: the wall tag
+    uncertain: str  # wall_definition: why the definition may be wrong ("" when it is clear)
+    options: list  # height candidates behind a page_entities block (kind, value, from, to, sheet, page)
 
 
 PAGE_CAP = 3000  # characters of one page's snippet
-FIXED_CAP = 1800  # characters of one wall definition or marks entry
+FIXED_CAP = 2400  # characters of one wall definition or marks entry
 MAX_TERMS = 12
 MAX_PAGES = 12
 HITS_PER_TERM = 200
@@ -116,7 +120,11 @@ class _Sheets:
                     self.plan_title[page.sheet_id] = titles[0].strip()
 
     def title_of(self, sheet: Sheet) -> str:
-        return self.plan_title.get(sheet.id) or sheet.title or ""
+        printed, drawn = sheet.title or "", self.plan_title.get(sheet.id)
+        # A sheet that prints several plans (zoning diagrams) must keep its own title-block name, not the first plan.
+        if drawn and not re.search(r"(?<![A-Za-z])plans?(?![A-Za-z])", printed, re.I):
+            return drawn
+        return printed or drawn or ""
 
 
 def _sheet_label(number: str, title: str, page_number: int | None) -> str:
@@ -207,6 +215,10 @@ MAX_DEFINITION_SOURCES = 3
 def _ranked_sources(entry: dict) -> list[dict]:
     """The best few places a tag is defined, so a printed legend is not hidden behind a detail callout."""
     sources = [{**entry, **source} for source in (entry.get("sources") or [entry])]
+    # A legend row is the definition. Other text that merely mentions the tag ("refer to wall type #2a") belongs to
+    # another wall type, and must not be read as this tag's own definition.
+    if any(source.get("legend_row") for source in sources):
+        sources = [source for source in sources if source.get("legend_row") is not False]
 
     def score(source: dict) -> tuple:
         text = " ".join(str(source.get(field) or "") for field in ("description", "material", "thickness", "assembly"))
@@ -234,15 +246,22 @@ def _definition_evidence(entry: dict, sheets: _Sheets) -> dict:
                (("Material", "material"), ("Thickness", "thickness"), ("Assembly", "assembly")) if entry.get(field)]
     parts.append(". ".join(details) + "." if details else
                  "No material, thickness or assembly could be read for this type.")
+    if entry.get("category"):
+        parts.append(f"Kind of wall: {entry['category']} (judged only from the materials printed with the tag).")
+    parts.append("It is treated as a wall type because the drawing prints it as a wall or partition type in a legend, "
+                 "schedule or type list.")
+    uncertain = []
     if entry.get("requires_review"):
+        uncertain.append("its specification was not clearly printed next to the tag")
         parts.append("This definition is flagged for review because its specification was not clearly printed next to the tag.")
     if entry.get("conflicting_sources"):
+        uncertain.append("the printed sources disagree about material, thickness or assembly")
         parts.append("The sources for this tag disagree about material, thickness or assembly.")
     lines = (entry.get("evidence") or {}).get("lines") or []
     box = lines[0].get("box") if lines and isinstance(lines[0], dict) else None
     return {"kind": "wall_definition", "text": _clip(" ".join(parts), FIXED_CAP), "sheet_id": entry.get("sheet_id"),
             "file_id": entry.get("file_id"), "page_number": page, "sheet_number": number or "",
-            "title": title or "", "box": box}
+            "title": title or "", "box": box, "tag": entry["tag"], "uncertain": "; ".join(uncertain)}
 
 
 def _marks_evidence(display: str, key: str, marks: list[tuple[WallInstance, Sheet]], current: Sheet | None,
@@ -313,6 +332,31 @@ def _search(context: Session, plan_ids: list[str], terms: list[str]) -> dict[str
     return pages
 
 
+NEAR_INCHES = 1.0   # printed text within this distance of a match usually labels the same thing
+NEAR_PER_HIT = 6
+
+
+def _nearby_positions(context: Session, page_id: str, hits: list[dict], has_lines: bool) -> set[int]:
+    """Reading-order neighbors miss labels that CAD exports write elsewhere in the file; use where the text sits."""
+    boxed = [hit for hit in hits if hit.get("box")]
+    if not boxed:
+        return set()
+    dpi = context.scalar(select(ContextPage.dpi).where(ContextPage.id == page_id)) or 72
+    radius = NEAR_INCHES * dpi
+    query = select(ContextText.position, ContextText.box).where(ContextText.page_id == page_id,
+                                                                ContextText.box.is_not(None))
+    if has_lines:
+        query = query.where(ContextText.kind.notin_(("word", "table_row")))
+    candidates = [(position, box) for position, box in context.execute(query) if isinstance(box, list) and len(box) == 4]
+    near: set[int] = set()
+    for hit in boxed:
+        hx, hy = (hit["box"][0] + hit["box"][2]) / 2, (hit["box"][1] + hit["box"][3]) / 2
+        ranked = sorted(((abs((box[0] + box[2]) / 2 - hx) ** 2 + abs((box[1] + box[3]) / 2 - hy) ** 2, position)
+                         for position, box in candidates), key=lambda item: item[0])
+        near.update(position for distance, position in ranked[:NEAR_PER_HIT + 1] if distance <= radius ** 2)
+    return near
+
+
 def _snippet(context: Session, page_id: str, hits: list[dict], cap: int) -> tuple[str, list | None]:
     """The matching lines plus their neighbors in reading order, with gaps marked, and the best match's box."""
     has_lines = context.scalar(select(ContextText.id).where(ContextText.page_id == page_id,
@@ -323,6 +367,7 @@ def _snippet(context: Session, page_id: str, hits: list[dict], cap: int) -> tupl
     for index, hit in enumerate(usable[:40]):
         reach = 2 if index < 6 else 1
         wanted.update(range(hit["position"] - reach, hit["position"] + reach + 1))
+    wanted.update(_nearby_positions(context, page_id, usable[:6], has_lines))
     query = select(ContextText).where(ContextText.page_id == page_id, ContextText.position.in_(sorted(wanted)))
     if has_lines:
         query = query.where(ContextText.kind != "word")
@@ -362,6 +407,238 @@ def _page_header(sheet_number: str, title: str, page_number: int, filename: str)
                                         f"page {page_number}", filename or None) if part)
 
 
+# ---------------------------------------------------------------- structured page evidence
+
+ORDINALS = {"first": 1, "1st": 1, "ground": 1, "second": 2, "2nd": 2, "third": 3, "3rd": 3, "fourth": 4, "4th": 4,
+            "fifth": 5, "5th": 5, "sixth": 6, "6th": 6, "seventh": 7, "7th": 7, "eighth": 8, "8th": 8,
+            "ninth": 9, "9th": 9, "tenth": 10, "10th": 10}
+ENTITY_TOPICS = (
+    (re.compile(r"\b(?:heights?|high|tall|elevations?|elev|ceilings?|clg|aff|a\.f\.f|levels?)\b", re.I), ("height", "elevation")),
+    (re.compile(r"\b(?:thick\w*|width|dimensions?|sizes?|length|spacing|depth)\b", re.I), ("dimension",)),
+    (re.compile(r"\b(?:fire|rated|rating|ratings|hours?|hrs?)\b", re.I), ("fire_rating",)),
+    (re.compile(r"\bscales?\b", re.I), ("scale",)),
+    (re.compile(r"\b(?:materials?|gypsum|gwb|board|cmu|concrete|studs?|insulation|layers?)\b", re.I), ("material",)),
+)
+TABLE_WORDS = re.compile(r"\b(?:schedules?|tables?|legends?|index|rows?|columns?)\b", re.I)
+MAX_STRUCTURED_PAGES = 5
+MAX_ENTITY_LINES = 30
+STRUCTURED_SHARE = 0.4  # of the page-evidence budget
+
+
+def _floor_key(value: str) -> set[int]:
+    """Floor numbers a title or question names: first / 1st / level 1 / floor 01 all mean 1."""
+    text, found = _fold(value), set()
+    for word, number in ORDINALS.items():
+        if re.search(rf"(?<![a-z0-9]){word}(?![a-z0-9])", text):
+            found.add(number)
+    found.update(int(n) for n in re.findall(r"(?:level|floor|lvl|l)\s*0*(\d{1,2})(?!\d)", text))
+    return found
+
+
+def _title_pages(context: Session, plans: list[PlanFile], sheets: "_Sheets", terms: list[str]) -> list[ContextPage]:
+    """Pages whose printed title or sheet number the question names ("first floor plan", "A-102")."""
+    wanted = [_fold(term) for term in terms if len(_fold(term)) >= 3]
+    if not wanted:
+        return []
+    pages = context.scalars(select(ContextPage).options(defer(ContextPage.full_text)).where(
+        ContextPage.document_id.in_([plan.id for plan in plans])).order_by(ContextPage.document_id,
+                                                                           ContextPage.page_number)).all()
+    matched = []
+    for page in pages:
+        title = _fold(f"{page.sheet_number or ''} {page.title or ''} {sheets.plan_title.get(page.id, '')}")
+        for term in wanted:
+            floors, page_floors = _floor_key(term), _floor_key(title)
+            by_floor = bool(floors) and floors <= page_floors and ("plan" not in term or "plan" in title)
+            by_text = term in title and (" " in term or any(char.isdigit() for char in term))
+            if by_floor or by_text:
+                matched.append(page)
+                break
+    return matched
+
+
+def _entity_lines(context: Session, page_id: str, kinds: tuple[str, ...]) -> list[str]:
+    rows = context.execute(
+        select(ContextEntity.kind, ContextEntity.value, ContextEntity.details, ContextText.text)
+        .outerjoin(ContextText, ContextText.id == ContextEntity.text_id)
+        .where(ContextEntity.page_id == page_id, ContextEntity.kind.in_(kinds))
+        .order_by(ContextEntity.kind, ContextText.position))
+    lines, seen = [], set()
+    for kind, value, details, text in rows:
+        source = _one_line((details or {}).get("line") or text or "", 160)
+        key = (kind, _fold(value), _fold(source))
+        if key not in seen:
+            seen.add(key)
+            lines.append(f"{kind.replace('_', ' ')} {_one_line(value, 60)}" + (f" — printed as: \"{source}\"" if source else ""))
+    return lines[:MAX_ENTITY_LINES]
+
+
+HEIGHT_KINDS = {"floor_height": "floor_to_floor", "floor_dimension": "other_vertical", "ceiling_height": "ceiling_note"}
+
+
+def _height_options(context: Session, page_id: str, sheet_number: str, page_number: int) -> list[dict]:
+    """Every height candidate this page prints, bottom of the building first. A floor has two kinds of height
+    (floor to floor, and floor to ceiling) and a drawing rarely says which dimension is which, so all are kept."""
+    rows = context.execute(select(ContextEntity.kind, ContextEntity.value, ContextEntity.details, ContextEntity.box)
+                           .where(ContextEntity.page_id == page_id, ContextEntity.kind.in_(tuple(HEIGHT_KINDS)))).all()
+    ordered = sorted(rows, key=lambda row: (-((row.box or [0, 0, 0, 0])[1]), row.kind))
+    return [{"kind": HEIGHT_KINDS[row.kind], "value": row.value, "from": (row.details or {}).get("from_level", ""),
+             "to": (row.details or {}).get("to_level", ""), "line": (row.details or {}).get("line", ""),
+             "sheet": sheet_number, "page": page_number} for row in ordered]
+
+
+def _option_line(option: dict) -> str:
+    if option["kind"] == "floor_to_floor":
+        return f"floor-to-floor height from {option['from']} to {option['to']}: {_one_line(option['value'], 40)}"
+    if option["kind"] == "other_vertical":
+        return (f"other vertical dimension between {option['from']} and {option['to']} "
+                f"(may be the ceiling height, not confirmed): {_one_line(option['value'], 40)}")
+    return f"ceiling height note: {_one_line(option['value'], 40)} — printed as: \"{_one_line(option['line'], 160)}\""
+
+
+def _section_links(context: Session, page_ids: list[str]) -> dict[str, list[tuple[str, str]]]:
+    """Sections and details a plan points at: {target page id: [(source page id, "1/A-301"), ...]}."""
+    if not page_ids:
+        return {}
+    rows = context.execute(select(ContextReference.target_page_id, ContextReference.source_page_id,
+                                  ContextReference.label)
+                           .where(ContextReference.source_page_id.in_(page_ids),
+                                  ContextReference.kind == "section_reference",
+                                  ContextReference.target_page_id.is_not(None))
+                           .order_by(ContextReference.label))
+    links: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    for target, source, label in rows:
+        if (source, label or "") not in links[target]:
+            links[target].append((source, label or ""))
+    return links
+
+
+def _table_lines(context: Session, page_id: str, limit: int = 60) -> list[str]:
+    rows = context.scalars(select(ContextText).where(ContextText.page_id == page_id, ContextText.kind == "table_row")
+                           .order_by(ContextText.block_index, ContextText.line_index).limit(limit)).all()
+    return [f"table {row.block_index} row {row.line_index + 1}: {_one_line(row.text, 220)}" for row in rows]
+
+
+def _topics(terms: list[str]) -> tuple[tuple[str, ...], bool]:
+    joined = " ".join(terms)
+    kinds: list[str] = []
+    for pattern, wanted in ENTITY_TOPICS:
+        if pattern.search(joined):
+            kinds.extend(kind for kind in wanted if kind not in kinds)
+    return tuple(kinds), bool(TABLE_WORDS.search(joined))
+
+
+def _structured_evidence(context: Session, plans: list[PlanFile], sheets: "_Sheets", terms: list[str],
+                         page_ids: list[str], budget: int) -> list[dict]:
+    """What the page itself says about the asked quantity, with the sheet and page it was read from.
+
+    Heights, elevations, dimensions, fire ratings and table rows are saved as entities tied to the printed line they
+    came from, so an answer can name the sheet, the page and the exact words.
+    """
+    kinds, wants_tables = _topics(terms)
+    title_matches = _title_pages(context, plans, sheets, terms)
+    wants_height = bool({"height", "elevation"} & set(kinds))
+    # A floor plan prints no heights: its section cuts name the sheets that do. Follow them from the plan.
+    links = _section_links(context, [page.id for page in title_matches]) if wants_height else {}
+    if wants_height and not links:
+        # No plan was named: use the sheets that carry floor-to-floor heights.
+        counts = context.execute(
+            select(ContextEntity.page_id, func.count(ContextEntity.id)).join(ContextPage, ContextPage.id == ContextEntity.page_id)
+            .where(ContextEntity.kind == "floor_height", ContextPage.document_id.in_([plan.id for plan in plans]))
+            .group_by(ContextEntity.page_id).order_by(func.count(ContextEntity.id).desc()).limit(2)).all()
+        links = {page_id: [] for page_id, _ in counts}
+    pointing = {source for pairs in links.values() for source, _ in pairs}
+    ids = list(dict.fromkeys([*links,*[page.id for page in title_matches], *page_ids]))[:MAX_STRUCTURED_PAGES + len(links)]
+    if not ids or not (kinds or wants_tables or title_matches):
+        return []
+    pages = {page.id: page for page in context.scalars(select(ContextPage).options(defer(ContextPage.full_text))
+                                                      .where(ContextPage.id.in_(ids))).all()}
+    items, left = [], budget
+    for page_id in ids:
+        page = pages.get(page_id)
+        if page is None or left < 200:
+            continue
+        options = _height_options(context, page_id, page.sheet_number or "", page.page_number) if wants_height else []
+        floors = [_option_line(option) for option in options]
+        lines = list(floors)
+        if kinds and not floors and page_id not in pointing:  # a plan that points at sections prints no heights itself
+            lines += _entity_lines(context, page_id, kinds)
+        if wants_tables or (kinds and not lines):
+            lines += _table_lines(context, page_id)
+        if not lines and page_id not in {p.id for p in title_matches}:
+            continue
+        scale = ((page.scale or {}).get("label") or "").strip()
+        head = _page_header(page.sheet_number or "", _one_line(page.title or "", 120), page.page_number,
+                            sheets.filenames.get(page.document_id, ""))
+        if floors and links.get(page_id):
+            names = {pages[source].sheet_number for source, _ in links[page_id] if source in pages}
+            marks = ", ".join(sorted({label for _, label in links[page_id] if label}))
+            head += f"\n(Referenced from sheet {', '.join(sorted(n for n in names if n))} by section marks {marks}.)"
+        body = (f"Scale: {scale}.\n" if scale else "") + ("\n".join(lines) if lines else
+                "No printed " + (", ".join(kind.replace("_", " ") for kind in kinds) or "detail") +
+                " was found on this page.")
+        text = _clip(f"{head}\n{body}", min(PAGE_CAP, left))
+        sheet = sheets.by_page.get((page.document_id, page.page_number))
+        items.append({"kind": "page_entities", "text": text, "sheet_id": sheet.id if sheet else None,
+                      "file_id": page.document_id, "page_number": page.page_number,
+                      "sheet_number": page.sheet_number or "", "title": page.title or "", "box": None,
+                      "options": options})
+        left -= len(text)
+    return items
+
+
+KIND_TEXT = {"floor_to_floor": "Floor-to-floor height (floor to the floor or roof above)",
+             "other_vertical": "Other vertical dimensions between the same floors (one may be the ceiling height)",
+             "ceiling_note": "Ceiling height printed in a note"}
+
+
+ASKS_ABOUT_STOREY = re.compile(r"(?<![A-Za-z])(?:ceilings?|clg|floor height|floor to floor|storey|story)(?![A-Za-z])", re.I)
+
+
+def height_options(question: str, evidence: list[dict]) -> list[dict]:
+    """The height candidates behind the evidence, limited to the floor the question names."""
+    options = [dict(option) for item in evidence for option in item.get("options") or []]
+    # A height is a length in feet. "5/8\" CLG" is the thickness of a ceiling board, not a ceiling height.
+    options = [option for option in options if option["kind"] != "ceiling_note" or "'" in option["value"]]
+    floors = _floor_key(question)
+    if floors:  # a note is not tied to one floor, so it stays
+        options = [option for option in options if option["kind"] == "ceiling_note" or _floor_key(option["from"]) & floors]
+    main = {(_fold(option["value"]), option["from"]) for option in options if option["kind"] == "floor_to_floor"}
+    seen, unique = set(), []
+    for option in options:
+        if option["kind"] == "other_vertical" and (_fold(option["value"]), option["from"]) in main:
+            continue  # the same value is already listed as the floor-to-floor height
+        key = (option["kind"], _fold(option["value"]), option["from"], option["sheet"])
+        if key not in seen:
+            seen.add(key)
+            unique.append(option)
+    return unique
+
+
+def verification_note(question: str, evidence: list[dict]) -> str:
+    """When the drawings give more than one height for the question, list them all and ask the user to check.
+
+    Built from the saved entities, not from the model, so it cannot invent or drop a value.
+    """
+    if not _floor_key(question) and not ASKS_ABOUT_STOREY.search(question):
+        return ""  # "total building height" is not a question about one floor
+    options = height_options(question, evidence)
+    if len({_fold(option["value"]) for option in options}) < 2:
+        return ""
+    lines = []
+    for kind, label in KIND_TEXT.items():
+        grouped: dict[tuple, list[str]] = {}
+        for option in options:
+            if option["kind"] == kind:
+                span = f"{option['from']} to {option['to']}" if option["from"] else "note"
+                grouped.setdefault((option["value"], span), []).append(f"{option['sheet'] or '-'} p{option['page']}")
+        if grouped:
+            lines.append(f"- {label}: " + "; ".join(
+                f"{value} ({span}; sheets {', '.join(dict.fromkeys(places[:4]))})" for (value, span), places in list(grouped.items())[:8]))
+    total = len({_fold(option["value"]) for option in options})
+    return (f"I found {total} different height values for this question, so I cannot tell which one you mean. "
+            "Please verify them on the drawings yourself:\n" + "\n".join(lines))
+
+
 # ---------------------------------------------------------------- outline
 
 
@@ -399,7 +676,7 @@ def _outline_text(db: Session, context: Session | None, plans: list[PlanFile], s
             for page in pages:
                 kinds = sorted({item["kind"] for item in page.get("categories") or []})[:4]
                 mapped = sheets.by_page.get((plan.id, page["page_number"]))
-                title = (sheets.plan_title.get(mapped.id) if mapped else None) or page.get("title") or "-"
+                title = (sheets.title_of(mapped) if mapped else None) or page.get("title") or "-"
                 lines.append(f"  page {page['page_number']} · {page.get('sheet_number') or '-'} · "
                              f"{_one_line(title, 70)}" + (f" [{', '.join(kinds)}]" if kinds else ""))
         else:
@@ -442,6 +719,18 @@ def gather_evidence(db: Session, context: Session | None, project_id: str, *, sh
         evidence = _marks_evidence(display, key, marks, current, sheets)
         if evidence:
             fixed.append(evidence)
+        elif key in by_key:
+            # Defined in a legend but never found on a plan: say so, so the user checks instead of assuming zero.
+            how = ("A bare number is a wall type here, but it is not searched for on the plans because a number is also a "
+                   "room number or grid mark." if display.strip().isdigit() else
+                   "No printed callout of it was found on any floor plan, so it may be missing or printed in a way I could not read.")
+            fixed.append({"kind": "wall_marks", "sheet_id": None, "file_id": None, "page_number": None, "sheet_number": "",
+                          "title": "", "box": None,
+                          "text": f"Tag {display} is defined in the wall legend, but has no marks on the floor plans. {how}"})
+    traced = traced_evidence(db, project_id, " ".join([*(terms or []), *tags]))
+    if traced is not None:  # the walls the estimator traced: first when the question is about measuring, else after the tags
+        front = traced.pop("front", True)
+        fixed = [traced, *fixed] if front else [*fixed, traced]
     fixed_chars = sum(len(item["text"]) for item in fixed)
     if fixed_chars > budget * 0.4:  # Tag evidence must never starve the page text.
         share = max(300, int(budget * 0.4 / len(fixed)))
@@ -454,7 +743,7 @@ def gather_evidence(db: Session, context: Session | None, project_id: str, *, sh
         outline.append({"kind": "outline", "text": text, "sheet_id": None, "file_id": None, "page_number": None,
                         "sheet_number": "", "title": "", "box": None})
 
-    page_items, current_item = [], None
+    page_items, current_item, structured = [], None, []
     if context is not None:
         remaining = max(0, budget - fixed_chars - sum(len(item["text"]) for item in outline))
         current_page = _context_page(context, current) if current is not None else None
@@ -467,6 +756,9 @@ def gather_evidence(db: Session, context: Session | None, project_id: str, *, sh
         order = _page_scores(found, search_terms, current_page.id if current_page else None)
         if current_page is not None:  # The open sheet always leads, whether or not it scored among the top pages.
             order = [(0.0, current_page.id)] + [item for item in order if item[1] != current_page.id]
+        structured = _structured_evidence(context, plans, sheets, search_terms, [page_id for _, page_id in order],
+                                          min(int(remaining * STRUCTURED_SHARE), 9000))
+        remaining -= sum(len(item["text"]) for item in structured)
         for _, page_id in order[:MAX_PAGES]:
             if remaining < 200:
                 break
@@ -493,7 +785,7 @@ def gather_evidence(db: Session, context: Session | None, project_id: str, *, sh
             else:
                 page_items.append(item)
 
-    ordered = ([current_item] if current_item else []) + fixed + page_items + outline
+    ordered = ([current_item] if current_item else []) + fixed + structured + page_items + outline
     result, left = [], budget
     for item in ordered:
         text = item["text"] if len(item["text"]) <= left else _clip(item["text"], left)

@@ -59,6 +59,8 @@ export interface Sheet {
   discipline: string | null;
   sheet_type: string | null;
   walls_complete: boolean;
+  wall_height_ft?: number | null;
+  wall_height_note?: string | null;
 }
 
 export type WallWorkflowStage = "pdf_upload" | "page_classification" | "wall_information" | "wall_identification"
@@ -78,6 +80,7 @@ export interface WorkflowWallType {
   tag: string;
   color: string;
   description?: string | null;
+  category?: string | null;
   material?: string | null;
   thickness?: string | null;
   assembly?: string | null;
@@ -190,6 +193,8 @@ export interface Classification {
   is_drywall: boolean | null;
   drywall_prob: number | null;
   drywall_proof: DrywallProof | null;
+  /** What the estimator chose to put on each side of this wall type (null = not chosen). */
+  build?: WallBuild | null;
 }
 
 export interface DrywallProof {
@@ -295,4 +300,93 @@ export interface AssistantMessage {
   greeting?: boolean;
   /** The question to send again when this message is a failure notice. */
   retry?: string;
+}
+
+/** A wall type from the project's legend, with the colour already chosen for it (null until its first wall is traced). */
+export interface WallTakeoffTag {
+  tag: string;
+  description: string | null;
+  category: string | null;
+  material: string | null;
+  color: string | null;
+  requires_review: boolean;
+  /** A wall type the estimator added because the legend does not have it. */
+  custom?: boolean;
+}
+
+export interface WallTakeoffNumbers {
+  quantity: number;
+  item_count: number;
+  height_ft: number | null;
+  wall_sqft: number;
+  board_applies: boolean;
+  sides_detail: { side: string; material: string | null; layers: number; sqft: number }[];
+  board_sqft: number;
+  board_sheets: number;
+  board_size: string;
+  studs: number;
+  track_lf: number;
+  screws: number;
+  tape_lf: number;
+  mud_buckets: number;
+  missing_scale: boolean;
+}
+
+export interface WallTakeoffRow extends WallTakeoffNumbers {
+  classification_id: string;
+  tag: string;
+  name: string;
+  color: string;
+  layers: number;
+  sides: number;
+  framing: boolean;
+  runs: {
+    id: string; length_ft: number; wall_sqft: number; own_build: boolean; double: boolean; twin_id?: string;
+    board_applies: boolean; sides_detail: { side: string; material: string | null; layers: number; sqft: number }[];
+    board_sqft: number; board_sheets: number; board_size: string; studs: number; track_lf: number; screws: number; tape_lf: number; mud_buckets: number;
+  }[];
+  /** The same wall type counted across every floor of the project. */
+  project: WallTakeoffNumbers;
+}
+
+export interface WallTakeoffTotals {
+  wall_sqft?: number;
+  board_sqft: number;
+  board_sheets: number;
+  studs: number;
+  track_lf: number;
+  screws: number;
+  tape_lf: number;
+  mud_buckets: number;
+}
+
+export interface WallTakeoff {
+  palette: string[];
+  tags: WallTakeoffTag[];
+  height_ft: number | null;
+  rows: WallTakeoffRow[];
+  totals: { floor: WallTakeoffTotals; project: WallTakeoffTotals };
+}
+
+export interface WallRunReply {
+  item: TakeoffItem;
+  classification: Classification;
+  takeoff: Omit<WallTakeoff, "palette" | "tags">;
+}
+
+export interface WallBuildSide {
+  name: string;
+  material: string | null;
+  layers: number;
+}
+
+export interface WallBuild {
+  sides: WallBuildSide[];
+  framing: { include: boolean; spacing_in: number };
+}
+
+export interface WallBuildReply {
+  item: TakeoffItem;
+  classification: Classification;
+  takeoff: Omit<WallTakeoff, "palette" | "tags">;
 }

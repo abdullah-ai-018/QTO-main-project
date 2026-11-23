@@ -7,6 +7,8 @@ import ConditionsTable from "@/components/project/ConditionsTable";
 import Icon from "@/components/layout/Icon";
 import SummaryTable from "@/components/project/SummaryTable";
 import AppShell from "@/components/layout/AppShell";
+import ProcessingOverlay from "@/components/project/ProcessingOverlay";
+import TeamPanel from "@/components/project/TeamPanel";
 import TextSearch from "@/components/project/TextSearch";
 import TrainingData from "@/components/project/TrainingData";
 import WallDocuments, { type WallDocumentStatus } from "@/components/project/WallDocuments";
@@ -14,7 +16,7 @@ import { api, useAuthedImage, useRequireAuth } from "@/lib/api";
 import { dueText, sheetTypeLabel, STATUS } from "@/lib/format";
 import type { PlanFile, Project, Sheet } from "@/lib/types";
 
-type Tab = "sheets" | "conditions" | "summary";
+type Tab = "sheets" | "conditions" | "summary" | "team";
 type SheetFilter = "all" | "plans" | "ceilings" | "other";
 
 function Thumb({ sheet }: { sheet: Sheet }) {
@@ -47,6 +49,10 @@ export default function ProjectPage() {
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<SheetFilter>("all");
   const fileInput = useRef<HTMLInputElement>(null);
+  const replaceInput = useRef<HTMLInputElement>(null);
+  const replacing = useRef<PlanFile | null>(null);
+  const [wantUpload, setWantUpload] = useState(false);
+  const [uploadedHere, setUploadedHere] = useState(false); // this person started the upload, so they wait behind the popup
 
   const loadSheets = useCallback(async () => {
     const [f, s] = await Promise.all([
@@ -99,6 +105,7 @@ export default function ProjectPage() {
     }
     setError("");
     setUploading(true);
+    setUploadedHere(true);
     try {
       for (const file of pdfs) {
         const form = new FormData();
@@ -111,6 +118,35 @@ export default function ProjectPage() {
     } finally {
       setUploading(false);
       if (fileInput.current) fileInput.current.value = "";
+    }
+  }
+
+  // Opened from the viewer's "Upload PDF": show the upload area.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("upload") === "1") setWantUpload(true);
+  }, []);
+
+  /** A PDF went wrong: upload the corrected one, and only when that worked remove the old one. */
+  async function replaceFile(list: FileList | null) {
+    const old = replacing.current;
+    const file = list?.[0];
+    if (replaceInput.current) replaceInput.current.value = "";
+    if (!old || !file) return;
+    if (!confirm(`Replace "${old.filename}" with "${file.name}"? The old PDF, its sheets and everything traced on them are deleted. This cannot be undone.`)) return;
+    setError("");
+    setUploading(true);
+    setUploadedHere(true);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      await api(`/projects/${id}/files`, { form });
+      await api(`/files/${old.id}`, { method: "DELETE" });
+      await loadSheets();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setUploading(false);
+      replacing.current = null;
     }
   }
 
@@ -143,10 +179,11 @@ export default function ProjectPage() {
 
   return (
     <AppShell>
+      <ProcessingOverlay projectId={id} files={files} workflows={workflows} uploading={uploading} modal={uploadedHere} />
       <main className="page">
         <div className="crumbs"><Link href="/projects">Projects</Link></div>
         {project && (
-          <div className="page-head">
+          <div className="page-head pj-banner">
             <div style={{ minWidth: 0 }}>
               <h1>{project.name}</h1>
               <div className="sub row" style={{ gap: 14, flexWrap: "wrap" }}>
@@ -172,7 +209,7 @@ export default function ProjectPage() {
         )}
 
         <div className="tabs" role="tablist">
-          {([["sheets", "Sheets"], ["conditions", "Wall types & conditions"], ["summary", "Quantities & export"]] as [Tab, string][]).map(([t, label]) => (
+          {([["sheets", "Sheets"], ["conditions", "Wall types & conditions"], ["summary", "Quantities & export"], ["team", "People"]] as [Tab, string][]).map(([t, label]) => (
             <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>
               {label}{t === "sheets" && <span className="count">{sheets.length}</span>}
             </button>
@@ -183,7 +220,7 @@ export default function ProjectPage() {
         {tab === "sheets" && (
           <>
             <div
-              className={`dropzone ${over ? "over" : ""}`}
+              className={`dropzone ${over || wantUpload ? "over" : ""}`}
               style={{ marginBottom: 16 }}
               onDragOver={(e) => { e.preventDefault(); setOver(true); }}
               onDragLeave={() => setOver(false)}
@@ -199,7 +236,9 @@ export default function ProjectPage() {
             </div>
 
             {workflowError && <p className="small error" role="alert">{workflowError}</p>}
-            <WallDocuments projectId={id} files={files} workflows={workflows} onRefresh={loadWorkflow} onDelete={removeFile} />
+            <WallDocuments projectId={id} files={files} workflows={workflows} onRefresh={loadWorkflow} onDelete={removeFile}
+              onReplace={(f) => { replacing.current = f; replaceInput.current?.click(); }} />
+            <input ref={replaceInput} type="file" accept="application/pdf,.pdf" hidden onChange={(e) => void replaceFile(e.target.files)} />
             {sheets.length > 0 && <TextSearch projectId={id} />}
 
             {sheets.length === 0 ? (
@@ -256,6 +295,7 @@ export default function ProjectPage() {
           </>
         )}
 
+        {tab === "team" && <TeamPanel projectId={id} />}
         {tab === "conditions" && <ConditionsTable projectId={id} />}
         {tab === "summary" && project && (
           <>

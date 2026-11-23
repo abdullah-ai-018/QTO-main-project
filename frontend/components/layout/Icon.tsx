@@ -30,6 +30,18 @@ const PATHS: Record<string, string> = {
   strip: "M4 4h16v16H4zM9 4v16",
   alert: "M12 3l10 18H2zM12 10v5M12 18v.5",
   folder: "M3 6h7l2 2h9v11H3z",
+  rect: "M4 6h16v12H4z",
+  fill: "M5 11l7-7 7 7-7 7zM19 15c1.2 1.6 2 2.8 2 3.8a2 2 0 01-4 0c0-1 .8-2.2 2-3.8",
+  measure: "M3 12h18M3 8v8M21 8v8M8 12v-2M12 12v-3M16 12v-2",
+  zoom: "M11 11m-6 0a6 6 0 1012 0 6 6 0 10-12 0M21 21l-5-5M9 11h4M11 9v4",
+  copy: "M9 9h11v11H9zM5 15V4h11",
+  paste: "M9 4h6v3H9zM7 5H5v16h14V5h-2M9 13h6M9 17h4",
+  chat: "M4 5h16v11H9l-5 4z",
+  excel: "M5 3h10l4 4v14H5zM9 11l6 6M15 11l-6 6",
+  pdf: "M5 3h10l4 4v14H5zM8 17v-4h1.5a1.2 1.2 0 010 2.4H8M13 17v-4h1a2 2 0 010 4z",
+  help: "M12 12m-9 0a9 9 0 1018 0 9 9 0 10-18 0M9.5 9.5a2.5 2.5 0 114 2c-.8.6-1.5 1-1.5 2M12 17v.5",
+  resize: "M4 20V10h10v10zM14 10V4h6v6h-6zM14 14l6-6",
+  layers: "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
 };
 
 export type IconName = keyof typeof PATHS;

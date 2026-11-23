@@ -76,3 +76,31 @@ export const SCALE_PRESETS: { label: string; inchesPerFoot: number }[] = [
 ];
 
 export const KIND_LABEL: Record<Kind, string> = { linear: "Wall (linear)", area: "Ceiling / area", count: "Count" };
+
+/** The colours of the two faces of a traced wall (side A and side B), used on the plan and in the materials popup. */
+export const SIDE_COLORS = ["#2563eb", "#f97316"] as const;
+
+/**
+ * The polyline moved sideways by `d` (positive: its left, negative: its right), joined at the corners.
+ * Used to show the two faces of a traced wall, so each side can be given its own materials.
+ */
+export function offsetPolyline(pts: Point[], d: number): Point[] {
+  if (pts.length < 2) return pts;
+  const normals: Point[] = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const dx = pts[i + 1][0] - pts[i][0];
+    const dy = pts[i + 1][1] - pts[i][1];
+    const len = Math.hypot(dx, dy) || 1;
+    normals.push([-dy / len, dx / len]);
+  }
+  return pts.map((p, i) => {
+    const a = normals[Math.max(0, i - 1)];
+    const b = normals[Math.min(normals.length - 1, i)];
+    let nx = a[0] + b[0];
+    let ny = a[1] + b[1];
+    const len = Math.hypot(nx, ny);
+    if (len < 1e-6) { nx = a[0]; ny = a[1]; } else { nx /= len; ny /= len; }
+    const miter = Math.max(0.5, nx * a[0] + ny * a[1]); // a sharp corner is not pushed out without limit
+    return [p[0] + (nx * d) / miter, p[1] + (ny * d) / miter] as Point;
+  });
+}

@@ -4,10 +4,11 @@ import type Konva from "konva";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Circle, Group, Image as KImage, Layer, Line, Rect, Shape, Stage, Text } from "react-konva";
 import Icon from "@/components/layout/Icon";
-import { dist, formatQty, polygonArea, polylineLength } from "@/lib/geometry";
+import { dist, formatQty, offsetPolyline, polygonArea, polylineLength, SIDE_COLORS } from "@/lib/geometry";
+import { floodRoom } from "@/lib/floorfill";
 import type { Classification, Point, TakeoffItem } from "@/lib/types";
 
-export type Tool = "select" | "pan" | "linear" | "area" | "count" | "calibrate" | "cutout";
+export type Tool = "select" | "pan" | "zoom" | "linear" | "area" | "rect" | "count" | "calibrate" | "cutout" | "fill" | "measure";
 
 export interface WallOverlay {
   id: string;
@@ -27,7 +28,27 @@ const SNAP_PX = 10; // screen pixels
 const MIN_SCALE = 0.02;
 const MAX_SCALE = 20;
 
+/** The two faces of the selected wall, drawn beside it so the estimator can pick which side a material goes on. */
+export interface SideLines {
+  itemId: string;
+  active: 0 | 1;
+  onPick: (side: 0 | 1) => void;
+}
+
 interface Props {
+  sideLines?: SideLines | null;
+  /** Right-click on a traced wall (Select tool): where to show its menu. */
+  onWallMenu?: (id: string, x: number, y: number) => void;
+  /** Right-click on empty sheet: where to show the menu and the point in sheet pixels. */
+  onStageMenu?: (x: number, y: number, at: Point) => void;
+  /** Fill floor found the outline of a room. */
+  onFloor?: (points: Point[]) => void;
+  /** A short message for the estimator (for example: the room is not closed). */
+  onNotice?: (message: string) => void;
+  /** Fill the room around this point (from the right-click menu). */
+  fillAt?: { n: number; at: Point } | null;
+  /** Zoom buttons and menu: each change of n zooms by factor around the middle of the sheet. */
+  zoomSignal?: { n: number; factor: number } | null;
   imageUrl: string | null;
   width: number;
   height: number;
@@ -83,6 +104,7 @@ export default function Viewer(props: Props) {
   const [cursor, setCursor] = useState<Point | null>(null);
   const [shift, setShift] = useState(false);
   const [space, setSpace] = useState(false);
+  const [ruler, setRuler] = useState<[Point, Point] | null>(null); // the Measure tool's last distance
 
   const classMap = useMemo(() => new Map(classifications.map((c) => [c.id, c])), [classifications]);
   // Live corner drag: the item's points while dragging; saved on drop.
@@ -147,9 +169,9 @@ export default function Viewer(props: Props) {
   }, [props.focusWall, img]);
 
   // Drop the unfinished shape when the tool changes.
-  useEffect(() => setDraft([]), [tool, active?.id]);
+  useEffect(() => { setDraft([]); setRuler(null); }, [tool, active?.id]);
 
-  const drawing = tool === "linear" || tool === "area" || tool === "calibrate" || tool === "cutout";
+  const drawing = tool === "linear" || tool === "area" || tool === "rect" || tool === "calibrate" || tool === "cutout" || tool === "measure";
   const polyTool = tool === "area" || tool === "cutout";
 
   // Read the latest draft even from handlers created before the last render.
@@ -254,6 +276,40 @@ export default function Viewer(props: Props) {
     setView({ scale, x: p.x - mx * scale, y: p.y - my * scale });
   };
 
+  /** Fill floor: outline the room around a point and hand it to the page, or say why it could not. */
+  const fillRoom = (pt: Point) => {
+    if (!img) return;
+    const walls = items.filter((i) => i.kind === "linear").map((i) => i.points);
+    const result = floodRoom(img, width, height, walls, pt);
+    if ("error" in result) props.onNotice?.(result.error);
+    else props.onFloor?.(result.points);
+  };
+  const fillSeen = useRef(0);
+  useEffect(() => {
+    if (props.fillAt && props.fillAt.n !== fillSeen.current) {
+      fillSeen.current = props.fillAt.n;
+      fillRoom(props.fillAt.at);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.fillAt]);
+  const zoomSeen = useRef(0);
+  useEffect(() => {
+    if (props.zoomSignal && props.zoomSignal.n !== zoomSeen.current) {
+      zoomSeen.current = props.zoomSignal.n;
+      zoomBy(props.zoomSignal.factor);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.zoomSignal]);
+
+  const onStageMenu = (e: Konva.KonvaEventObject<PointerEvent>) => {
+    const stage = e.target.getStage();
+    if (!stage || e.target !== stage || !props.onStageMenu) return;
+    e.evt.preventDefault();
+    const p = stage.getPointerPosition();
+    if (!p) return;
+    props.onStageMenu(e.evt.clientX, e.evt.clientY, [(p.x - view.x) / view.scale, (p.y - view.y) / view.scale]);
+  };
+
   const onClick = (e: Konva.KonvaEventObject<MouseEvent>) => {
     if (e.evt.button !== 0 || space || tool === "pan") return;
     const stage = e.target.getStage();
@@ -268,6 +324,34 @@ export default function Viewer(props: Props) {
     const pt = pointerToImage(stage);
     const screen = stage.getPointerPosition();
     if (!pt || !screen) return;
+    if (tool === "zoom") {
+      const factor = e.evt.altKey ? 1 / 1.6 : 1.6;
+      const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, view.scale * factor));
+      setView({ scale, x: screen.x - pt[0] * scale, y: screen.y - pt[1] * scale });
+      return;
+    }
+    if (tool === "fill") {
+      fillRoom(pt);
+      return;
+    }
+    if (tool === "rect") {
+      if (draft.length === 0) setDraft([pt]);
+      else {
+        const [a] = draft;
+        setDraft([]);
+        if (Math.abs(pt[0] - a[0]) > 2 && Math.abs(pt[1] - a[1]) > 2) props.onCreate([a, [pt[0], a[1]], pt, [a[0], pt[1]]]);
+      }
+      return;
+    }
+    if (tool === "measure") {
+      if (draft.length === 0) { setRuler(null); setDraft([pt]); }
+      else {
+        const a = draft[0];
+        setDraft([]);
+        if (dist(a, pt) > 1) setRuler([a, pt]);
+      }
+      return;
+    }
 
     // Our own double-click: second click within 350 ms on (almost) the same spot finishes the shape.
     const now = Date.now();
@@ -308,7 +392,9 @@ export default function Viewer(props: Props) {
 
   // ---------- HUD text ----------
   let hud = "";
-  const preview: Point[] = cursor && draft.length ? [...draft, cursor] : draft;
+  const preview: Point[] = tool === "rect" && cursor && draft.length === 1
+    ? [draft[0], [cursor[0], draft[0][1]], cursor, [draft[0][0], cursor[1]]]
+    : cursor && draft.length ? [...draft, cursor] : draft;
   if (tool === "calibrate") {
     hud = draft.length ? "Click the second point of a known length" : "Calibrate: click the first point of a known length (e.g. a dimension line)";
   } else if (tool === "linear") {
@@ -323,13 +409,20 @@ export default function Viewer(props: Props) {
     hud = draft.length >= 2
       ? `Cutout: ${ppf ? formatQty("area", polygonArea(preview) / ppf ** 2) : ""}  ·  Click first point, double-click or Enter to close`
       : "Cutout: click the corners of the part to remove from the selected area (shaft, column, open-to-above)";
-  } else if (tool === "count") hud = "Click each item to count it";
-  else if (tool === "select") hud = selectedId ? "Drag corners to edit · drag a small dot to add a corner · Alt+click a corner to remove it · Delete removes · Esc deselects" : "Click an item to select it";
+  } else if (tool === "rect") {
+    hud = draft.length ? `Area: ${ppf && preview.length >= 4 ? formatQty("area", polygonArea(preview) / ppf ** 2) : ""}  ·  Click the opposite corner` : "Rectangle: click one corner, then the opposite corner";
+  } else if (tool === "fill") hud = "Fill floor: click inside a room whose walls are closed all round";
+  else if (tool === "measure") {
+    hud = draft.length ? `Distance: ${ppf && preview.length >= 2 ? formatQty("linear", dist(preview[0], preview[preview.length - 1]) / ppf) : ""}  ·  Click the second point`
+      : ruler && ppf ? `Distance: ${formatQty("linear", dist(ruler[0], ruler[1]) / ppf)}  ·  Click to measure again` : "Measure: click two points to see the distance (nothing is saved)";
+  } else if (tool === "zoom") hud = "Click to zoom in · Alt+click to zoom out";
+  else if (tool === "count") hud = "Click each item to count it";
+  else if (tool === "select") hud = selectedId ? "Drag corners to edit · drag a small dot to add a corner · Alt+click a corner to remove it · Delete removes · Esc deselects · Right-click a wall for double trace" : "Click an item to select it";
   else hud = "Drag to move around · scroll to zoom";
 
   const selected = items.find((i) => i.id === selectedId);
-  const cursorStyle = space || tool === "pan" ? "grab" : tool === "select" ? "default" : "crosshair";
-  const color = tool === "calibrate" ? "#ef4444" : tool === "cutout" ? "#111827" : active?.color || "#2563eb";
+  const cursorStyle = space || tool === "pan" ? "grab" : tool === "select" ? "default" : tool === "zoom" ? "zoom-in" : "crosshair";
+  const color = tool === "calibrate" || tool === "measure" ? "#ef4444" : tool === "cutout" ? "#111827" : active?.color || "#2563eb";
   const selectOverlay = (id: string) => (e: Konva.KonvaEventObject<MouseEvent>) => {
     if (!props.selectWall || tool !== "select" || space || e.evt.button !== 0) return;
     e.cancelBubble = true;
@@ -350,6 +443,7 @@ export default function Viewer(props: Props) {
         onDragEnd={(e) => e.target === e.target.getStage() && setView((v) => ({ ...v, x: e.target.x(), y: e.target.y() }))}
         onWheel={onWheel}
         onClick={onClick}
+        onContextMenu={onStageMenu}
         onMouseMove={onMouseMove}
         onMouseLeave={() => setCursor(null)}
       >
@@ -363,6 +457,13 @@ export default function Viewer(props: Props) {
             const c = classMap.get(it.classification_id);
             const col = c?.color || "#888";
             const isSel = it.id === selectedId;
+            const itemMenu = (id: string) => (e: Konva.KonvaEventObject<PointerEvent>) => {
+              if (tool !== "select" || !props.onWallMenu) return;
+              e.evt.preventDefault();
+              e.cancelBubble = true;
+              props.onSelect(id);
+              props.onWallMenu(id, e.evt.clientX, e.evt.clientY);
+            };
             const select = (e: Konva.KonvaEventObject<MouseEvent>) => {
               if (tool !== "select") return; // let drawing tools receive the click
               e.cancelBubble = true;
@@ -372,7 +473,7 @@ export default function Viewer(props: Props) {
               const [x, y] = it.points[0];
               return (
                 <Circle key={it.id} x={x} y={y} radius={sw(isSel ? 10 : 7)} fill={col}
-                  stroke={isSel ? "#111" : "#fff"} strokeWidth={sw(2)} onClick={select} />
+                  stroke={isSel ? "#111" : "#fff"} strokeWidth={sw(2)} onClick={select} onContextMenu={itemMenu(it.id)} />
               );
             }
             if (it.kind === "area" && it.holes?.length) {
@@ -380,7 +481,7 @@ export default function Viewer(props: Props) {
               return (
                 <Shape key={it.id} stroke={col} strokeWidth={sw(isSel ? 6 : 4)} opacity={isSel ? 1 : 0.85}
                   fill={`${col}40`} lineJoin="round" hitStrokeWidth={sw(14)} dash={isSel ? [sw(10), sw(6)] : undefined}
-                  onClick={select}
+                  onClick={select} onContextMenu={itemMenu(it.id)}
                   sceneFunc={(ctx, shape) => {
                     ctx.beginPath();
                     ringPath(ctx, it.points, false);
@@ -394,7 +495,14 @@ export default function Viewer(props: Props) {
                 stroke={col} strokeWidth={sw(isSel ? 6 : 4)} opacity={isSel ? 1 : 0.85}
                 fill={it.kind === "area" ? `${col}40` : undefined}
                 lineCap="round" lineJoin="round" hitStrokeWidth={sw(14)}
-                dash={isSel ? [sw(10), sw(6)] : undefined} onClick={select} />
+                dash={isSel ? [sw(10), sw(6)] : undefined} onClick={select}
+                onContextMenu={(e) => {
+                  if (tool !== "select" || !props.onWallMenu) return;
+                  e.evt.preventDefault();
+                  e.cancelBubble = true;
+                  props.onSelect(it.id);
+                  props.onWallMenu(it.id, e.evt.clientX, e.evt.clientY);
+                }} />
             );
           })}
         </Layer>
@@ -445,6 +553,33 @@ export default function Viewer(props: Props) {
             })()}
           </Layer>
         )}
+
+        {props.sideLines && (() => {
+          const wall = items.find((i) => i.id === props.sideLines!.itemId);
+          if (!wall || wall.kind !== "linear" || wall.points.length < 2) return null;
+          const gap = sw(11);
+          const faces = [offsetPolyline(wall.points, gap), offsetPolyline(wall.points, -gap)];
+          return (
+            <Layer>
+              {faces.map((face, side) => {
+                const on = props.sideLines!.active === side;
+                const mid = face[Math.floor((face.length - 1) / 2)];
+                const next = face[Math.floor((face.length - 1) / 2) + 1] || mid;
+                const at: Point = [(mid[0] + next[0]) / 2, (mid[1] + next[1]) / 2];
+                const pick = (e: Konva.KonvaEventObject<MouseEvent>) => { e.cancelBubble = true; props.sideLines!.onPick(side as 0 | 1); };
+                return (
+                  <Group key={side}>
+                    <Line points={face.flat()} stroke={SIDE_COLORS[side]} strokeWidth={sw(on ? 5 : 3)} opacity={on ? 1 : 0.7}
+                      dash={on ? undefined : [sw(8), sw(5)]} lineCap="round" lineJoin="round" hitStrokeWidth={sw(16)} onClick={pick} />
+                    <Circle x={at[0]} y={at[1]} radius={sw(9)} fill={SIDE_COLORS[side]} stroke="#fff" strokeWidth={sw(2)} onClick={pick} />
+                    <Text x={at[0] - sw(9)} y={at[1] - sw(6)} width={sw(18)} align="center" text={side === 0 ? "A" : "B"}
+                      fontSize={sw(12)} fontStyle="bold" fill="#fff" listening={false} />
+                  </Group>
+                );
+              })}
+            </Layer>
+          );
+        })()}
 
         {props.showDetections && props.wallOverlays.length > 0 && (
           <Layer listening={!!props.selectWall && tool === "select"}>
@@ -531,9 +666,16 @@ export default function Viewer(props: Props) {
           )}
           {preview.length > 0 && (
             <Line points={preview.flat()} stroke={color} strokeWidth={sw(3)}
-              closed={polyTool && preview.length >= 3}
-              fill={tool === "area" ? `${color}30` : tool === "cutout" ? "#ffffffaa" : undefined}
+              closed={(polyTool || tool === "rect") && preview.length >= 3}
+              fill={tool === "area" || tool === "rect" ? `${color}30` : tool === "cutout" ? "#ffffffaa" : undefined}
               dash={[sw(8), sw(5)]} lineCap="round" lineJoin="round" />
+          )}
+          {ruler && (
+            <>
+              <Line points={ruler.flat()} stroke="#ef4444" strokeWidth={sw(2)} dash={[sw(6), sw(4)]} />
+              {ppf && <Text x={(ruler[0][0] + ruler[1][0]) / 2 + sw(8)} y={(ruler[0][1] + ruler[1][1]) / 2 - sw(18)}
+                text={formatQty("linear", dist(ruler[0], ruler[1]) / ppf)} fontSize={sw(14)} fontStyle="bold" fill="#b91c1c" stroke="#fff" strokeWidth={sw(0.4)} />}
+            </>
           )}
           {draft.map((p, i) => (
             <Circle key={i} x={p[0]} y={p[1]} radius={sw(i === 0 && polyTool ? 6 : 4)} fill="#fff"
@@ -548,7 +690,7 @@ export default function Viewer(props: Props) {
       </Stage>
 
       {!ppf && tool !== "calibrate" && img && <div className="banner">This sheet has no scale. Pick one from the scale menu or use Calibrate.</div>}
-      {(tool === "count" || tool === "linear" || tool === "area") && !active && (
+      {(tool === "count" || tool === "area" || tool === "rect") && !active && (
         <div className="banner">Pick a condition on the right first.</div>
       )}
       <div className="hud">{hud}</div>

@@ -306,7 +306,7 @@ export default function QtoAssistant() {
               </button>
             </div>
             <div className="qa-foot">
-              <span>Answers come only from your project&apos;s PDFs.</span>
+              <span>Answers come only from your project&apos;s PDFs and the walls you traced.</span>
               {nearLimit && (
                 <span className={`qa-count${draft.length >= MAX_QUESTION_LENGTH ? " is-max" : ""}`} aria-live="polite">
                   {draft.length}/{MAX_QUESTION_LENGTH}

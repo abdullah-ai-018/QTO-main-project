@@ -1,8 +1,12 @@
 """Turn an uploaded PDF into sheets: page images, thumbnails, sheet number/title and scale guesses."""
 
+import json
 import logging
 import os
 import re
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
 from fractions import Fraction
 
@@ -149,6 +153,35 @@ def _render(page: "fitz.Page", out_path: str, max_px: int, dpi: float) -> tuple[
     return pix.width, pix.height, zoom * 72
 
 
+RENDER_BATCH = 8  # pages rendered together, then saved one by one so the progress still moves page by page
+RENDER_PROCS = max(1, min(4, os.cpu_count() or 1))
+
+
+def _prerender(path: str, jobs: list[dict]) -> dict[int, tuple[int, int, float]]:
+    """Render pages in several processes at once (a big plan set takes minutes one page at a time). Any trouble
+    returns less, and the caller renders what is missing itself."""
+    if len(jobs) < 2 or RENDER_PROCS < 2:
+        return {}
+    chunks = [jobs[k::RENDER_PROCS] for k in range(RENDER_PROCS)]
+
+    def run(chunk: list[dict]) -> dict:
+        if not chunk:
+            return {}
+        try:
+            done = subprocess.run([sys.executable, "-m", "app.services.documents.render_worker", path, json.dumps(chunk)],
+                                  capture_output=True, text=True, timeout=900)
+            return json.loads(done.stdout.strip().splitlines()[-1]) if done.returncode == 0 and done.stdout.strip() else {}
+        except (OSError, subprocess.SubprocessError, ValueError):
+            log.warning("A parallel page render failed; those pages are rendered one by one")
+            return {}
+
+    merged: dict[int, tuple[int, int, float]] = {}
+    with ThreadPoolExecutor(RENDER_PROCS) as pool:
+        for part in pool.map(run, chunks):
+            merged.update({int(k): (v[0], v[1], v[2]) for k, v in part.items()})
+    return merged
+
+
 def _start_context_capture(db, plan: PlanFile, document: fitz.Document) -> bool:
     file_id = plan.id
     try:
@@ -226,7 +259,17 @@ def process_file(file_id: str) -> None:
             f.page_count = doc.page_count
             db.commit()
             capture_context = _start_context_capture(db, f, doc)
+            planned: dict[int, str] = {}
+            rendered: dict[int, tuple[int, int, float]] = {}
             for i, page in enumerate(doc):
+                if i % RENDER_BATCH == 0:
+                    have = {x for (x,) in db.query(Sheet.page_index).filter(Sheet.file_id == file_id)}
+                    batch = [k for k in range(i, min(i + RENDER_BATCH, doc.page_count)) if k not in have]
+                    planned = {k: uid() for k in batch}
+                    rendered = _prerender(f.path, [{"index": k, "image": os.path.join(out_dir, f"{sid}.png"),
+                                                    "thumb": os.path.join(out_dir, f"{sid}_thumb.png"),
+                                                    "max_px": settings.max_render_px, "dpi": settings.render_dpi}
+                                                   for k, sid in planned.items()])
                 f = db.query(PlanFile).filter_by(id=file_id).populate_existing().with_for_update().one_or_none()
                 if f is None:
                     return
@@ -242,11 +285,14 @@ def process_file(file_id: str) -> None:
                     if capture_context:
                         capture_context = _save_rendered_context(db, page, existing, None)
                     continue
-                sid = uid()
+                sid = planned.get(i) or uid()
                 img = os.path.join(out_dir, f"{sid}.png")
                 thumb = os.path.join(out_dir, f"{sid}_thumb.png")
-                width, height, dpi = _render(page, img, settings.max_render_px, settings.render_dpi)
-                _render(page, thumb, THUMB_PX, 1000)
+                if i in rendered and os.path.isfile(img) and os.path.isfile(thumb):
+                    width, height, dpi = rendered[i]
+                else:
+                    width, height, dpi = _render(page, img, settings.max_render_px, settings.render_dpi)
+                    _render(page, thumb, THUMB_PX, 1000)
 
                 number, title = guess_sheet_info(page)
                 text = page_text(page)

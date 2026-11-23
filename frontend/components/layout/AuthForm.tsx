@@ -3,58 +3,53 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Logo } from "@/components/layout/AppShell";
+import PlanMotion from "@/components/layout/PlanMotion";
 import { api } from "@/lib/api";
 import type { User } from "@/lib/types";
 
-/** A floor plan in cyanotype: walls, door swings and one wall run being measured. */
-function PlanArt() {
-  const W = "#9fbbd4";
-  return (
-    <svg className="plan" viewBox="96 100 628 490" preserveAspectRatio="xMidYMid meet" aria-hidden>
-      <g fill="none" stroke={W} strokeWidth="7" strokeLinejoin="miter">
-        <path d="M120 120H700V520H120Z" />
-        <path d="M120 300H330M380 300H460M510 300H700" />
-        <path d="M120 360H230M280 360H520M570 360H700" />
-        <path d="M330 120V300M520 120V300M300 360V520M500 360V520" />
-      </g>
-      <g fill="none" stroke={W} strokeWidth="1.5" opacity=".8">
-        <path d="M330 300A50 50 0 0 0 380 250M380 300V250" />
-        <path d="M460 300A50 50 0 0 0 510 250M510 300V250" />
-        <path d="M230 360A50 50 0 0 1 280 410M280 360V410" />
-        <path d="M520 360A50 50 0 0 1 570 410M570 360V410" />
-      </g>
-      <g fill="#c9dbea" fontSize="13" fontFamily="inherit" opacity=".9">
-        <text x="190" y="215">Office 101</text>
-        <text x="390" y="215">Conf 102</text>
-        <text x="575" y="215">Office 103</text>
-        <text x="370" y="335">Corridor</text>
-        <text x="170" y="450">Office 111</text>
-        <text x="375" y="450">Office 112</text>
-        <text x="565" y="450">Storage</text>
-      </g>
-      {/* the wall run being taken off */}
-      <path d="M120 520H700" stroke="#f2c230" strokeWidth="7" />
-      <g stroke="#f2c230" strokeWidth="1.5">
-        <path d="M120 560H700M120 548v24M700 548v24" />
-      </g>
-      <rect x="352" y="546" width="96" height="28" rx="3" fill="#f2c230" />
-      <text x="400" y="565" textAnchor="middle" fill="#17222c" fontSize="14" fontWeight="650" fontFamily="inherit">58&apos;-0&quot; LF</text>
-      <circle cx="120" cy="520" r="7" fill="#fff" stroke="#f2c230" strokeWidth="2.5" />
-      <circle cx="700" cy="520" r="7" fill="#fff" stroke="#f2c230" strokeWidth="2.5" />
-    </svg>
-  );
-}
+type Mode = "login" | "register" | "forgot" | "reset";
 
-export default function AuthForm({ mode }: { mode: "login" | "register" }) {
+export default function AuthForm({ mode }: { mode: Mode }) {
   const [form, setForm] = useState({ email: "", password: "", name: "", company: "" });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [again, setAgain] = useState("");
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setForm({ ...form, [k]: e.target.value });
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
+    setNotice("");
+    if (mode === "forgot") {
+      setBusy(true);
+      try {
+        const reply = await api<{ message: string }>("/auth/forgot-password", { body: { email: form.email } });
+        setNotice(reply.message);
+      } catch (err) {
+        setError((err as Error).message);
+      }
+      setBusy(false);
+      return;
+    }
+    if (mode === "reset") {
+      if (form.password !== again) {
+        setError("The two passwords are not the same.");
+        return;
+      }
+      const token = new URLSearchParams(window.location.search).get("token") || "";
+      setBusy(true);
+      try {
+        const reply = await api<{ message: string }>("/auth/reset-password", { body: { token, password: form.password } });
+        setNotice(reply.message);
+        setTimeout(() => { window.location.href = "/login"; }, 1800);
+      } catch (err) {
+        setError((err as Error).message);
+        setBusy(false);
+      }
+      return;
+    }
     setBusy(true);
     try {
       const body = mode === "login" ? { email: form.email, password: form.password } : form;
@@ -70,7 +65,7 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
     <div className="auth">
       <section className="auth-art">
         <div className="brand"><Logo size={28} /> Drywall Takeoff</div>
-        <PlanArt />
+        <PlanMotion />
         <div className="lede">
           <h2>From plan set to board count before lunch.</h2>
           <p>Upload the PDFs, let it find walls, rooms and doors, check what it found, and export the material list.</p>
@@ -79,9 +74,12 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
       <section className="auth-form">
         <form onSubmit={submit}>
           <div>
-            <h1>{mode === "login" ? "Log in" : "Create your account"}</h1>
+            <h1>{mode === "login" ? "Log in" : mode === "forgot" ? "Forgot your password?" : mode === "reset" ? "Choose a new password" : "Create your account"}</h1>
             <p className="muted small" style={{ marginTop: 6 }}>
-              {mode === "login" ? "Pick up where you left off." : "One account per company. Invite your estimators later."}
+              {mode === "login" ? "Pick up where you left off."
+                : mode === "forgot" ? "Type your email. We send you a link to choose a new password."
+                : mode === "reset" ? "Use at least 8 characters."
+                : "One account per company. Add the people of a project when you create it."}
             </p>
           </div>
           {mode === "register" && (
@@ -90,19 +88,35 @@ export default function AuthForm({ mode }: { mode: "login" | "register" }) {
               <label className="field">Company<input required value={form.company} onChange={set("company")} autoComplete="organization" /></label>
             </>
           )}
-          <label className="field">Work email<input type="email" required value={form.email} onChange={set("email")} autoComplete="email" /></label>
-          <label className="field">
-            Password
-            <input type="password" required minLength={mode === "register" ? 8 : 1} value={form.password}
-              onChange={set("password")} autoComplete={mode === "login" ? "current-password" : "new-password"} />
-            {mode === "register" && <span className="xs faint">At least 8 characters.</span>}
-          </label>
+          {mode !== "reset" && (
+            <label className="field">Work email<input type="email" required value={form.email} onChange={set("email")} autoComplete="email" /></label>
+          )}
+          {mode !== "forgot" && (
+            <label className="field">
+              {mode === "reset" ? "New password" : "Password"}
+              <input type="password" required minLength={mode === "register" || mode === "reset" ? 8 : 1} value={form.password}
+                onChange={set("password")} autoComplete={mode === "login" ? "current-password" : "new-password"} />
+              {mode === "register" && <span className="xs faint">At least 8 characters.</span>}
+            </label>
+          )}
+          {mode === "reset" && (
+            <label className="field">Type it again
+              <input type="password" required minLength={8} value={again} onChange={(e) => setAgain(e.target.value)} autoComplete="new-password" />
+            </label>
+          )}
+          {mode === "login" && <p className="small" style={{ margin: 0 }}><Link href="/forgot-password">Forgot password?</Link></p>}
           {error && <div className="error" role="alert">{error}</div>}
+          {notice && <div className="notice" role="status">{notice}</div>}
           <button className="primary" disabled={busy}>
-            {busy ? (mode === "login" ? "Logging in..." : "Creating account...") : mode === "login" ? "Log in" : "Create account"}
+            {mode === "login" ? (busy ? "Logging in..." : "Log in")
+              : mode === "forgot" ? (busy ? "Sending..." : "Send me the link")
+              : mode === "reset" ? (busy ? "Saving..." : "Save new password")
+              : busy ? "Creating account..." : "Create account"}
           </button>
           <p className="small muted" style={{ margin: 0 }}>
-            {mode === "login" ? <>New here? <Link href="/register">Create an account</Link></> : <>Already have an account? <Link href="/login">Log in</Link></>}
+            {mode === "login" ? <>New here? <Link href="/register">Create an account</Link></>
+              : mode === "register" ? <>Already have an account? <Link href="/login">Log in</Link></>
+              : <><Link href="/login">Back to log in</Link></>}
           </p>
         </form>
       </section>

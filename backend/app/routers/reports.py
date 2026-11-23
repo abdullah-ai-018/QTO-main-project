@@ -25,18 +25,23 @@ def _load(db: Session, project_id: str):
     return classes, items, ppf
 
 
+def _heights(db: Session, project_id: str) -> dict[str, float | None]:
+    """The wall height saved for each floor plan, so a wall's area uses the height of the floor it was traced on."""
+    return {sid: v for sid, v in db.query(Sheet.id, Sheet.wall_height_ft).filter(Sheet.project_id == project_id)}
+
+
 @router.get("/projects/{project_id}/summary")
 def project_summary(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     p = get_project(db, project_id, user)
     classes, items, ppf = _load(db, p.id)
-    return summarize(classes, items, p.settings or {}, ppf)
+    return summarize(classes, items, p.settings or {}, ppf, _heights(db, p.id))
 
 
 @router.get("/projects/{project_id}/export.xlsx")
 def export_xlsx(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     p = get_project(db, project_id, user)
     classes, items, ppf = _load(db, p.id)
-    summary = summarize(classes, items, p.settings or {}, ppf)
+    summary = summarize(classes, items, p.settings or {}, ppf, _heights(db, p.id))
 
     sheets = {s.id: s for s in db.query(Sheet).filter(Sheet.project_id == p.id)}
     cmap = {c.id: c for c in classes}
@@ -70,7 +75,7 @@ def export_csv(project_id: str, db: Session = Depends(get_db), user: User = Depe
     """One row per condition with its quantity and materials, for estimating software."""
     p = get_project(db, project_id, user)
     classes, items, ppf = _load(db, p.id)
-    summary = summarize(classes, items, p.settings or {}, ppf)
+    summary = summarize(classes, items, p.settings or {}, ppf, _heights(db, p.id))
     buf = io.StringIO()
     w = csv.writer(buf)
     w.writerow([h for h, _ in CSV_COLUMNS])

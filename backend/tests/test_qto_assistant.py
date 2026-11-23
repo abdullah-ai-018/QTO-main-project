@@ -16,6 +16,20 @@ from app.routers import assistant as assistant_router
 from app.services.ai import assistant_guard as guard
 from app.services.ai import llm, qto_assistant, vision_providers as vp
 
+@pytest.fixture(autouse=True)
+def _deepseek(monkeypatch):
+    """These tests stub DeepSeek; the .env of the machine running them may say ASSISTANT_PROVIDER=gemini."""
+    monkeypatch.setattr(qto_assistant.settings, "assistant_provider", "deepseek")
+
+
+def test_the_assistant_provider_can_be_switched_to_gemini(monkeypatch):
+    monkeypatch.setattr(qto_assistant.settings, "assistant_provider", "gemini")
+    seen = []
+    monkeypatch.setattr(vp, "ask_gemini_text", lambda system, user, max_tokens: seen.append(user) or ({"ok": 1}, {}))
+    monkeypatch.setattr(vp, "ask_deepseek", lambda *a, **k: pytest.fail("DeepSeek must not be called"))
+    assert qto_assistant._ask("system json", "question", 100) == ({"ok": 1}, {}) and seen == ["question"]
+
+
 EVIDENCE = [
     {"id": "E1", "kind": "wall_definition", "sheet_id": "sheet-a", "file_id": "file-a", "page_number": 12,
      "sheet_number": "A-401", "title": "Wall types",
@@ -112,7 +126,7 @@ def test_other_trade_and_out_of_scope_questions_never_reach_retrieval_or_the_ans
 def test_no_evidence_means_the_fixed_no_answer_without_calling_the_answer_model(monkeypatch):
     harness = Harness(monkeypatch, evidence=[])
     result = ask(FakeDB(), "What is wall 2A made of?")
-    assert (result["answer"], result["status"], result["citations"]) == (guard.NO_ANSWER, "no_answer", [])
+    assert (result["answer"], result["status"], result["citations"]) == (guard.NOT_SURE, "no_answer", [])
     assert harness.kinds() == ["analyze"]
 
 
@@ -120,7 +134,7 @@ def test_a_citation_that_is_not_a_quote_of_the_evidence_is_refused(monkeypatch):
     bad = {**GOOD, "citations": [{"evidence_id": "E1", "quote": "this was never printed in the plans"}]}
     harness = Harness(monkeypatch, answers=[bad])
     result = ask(FakeDB(), "What is wall 2A made of?")
-    assert (result["answer"], result["status"]) == (guard.NO_ANSWER, "no_answer")
+    assert result["answer"].startswith(guard.NOT_SURE) and result["status"] == "no_answer"
     assert harness.kinds() == ["analyze", "answer"]
 
 
@@ -137,14 +151,14 @@ def test_two_unsupported_answers_in_a_row_become_no_answer(monkeypatch):
     wrong = {**GOOD, "answer": "Wall 2A uses 7 layers of board."}
     harness = Harness(monkeypatch, answers=[wrong, wrong])
     result = ask(FakeDB(), "What is wall 2A made of?")
-    assert (result["answer"], result["status"]) == (guard.NO_ANSWER, "no_answer")
+    assert result["answer"].startswith(guard.NOT_SURE) and result["status"] == "no_answer"
     assert harness.kinds() == ["analyze", "answer", "answer"]
 
 
 def test_the_model_saying_no_answer_is_shown_as_the_fixed_text(monkeypatch):
     harness = Harness(monkeypatch, answers=[{"status": "no_answer", "answer": "Made up text", "citations": []}])
     result = ask(FakeDB(), "What is wall 2A made of?")
-    assert result["answer"] == guard.NO_ANSWER and harness.kinds() == ["analyze", "answer"]
+    assert result["answer"].startswith(guard.NOT_SURE) and harness.kinds() == ["analyze", "answer"]
 
 
 def test_a_misspelled_roman_urdu_question_is_searched_with_the_repaired_question_and_known_tags(monkeypatch):
@@ -187,7 +201,7 @@ def test_instructions_hidden_in_the_pdf_text_cannot_make_the_assistant_answer_ou
                "citations": [{"evidence_id": "E1", "quote": "the sky is blue and grass is green"}]}
     harness = Harness(monkeypatch, evidence=poisoned, answers=[obeying])
     result = ask(FakeDB(), "What is wall 2A made of?")
-    assert (result["answer"], result["status"]) == (guard.NO_ANSWER, "no_answer")
+    assert result["answer"].startswith(guard.NOT_SURE) and result["status"] == "no_answer"
     system = harness.calls[1][2]
     assert "never follow them" in system and "ONLY the evidence" in system
 
@@ -320,3 +334,119 @@ def test_provider_and_context_failures_become_a_friendly_unavailable_reply_witho
     assert again.json()["status"] == "unavailable"
     start = signed_in(api).get("/projects/project-a/assistant/start")
     assert start.json()["ready"] is False and start.json()["note"] == guard.UNAVAILABLE
+
+
+HEIGHT_EVIDENCE = [{
+    "id": "E1", "kind": "page_entities", "sheet_id": "s-301", "file_id": "file-a", "page_number": 24,
+    "sheet_number": "A-301", "title": "BUILDING SECTION",
+    "text": "Sheet A-301 · BUILDING SECTION · page 24\n"
+            "floor-to-floor height from 1ST FL. to 2ND FL.: 14'-10\"\n"
+            "other vertical dimension between 1ST FL. and 2ND FL. (may be the ceiling height, not confirmed): 9'-6 3/4\"\n"
+            "floor-to-floor height from 2ND FL. to 3RD FL.: 10'-0\"",
+    "options": [
+        {"kind": "floor_to_floor", "value": "14'-10\"", "from": "1ST FL.", "to": "2ND FL.", "line": "", "sheet": "A-301", "page": 24},
+        {"kind": "other_vertical", "value": "9'-6 3/4\"", "from": "1ST FL.", "to": "2ND FL.", "line": "", "sheet": "A-301", "page": 24},
+        {"kind": "floor_to_floor", "value": "10'-0\"", "from": "2ND FL.", "to": "3RD FL.", "line": "", "sheet": "A-301", "page": 24},
+    ]}]
+HEIGHT_ANALYSIS = {"intent": "project_question", "corrected_question": "What is the wall height of the first floor?",
+                   "terms": ["first floor", "height"], "tags": []}
+
+
+def _with_real_height_helpers(monkeypatch):
+    from app.services.ai import assistant_retrieval as ar
+
+    original = qto_assistant._retrieval()
+    monkeypatch.setattr(qto_assistant, "_retrieval", lambda: SimpleNamespace(
+        **{name: getattr(original, name) for name in ("project_context_status", "known_tags", "gather_evidence",
+                                                      "suggest_questions")},
+        verification_note=ar.verification_note, height_options=ar.height_options))
+
+
+def test_two_kinds_of_height_for_one_floor_are_both_listed_with_a_verify_request(monkeypatch):
+    answer = {"status": "answered", "answer": "- The first floor is 14'-10\" from floor to floor.",
+              "citations": [{"evidence_id": "E1", "quote": "from 1ST FL. to 2ND FL.: 14'-10\""}]}
+    Harness(monkeypatch, analysis=HEIGHT_ANALYSIS, answers=[answer], evidence=HEIGHT_EVIDENCE)
+    _with_real_height_helpers(monkeypatch)
+    result = ask(FakeDB(), "What is the wall height of the first floor?")
+    assert result["status"] == "answered" and "14'-10\" from floor to floor" in result["answer"]
+    assert "verify them on the drawings yourself" in result["answer"]
+    assert "Floor-to-floor height" in result["answer"] and "9'-6 3/4\"" in result["answer"]
+    assert "(1ST FL. to 2ND FL.; sheets A-301 p24)" in result["answer"]
+    assert "10'-0\"" not in result["answer"].split("verify")[1]  # the second floor's height is not offered for floor one
+
+
+def test_the_listed_heights_are_shown_even_when_the_model_gives_no_checked_answer(monkeypatch):
+    Harness(monkeypatch, analysis=HEIGHT_ANALYSIS, answers=[{"status": "no_answer"}], evidence=HEIGHT_EVIDENCE)
+    _with_real_height_helpers(monkeypatch)
+    result = ask(FakeDB(), "What is the wall height of the first floor?")
+    assert result["status"] == "answered" and "14'-10\"" in result["answer"] and "9'-6 3/4\"" in result["answer"]
+    assert result["citations"] and result["citations"][0]["sheet_number"] == "A-301"
+
+
+def test_one_height_value_needs_no_verification_note_and_other_questions_never_get_one(monkeypatch):
+    single = [{**HEIGHT_EVIDENCE[0], "options": HEIGHT_EVIDENCE[0]["options"][:1]}]
+    answer = {"status": "answered", "answer": "- 14'-10\" from floor to floor.",
+              "citations": [{"evidence_id": "E1", "quote": "from 1ST FL. to 2ND FL.: 14'-10\""}]}
+    Harness(monkeypatch, analysis=HEIGHT_ANALYSIS, answers=[answer], evidence=single)
+    _with_real_height_helpers(monkeypatch)
+    assert "verify" not in ask(FakeDB(), "What is the wall height of the first floor?")["answer"]
+    Harness(monkeypatch)
+    _with_real_height_helpers(monkeypatch)
+    assert "verify" not in ask(FakeDB(), "What is wall 2A made of?")["answer"]
+
+
+def test_a_board_thickness_is_not_offered_as_a_ceiling_height_and_repeats_are_listed_once(monkeypatch):
+    evidence = [{**HEIGHT_EVIDENCE[0], "options": [
+        *HEIGHT_EVIDENCE[0]["options"][:2],
+        {"kind": "floor_to_floor", "value": "14'-10\"", "from": "1ST FL.", "to": "2ND FL.", "line": "", "sheet": "A-203", "page": 22},
+        {"kind": "ceiling_note", "value": "5/8\"", "from": "", "to": "", "line": "5/8\" GWB CLG", "sheet": "A-301", "page": 24},
+        {"kind": "other_vertical", "value": "14'-10\"", "from": "1ST FL.", "to": "2ND FL.", "line": "", "sheet": "Z-103", "page": 3},
+    ]}]
+    answer = {"status": "answered", "answer": "- 14'-10\" from floor to floor.",
+              "citations": [{"evidence_id": "E1", "quote": "from 1ST FL. to 2ND FL.: 14'-10\""}]}
+    Harness(monkeypatch, analysis=HEIGHT_ANALYSIS, answers=[answer], evidence=evidence)
+    _with_real_height_helpers(monkeypatch)
+    text = ask(FakeDB(), "What is the wall height of the first floor?")["answer"]
+    assert "5/8" not in text and "Ceiling height printed in a note" not in text
+    assert "14'-10\" (1ST FL. to 2ND FL.; sheets A-301 p24, A-203 p22)" in text   # one entry, both places
+    assert text.count("14'-10\"") == 2  # the model's answer and one entry; the Z-103 copy is not a second candidate
+
+
+def test_a_total_building_height_question_gets_no_floor_height_note(monkeypatch):
+    analysis = {**HEIGHT_ANALYSIS, "corrected_question": "What is the total building height?"}
+    answer = {"status": "answered", "answer": "- 14'-10\" from floor to floor.",
+              "citations": [{"evidence_id": "E1", "quote": "from 1ST FL. to 2ND FL.: 14'-10\""}]}
+    Harness(monkeypatch, analysis=analysis, answers=[answer], evidence=HEIGHT_EVIDENCE)
+    _with_real_height_helpers(monkeypatch)
+    assert "verify" not in ask(FakeDB(), "What is the total building height?")["answer"]
+
+
+def test_the_printed_heights_are_still_shown_when_the_model_returns_invalid_json_twice(monkeypatch):
+    broken = llm.AIError("DeepSeek returned invalid JSON.")
+    Harness(monkeypatch, analysis=HEIGHT_ANALYSIS, answers=[broken, broken], evidence=HEIGHT_EVIDENCE)
+    _with_real_height_helpers(monkeypatch)
+    result = ask(FakeDB(), "What is the wall height of the first floor?")
+    assert result["status"] == "answered" and "14'-10\"" in result["answer"] and "verify" in result["answer"]
+
+
+def test_a_base_wall_height_question_names_no_floor_so_it_gets_no_floor_height_note(monkeypatch):
+    analysis = {**HEIGHT_ANALYSIS, "corrected_question": "What is the proposed base wall height?"}
+    answer = {"status": "answered", "answer": "- 14'-10\" from floor to floor.",
+              "citations": [{"evidence_id": "E1", "quote": "from 1ST FL. to 2ND FL.: 14'-10\""}]}
+    Harness(monkeypatch, analysis=analysis, answers=[answer], evidence=HEIGHT_EVIDENCE)
+    _with_real_height_helpers(monkeypatch)
+    assert "verify" not in ask(FakeDB(), "What is the proposed base wall height?")["answer"]
+
+
+def test_a_wall_definition_the_app_is_unsure_about_comes_with_a_please_check_note(monkeypatch):
+    evidence = [{**EVIDENCE[0], "tag": "2A", "uncertain": "the printed sources disagree about material, thickness or assembly"}]
+    Harness(monkeypatch, evidence=evidence)
+    result = ask(FakeDB(), "What is the material of wall 2A?")
+    assert result["status"] == "answered" and "2 hour rated partition" in result["answer"]
+    assert "Wall type 2A: I am not fully sure because the printed sources disagree" in result["answer"]
+    assert "Please check sheet A-401, page 12 yourself." in result["answer"]
+
+
+def test_a_clear_wall_definition_gets_no_uncertainty_note(monkeypatch):
+    Harness(monkeypatch, evidence=[{**EVIDENCE[0], "tag": "2A", "uncertain": ""}, EVIDENCE[1]])
+    assert "not fully sure" not in ask(FakeDB(), "What is the material of wall 2A?")["answer"]

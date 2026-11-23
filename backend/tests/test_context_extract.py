@@ -208,3 +208,159 @@ def test_render_commits_context_to_a_separate_database_page_by_page(tmp_path, mo
         page = context.get(context_models.ContextPage, saved[1])
         assert page.status == "ready" and "Embedded image note" in page.full_text
     assert ocr_calls == [(ocr_image, True)]
+
+
+def _grid_page(pdf_file, rows):
+    page = pdf_file.new_page(width=900, height=700)
+    page.insert_text((40, 40), "WALL TYPE SCHEDULE")
+    for r, row in enumerate(rows):
+        for c, cell in enumerate(row):
+            rect = fitz.Rect(40 + c * 150, 60 + r * 30, 190 + c * 150, 90 + r * 30)
+            page.draw_rect(rect)
+            page.insert_text((rect.x0 + 5, rect.y0 + 20), cell, fontsize=9)
+    return page
+
+
+def test_heights_elevations_fire_ratings_and_tables_are_saved_with_their_source_lines():
+    with fitz.open() as pdf_file:
+        page = _grid_page(pdf_file, [["TYPE", "HEIGHT", "RATING"], ["A1", "9'-0\" A.F.F.", "1 HR"], ["B2", "12'-0\"", "2 HR"]])
+        page.insert_text((40, 300), "CLG HT 9'-0\" A.F.F.")
+        page.insert_text((40, 320), "EL. 76.04")
+        payload = extract.extract_page_context(page, _sheet())
+
+    kinds = {entry["kind"] for entry in payload["entities"]}
+    assert {"height", "elevation", "fire_rating", "table"} <= kinds
+    height = next(e for e in payload["entities"] if e["kind"] == "height" and "CLG" in e["metadata"]["line"])
+    assert height["value"].startswith("9'-0") and payload["texts"][height["text_index"]]["box"] == height["box"]
+    rows = [row for row in payload["texts"] if row.get("kind") == "table_row"]
+    assert [row["text"] for row in rows][1] == "A1 | 9'-0\" A.F.F. | 1 HR"
+    table = next(e for e in payload["entities"] if e["kind"] == "table")
+    assert table["metadata"]["header"] == ["TYPE", "HEIGHT", "RATING"]
+    assert payload["metadata"]["extractor_version"] == extract.EXTRACTOR_VERSION
+
+
+def test_a_drawing_page_whose_text_is_outlined_runs_ocr_on_its_own(monkeypatch):
+    with fitz.open() as pdf_file:
+        page = pdf_file.new_page(width=1000, height=800)
+        page.insert_text((40, 40), "A-101")
+        for index in range(900):  # text converted to curves leaves a big drawing and almost no text layer
+            page.draw_line((10 + index % 90, 100 + index // 2), (30 + index % 90, 110 + index // 2))
+        calls = []
+
+        def run(image_path, run=True, *, retry_empty=False):
+            calls.append(run)
+            return [{"text": "Wall height 9'-0\"", "score": 0.9, "box": [300, 300, 420, 320]}] if run else None
+
+        monkeypatch.setattr(extract, "ocr_enabled", lambda: True)
+        monkeypatch.setattr(extract, "sheet_ocr", run)
+        payload = extract.extract_page_context(page, _sheet(), allow_ocr=True)
+
+    assert calls == [True] and payload["status"] == "ready" and payload["text_source"] == "pdf_and_ocr"
+    assert any(e["kind"] == "height" for e in payload["entities"])
+
+
+def test_a_plain_text_page_is_not_sent_to_ocr(monkeypatch):
+    with fitz.open() as pdf_file:
+        page = pdf_file.new_page()
+        page.insert_text((40, 40), "Cover page")
+        monkeypatch.setattr(extract, "sheet_ocr", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no OCR")))
+        assert extract.extract_page_context(page, _sheet(), allow_ocr=True)["status"] == "ready"
+
+
+def test_ocr_text_inside_a_picture_stays_linked_to_that_picture(monkeypatch):
+    with fitz.open() as pdf_file:
+        page = pdf_file.new_page(width=600, height=800)
+        raster = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 60, 80), False)
+        raster.clear_with(255)
+        page.insert_image(fitz.Rect(0, 0, 600, 800), pixmap=raster)
+        monkeypatch.setattr(extract, "ocr_enabled", lambda: False)
+        payload = extract.extract_page_context(page, _sheet(), ocr_words=[
+            {"text": "Wall type WT-12", "score": 0.9, "box": [20, 20, 110, 49]}])
+
+    assert any(e["kind"] == "image" and e["value"] == "p1-image-1" for e in payload["entities"])
+    link = next(r for r in payload["references"] if r["kind"] == "text_in_image")
+    assert link["target_entity_value"] == "p1-image-1" and payload["texts"][link["text_index"]]["source"] == "ocr"
+
+
+def test_section_marks_link_a_plan_to_its_section_sheet_and_floor_heights_bind_to_their_levels():
+    def text(page, x, y, value, rotate=0):
+        page.insert_text((x, y), value, fontsize=9, rotate=rotate)
+
+    with fitz.open() as pdf_file:
+        plan = pdf_file.new_page(width=1000, height=800)
+        text(plan, 300, 300, "1")
+        text(plan, 300, 312, "A-301")
+        text(plan, 100, 100, "SEE A-501 FOR DETAILS")
+        text(plan, 800, 770, "A-102")  # the plan's own number in its title block is not a link
+        section = pdf_file.new_page(width=1000, height=800)
+        for label, y in (("CELLAR", 700), ("1ST FL.", 500), ("2ND FL.", 300), ("ROOF", 100)):
+            text(section, 100, y, label)
+        for value, y in (("10'-0\"", 620), ("14'-10\"", 420), ("10'-0\"", 220)):
+            text(section, 200, y, value, rotate=90)
+        plan = pdf_file[0]  # a page object is invalidated when another page is added
+        found = extract.extract_page_context(plan, _sheet(width=1000, height=800))
+        sections = extract.extract_page_context(section, _sheet(width=1000, height=800), allow_ocr=False)
+
+    marks = [r for r in found["references"] if r["kind"] == "section_reference"]
+    assert [(r["target_sheet_number"], r["label"]) for r in marks] == [("A-301", "1/A-301")]
+    assert any(r.get("target_sheet_number") == "A-501" for r in found["references"])
+    assert not any(r.get("target_sheet_number") == "A-102" for r in found["references"])
+    heights = [(e["metadata"]["from_level"], e["metadata"]["to_level"], e["value"])
+               for e in sections["entities"] if e["kind"] == "floor_height"]
+    assert heights == [("CELLAR", "1ST FL.", "10'-0\""), ("1ST FL.", "2ND FL.", "14'-10\""), ("2ND FL.", "ROOF", "10'-0\"")]
+
+
+def test_a_second_vertical_dimension_in_a_floor_is_kept_as_a_ceiling_candidate_and_ceiling_notes_are_labelled():
+    def text(page, x, y, value, rotate=0):
+        page.insert_text((x, y), value, fontsize=9, rotate=rotate)
+
+    with fitz.open() as pdf_file:
+        section = pdf_file.new_page(width=1000, height=800)
+        for label, y in (("1ST FL.", 700), ("2ND FL.", 500), ("3RD FL.", 300)):
+            text(section, 100, y, label)
+        for value, y in (("14'-10\"", 620), ("10'-0\"", 420)):
+            text(section, 200, y, value, rotate=90)
+        text(section, 300, 640, "9'-6 3/4\"", rotate=90)   # inside the first floor
+        text(section, 300, 440, "10'-0\"", rotate=90)      # same as the floor-to-floor value: not a new candidate
+        text(section, 300, 590, "3'-0\"", rotate=90)       # a door: too short to be a ceiling height
+        text(section, 500, 100, "CLG HT 9'-0\" A.F.F.")
+        payload = extract.extract_page_context(section, _sheet(width=1000, height=800), allow_ocr=False)
+
+    candidates = [(e["metadata"]["from_level"], e["value"]) for e in payload["entities"] if e["kind"] == "floor_dimension"]
+    assert candidates == [("1ST FL.", "9'-6 3/4\"")]
+    assert [e["value"] for e in payload["entities"] if e["kind"] == "ceiling_height"] == ["9'-0\""]
+
+
+def test_a_stacked_inch_fraction_is_rebuilt_from_its_numerator_and_denominator():
+    with fitz.open() as pdf_file:
+        page = pdf_file.new_page(width=800, height=400)
+        page.insert_text((40, 100), "PROPOSED BUILDING HEIGHT = 84'-103", fontsize=20)
+        page.insert_text((40, 200), "WIDTH 5'-61", fontsize=20)
+        page.insert_text((40, 300), "KEEP 12'-0\" AND 3\" AND 84'-103 ALONE", fontsize=12)
+        words = {w[4]: fitz.Rect(w[:4]) for w in page.get_text("words")}
+        main, narrow = words["84'-103"], words["5'-61"]
+        page.insert_text((main.x1 - 9, main.y1 - 1), '4"', fontsize=9)    # denominator drawn on the numerator's end
+        page.insert_text((narrow.x1 - 9, narrow.y1 - 1), '2"', fontsize=9)
+        payload = extract.extract_page_context(page, _sheet(width=800, height=400), allow_ocr=False)
+
+    lines = [row["text"] for row in payload["texts"]]
+    assert "PROPOSED BUILDING HEIGHT = 84'-10 3/4\"" in lines and "WIDTH 5'-6 1/2\"" in lines
+    assert not any(line in ('4"', '2"') for line in lines)                  # the stray denominators are gone
+    assert "KEEP 12'-0\" AND 3\" AND 84'-103 ALONE" in lines                  # nothing near them: left untouched
+    assert {"84'-10 3/4\"", "5'-6 1/2\""} <= {e["value"] for e in payload["entities"] if e["kind"] == "dimension"}
+
+
+def test_a_dimension_longer_than_one_storey_is_not_taken_as_a_floor_height():
+    def text(page, x, y, value, rotate=0):
+        page.insert_text((x, y), value, fontsize=9, rotate=rotate)
+
+    with fitz.open() as pdf_file:
+        section = pdf_file.new_page(width=1000, height=800)
+        for label, y in (("1ST FL.", 700), ("2ND FL.", 500), ("3RD FL.", 300)):
+            text(section, 100, y, label)
+        text(section, 200, 620, "74'-10 3/4\"", rotate=90)   # the overall height of the building, drawn beside the levels
+        text(section, 200, 420, "10'-0\"", rotate=90)
+        payload = extract.extract_page_context(section, _sheet(width=1000, height=800), allow_ocr=False)
+
+    heights = [(e["metadata"]["from_level"], e["value"]) for e in payload["entities"] if e["kind"] == "floor_height"]
+    assert heights == [("2ND FL.", "10'-0\"")]

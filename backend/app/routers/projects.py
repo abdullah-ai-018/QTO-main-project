@@ -9,7 +9,10 @@ from app.core.auth import get_current_user, require_editor
 from app.core.config import settings
 from app.core.db import get_db
 from app.core.deps import get_project
-from app.models import DEFAULT_PROJECT_SETTINGS, Classification, Project, Sheet, User
+from fastapi import HTTPException
+
+from app.core.auth import hash_password
+from app.models import DEFAULT_PROJECT_SETTINGS, Classification, Project, ProjectMember, Sheet, User
 from app.schemas import ProjectIn, ProjectOut, ProjectPatch
 
 router = APIRouter(tags=["projects"])
@@ -37,23 +40,36 @@ def _out(p: Project, sheet_count: int = 0) -> ProjectOut:
 
 @router.get("/projects", response_model=list[ProjectOut])
 def list_projects(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    counts = dict(
-        db.query(Sheet.project_id, func.count(Sheet.id))
-        .join(Project, Project.id == Sheet.project_id)
-        .filter(Project.org_id == user.org_id)
-        .group_by(Sheet.project_id)
-        .all()
-    )
-    projects = (db.query(Project).filter(Project.org_id == user.org_id)
-                .order_by(Project.updated_at.desc()).all())
+    mine = db.query(Project).filter(Project.org_id == user.org_id)
+    if user.role == "member":
+        mine = mine.filter(Project.id.in_(db.query(ProjectMember.project_id).filter(ProjectMember.user_id == user.id)))
+    projects = mine.order_by(Project.updated_at.desc()).all()
+    ids = [p.id for p in projects]
+    counts = dict(db.query(Sheet.project_id, func.count(Sheet.id)).filter(Sheet.project_id.in_(ids))
+                  .group_by(Sheet.project_id).all()) if ids else {}
     return [_out(p, counts.get(p.id, 0)) for p in projects]
 
 
 @router.post("/projects", response_model=ProjectOut, status_code=201)
 def create_project(body: ProjectIn, db: Session = Depends(get_db), user: User = Depends(require_editor)):
-    p = Project(org_id=user.org_id, settings=dict(DEFAULT_PROJECT_SETTINGS), **body.model_dump())
+    if user.role == "member":
+        raise HTTPException(403, "Only the team that owns the account can create projects")
+    team = body.members
+    emails = [m.email.lower() for m in team]
+    if len(set(emails)) != len(emails):
+        raise HTTPException(400, "The same email is listed twice")
+    taken = [e for e in emails if db.query(User).filter(User.email == e).first()]
+    if taken:
+        raise HTTPException(409, f"Already registered: {', '.join(taken)}. Use a different email for that person.")
+    p = Project(org_id=user.org_id, settings=dict(DEFAULT_PROJECT_SETTINGS), **body.model_dump(exclude={"members"}))
     db.add(p)
     db.flush()
+    for m in team:
+        member = User(org_id=user.org_id, email=m.email.lower(), name=m.name.strip(), role="member",
+                      password_hash=hash_password(m.password))
+        db.add(member)
+        db.flush()
+        db.add(ProjectMember(project_id=p.id, user_id=member.id))
     for i, c in enumerate(DEFAULT_CLASSIFICATIONS):
         db.add(Classification(project_id=p.id, sort_order=i, **c))
     db.commit()
@@ -85,6 +101,8 @@ def update_project(project_id: str, body: ProjectPatch, db: Session = Depends(ge
 def delete_project(project_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)):
     from app.services.context.indexing import remember_context_deletion, request_context_cleanup
 
+    if user.role == "member":
+        raise HTTPException(403, "Only the team that owns the account can delete a project")
     p = get_project(db, project_id, user)
     remember_context_deletion(db, "project", project_id)
     db.delete(p)

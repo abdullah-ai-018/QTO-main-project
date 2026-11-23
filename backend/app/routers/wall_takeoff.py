@@ -1,0 +1,243 @@
+"""Wall runs: the estimator traces a wall and names its legend type; the app records and counts it."""
+
+from datetime import datetime, timezone
+
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.core.auth import get_current_user, require_editor
+from app.core.db import get_db
+from app.core.deps import get_item, get_project, get_sheet
+from app.models import Classification, TakeoffItem, User
+from app.schemas import ClassificationOut, ItemOut, Point
+from app.services.ai import wall_workflow
+from app.services.ai.wall_pipeline_providers import tag_key
+from app.services.takeoff import wall_runs
+from app.services.takeoff.materials import build_of
+from app.services.takeoff.geometry import compute_quantity, validate_points
+
+router = APIRouter(tags=["wall-takeoff"])
+
+
+class CustomTypeIn(BaseModel):
+    description: str | None = Field(default=None, max_length=300)
+
+
+class WallRunIn(BaseModel):
+    tag: str = Field(min_length=1, max_length=30)
+    color: str | None = None
+    points: list[Point] = Field(min_length=2, max_length=5000)
+    # A wall type the legend does not have: the estimator names it here (and may describe it).
+    custom: CustomTypeIn | None = None
+
+
+class SideIn(BaseModel):
+    name: str = Field(default="", max_length=20)
+    material: str | None = Field(default=None, max_length=80)
+    layers: int = Field(default=0, ge=0, le=6)
+
+
+class BuildIn(BaseModel):
+    sides: list[SideIn] = Field(min_length=1, max_length=2)
+    include_framing: bool = True
+    stud_spacing_in: float = Field(default=16.0, gt=0, le=48)
+    scope: Literal["type", "run"] = "type"  # every wall of this type, or only this wall
+
+
+class TagColorIn(BaseModel):
+    color: str
+
+
+def _color(value: str | None) -> str | None:
+    if value is not None and not wall_runs.HEX_COLOR.match(value):
+        raise HTTPException(400, "A colour looks like #16a34a")
+    return value
+
+
+def _catalog_entry(db: Session, sheet, tag: str) -> dict | None:
+    return next((e for e in wall_workflow.catalog(db, sheet) if tag_key(e["tag"]) == tag_key(tag)), None)
+
+
+@router.get("/sheets/{sheet_id}/wall-takeoff")
+def wall_takeoff(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """The legend wall types to pick from (with the colour already chosen for each), the palette, and the running totals."""
+    sheet = get_sheet(db, sheet_id, user)
+    project = get_project(db, sheet.project_id, user)
+    tags, legend = [], set()
+    for entry in wall_workflow.catalog(db, sheet):
+        legend.add(tag_key(entry["tag"]))
+        condition = wall_runs.find_condition(db, sheet.project_id, entry["tag"])
+        tags.append({"tag": entry["tag"], "description": entry.get("description"), "category": entry.get("category"),
+                     "material": entry.get("material"), "color": condition.color if condition else None,
+                     "requires_review": bool(entry.get("requires_review")), "custom": False})
+    for condition in db.query(Classification).filter(Classification.project_id == sheet.project_id,
+                                                     Classification.kind == "linear", Classification.source == "manual"):
+        if condition.tag and tag_key(condition.tag) not in legend:  # a wall type the estimator added earlier
+            tags.append({"tag": condition.tag, "description": condition.notes or None, "category": None, "material": None,
+                         "color": condition.color, "requires_review": False, "custom": True})
+    return {"palette": list(wall_runs.PALETTE), "tags": tags, **wall_runs.sheet_takeoff(db, sheet, project.settings or {})}
+
+
+@router.post("/sheets/{sheet_id}/wall-runs", status_code=201)
+def create_wall_run(sheet_id: str, body: WallRunIn, db: Session = Depends(get_db), user: User = Depends(require_editor)):
+    sheet = get_sheet(db, sheet_id, user)
+    project = get_project(db, sheet.project_id, user)
+    if not sheet.pixels_per_foot or not sheet.scale_verified:
+        raise HTTPException(409, "Verify this floor plan's scale first.")
+    if not sheet.wall_height_ft:
+        raise HTTPException(409, "Save this floor's wall height first.")
+    error = validate_points("linear", body.points)
+    if error:
+        raise HTTPException(400, error)
+    entry = _catalog_entry(db, sheet, body.tag)
+    existing = wall_runs.find_condition(db, sheet.project_id, body.tag)
+    if entry is None and existing is None and body.custom is None:
+        raise HTTPException(400, f"{body.tag} is not a wall type in this project's legend. Add it as your own wall type.")
+    if entry is None and existing is None:
+        entry = {"tag": body.tag.strip(), "description": (body.custom.description or "").strip()}
+        condition = wall_runs.ensure_condition(db, sheet.project_id, entry, _color(body.color), source="manual")
+    else:
+        condition = wall_runs.ensure_condition(db, sheet.project_id, entry or {"tag": existing.tag}, _color(body.color))
+    now = datetime.now(timezone.utc).isoformat()
+    item = TakeoffItem(
+        sheet_id=sheet.id, classification_id=condition.id, kind="linear", points=body.points, created_by=user.id,
+        quantity=compute_quantity("linear", body.points, sheet.pixels_per_foot),
+        evidence={"source": "manual", "kind": "wall_run", "tag": condition.tag, "floor_height_ft": sheet.wall_height_ft,
+                  "approved_by": user.email, "approved_at": now,
+                  "history": [{"at": now, "by": user.email, "action": f"traced as wall type {condition.tag}"}]})
+    db.add(item)
+    db.commit()
+    return {"item": ItemOut.model_validate(item), "classification": ClassificationOut.model_validate(condition),
+            "takeoff": wall_runs.sheet_takeoff(db, sheet, project.settings or {})}
+
+
+@router.patch("/projects/{project_id}/wall-tags/{tag}/color", response_model=ClassificationOut)
+def set_tag_color(project_id: str, tag: str, body: TagColorIn, db: Session = Depends(get_db),
+                  user: User = Depends(require_editor)):
+    """Change the colour remembered for a wall type; every wall already traced as that type takes the new colour."""
+    get_project(db, project_id, user)
+    condition = wall_runs.find_condition(db, project_id, tag)
+    if condition is None:
+        raise HTTPException(404, "Trace a wall of this type first")
+    condition.color = _color(body.color)
+    db.commit()
+    return condition
+
+
+@router.put("/items/{item_id}/wall-build")
+def set_wall_build(item_id: str, body: BuildIn, db: Session = Depends(get_db), user: User = Depends(require_editor)):
+    """What goes on each side of a traced wall. The estimator says which materials; the app counts the quantities.
+
+    scope "type" sets it for every wall of this wall type (and clears this wall's own choice); scope "run" sets it for
+    this wall only.
+    """
+    item = get_item(db, item_id, user)
+    if item.kind != "linear" or item.deleted_at:
+        raise HTTPException(400, "Only a traced wall has materials")
+    sheet = get_sheet(db, item.sheet_id, user)
+    project = get_project(db, sheet.project_id, user)
+    condition = db.get(Classification, item.classification_id)
+    sides = [side.model_dump() for side in body.sides]
+    now = datetime.now(timezone.utc).isoformat()
+    evidence = dict(item.evidence or {})
+    face = evidence.get("face")
+    if face:  # one trace of a double wall carries one face only, and only for this wall
+        mine = 0 if face == "A" else 1
+        sides = (sides + [{"name": "Side B", "material": None, "layers": 0}])[:2]
+        sides = [side if n == mine else {**side, "material": None, "layers": 0} for n, side in enumerate(sides)]
+        body = body.model_copy(update={"scope": "run"})
+    build = wall_runs.make_build(sides, body.include_framing, body.stud_spacing_in)
+    if body.scope == "type":
+        wall_runs.apply_build_to_condition(condition, build, user.email, now)
+        evidence.pop("build", None)
+        action = f"materials set for every {condition.tag or condition.name} wall"
+    else:
+        evidence["build"] = build
+        action = "materials set for this wall only"
+    evidence["history"] = [*evidence.get("history", []), {"at": now, "by": user.email, "action": action}]
+    item.evidence = evidence
+    db.commit()
+    return {"item": ItemOut.model_validate(item), "classification": ClassificationOut.model_validate(condition),
+            "takeoff": wall_runs.sheet_takeoff(db, sheet, project.settings or {})}
+
+
+def _twin_of(db: Session, item):
+    return next((x for x in db.query(TakeoffItem).filter(TakeoffItem.sheet_id == item.sheet_id, TakeoffItem.deleted_at.is_(None))
+                 if (x.evidence or {}).get("twin_of") == item.id), None)
+
+
+def _face_build(start: dict, keep: int) -> dict:
+    sides = (start["sides"] + [{"name": "Side B", "material": None, "layers": 0}])[:2]
+    return {"sides": [{**side, "name": f"Side {'AB'[n]}"} if n == keep else {"name": f"Side {'AB'[n]}", "material": None, "layers": 0}
+                      for n, side in enumerate(sides)],
+            "framing": {"include": start["include_framing"], "spacing_in": start["stud_spacing_in"]}}
+
+
+@router.post("/items/{item_id}/double-trace", status_code=201)
+def double_trace(item_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)):
+    """Make a wall two traces, one per face, so each face can have its own materials.
+
+    The first trace keeps side A and carries the wall's length, area and framing; the second (a copy a little way off)
+    carries side B's board only, so nothing is counted twice.
+    """
+    item = get_item(db, item_id, user)
+    if item.kind != "linear" or item.deleted_at or (item.evidence or {}).get("kind") != "wall_run":
+        raise HTTPException(400, "Only a wall traced from the legend can be double-traced")
+    if (item.evidence or {}).get("face"):
+        raise HTTPException(409, "This wall is already double-traced")
+    sheet = get_sheet(db, item.sheet_id, user)
+    project = get_project(db, sheet.project_id, user)
+    condition = db.get(Classification, item.classification_id)
+    start = build_of(item, condition)
+    now = datetime.now(timezone.utc).isoformat()
+    distance = max(0.6 * float(sheet.pixels_per_foot or 0), 10.0)
+    twin = TakeoffItem(
+        sheet_id=sheet.id, classification_id=condition.id, kind="linear", created_by=user.id,
+        points=wall_runs.offset_points(item.points, distance), quantity=item.quantity,
+        evidence={**(item.evidence or {}), "face": "B", "twin_of": item.id, "build": _face_build(start, 1),
+                  "approved_by": user.email, "approved_at": now,
+                  "history": [{"at": now, "by": user.email, "action": "second face of a double-traced wall"}]})
+    evidence = dict(item.evidence or {})
+    evidence.update({"face": "A", "build": _face_build(start, 0)})
+    evidence["history"] = [*evidence.get("history", []), {"at": now, "by": user.email, "action": "double-traced (faces A and B)"}]
+    item.evidence = evidence
+    db.add(twin)
+    db.commit()
+    return {"item": ItemOut.model_validate(item), "twin": ItemOut.model_validate(twin),
+            "classification": ClassificationOut.model_validate(condition),
+            "takeoff": wall_runs.sheet_takeoff(db, sheet, project.settings or {})}
+
+
+@router.delete("/items/{item_id}/double-trace")
+def single_trace(item_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)):
+    """Back to one trace: the second face is removed and the wall keeps both faces' materials."""
+    item = get_item(db, item_id, user)
+    if (item.evidence or {}).get("face") == "B":
+        item = db.get(TakeoffItem, (item.evidence or {}).get("twin_of")) or item
+    evidence = dict(item.evidence or {})
+    if evidence.get("face") != "A":
+        raise HTTPException(409, "This wall is not double-traced")
+    twin = _twin_of(db, item)
+    sheet = get_sheet(db, item.sheet_id, user)
+    project = get_project(db, sheet.project_id, user)
+    condition = db.get(Classification, item.classification_id)
+    build = dict(evidence.get("build") or {})
+    sides = [dict(side) for side in build.get("sides", [])]
+    if twin:
+        other = ((twin.evidence or {}).get("build") or {}).get("sides", [])
+        if len(sides) == 2 and len(other) == 2:
+            sides[1] = other[1]
+        twin.deleted_at = datetime.now(timezone.utc)
+    evidence.pop("face", None)
+    if sides:
+        evidence["build"] = {**build, "sides": sides}
+    evidence["history"] = [*evidence.get("history", []),
+                           {"at": datetime.now(timezone.utc).isoformat(), "by": user.email, "action": "back to a single trace"}]
+    item.evidence = evidence
+    db.commit()
+    return {"item": ItemOut.model_validate(item), "removed": twin.id if twin else None,
+            "classification": ClassificationOut.model_validate(condition),
+            "takeoff": wall_runs.sheet_takeoff(db, sheet, project.settings or {})}

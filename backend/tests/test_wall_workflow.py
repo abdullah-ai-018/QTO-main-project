@@ -1,8 +1,12 @@
 """Offline API/worker integration with real PDF rendering and stubbed provider transports."""
 
+import sys
+import types
+
 import fitz
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from PIL import Image
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -11,8 +15,9 @@ from app import worker
 from app.core import db as db_module
 from app.core.auth import get_current_user
 from app.core.db import Base, get_db
-from app.models import Organization, Project, User, WallInstance
+from app.models import AiRun, Organization, PlanFile, Project, Sheet, User, WallInstance
 from app.routers import ai, files, sheets, walls
+from app.services import ai as ai_package
 from app.services.ai import ai_tasks, llm, tag_locator, wall_pipeline_providers as providers, wall_workflow
 from app.services.documents import pdf_processing
 
@@ -121,7 +126,9 @@ def test_uploaded_pdf_workflow_resumes_and_preserves_detection_and_review(monkey
         assert failed_catalog["error"] == "Jev is temporarily unavailable."
         assert events == [("classify", 1), ("classify", 2), ("classify", 3), ("extract", 1)]
         done_catalog = client.post(f"/files/{file_id}/wall-workflow").json()
-        assert done_catalog["status"] == "done" and events[-1] == ("extract", 1)
+        assert done_catalog["status"] == "done"
+        # The catalog job also marks the tags on every floor plan while the PDF is processed (one Jev call per plan).
+        assert events[-3:] == [("extract", 1), ("identify", (700, 500)), ("identify", (700, 500))]
         schedule, floor, second_floor = done_catalog["pages"]
         assert [row["kind"] for row in done_catalog["pages"]] == ["wall_schedule", "floor_plan", "floor_plan"]
         type_a, type_b = done_catalog["wall_types"]
@@ -151,7 +158,7 @@ def test_uploaded_pdf_workflow_resumes_and_preserves_detection_and_review(monkey
         assert wall["detection_box"] == [70, 117, 310, 145]
         assert len(wall["annotation"]["boundaries"]) == 2
         assert wall["verification"]["status"] == "needs_review" and wall["review_status"] == "pending"
-        assert [value for name, value in events if name == "identify"] == [(700, 500)]
+        assert [value for name, value in events if name == "identify"] == [(700, 500)] * 2  # marked once per plan, not again
         assert client.get(workflow_url).json()["walls"] == complete["walls"]
 
         review_url = f"{sheet_url}/walls/{stable_wall_id}/review"
@@ -172,7 +179,7 @@ def test_uploaded_pdf_workflow_resumes_and_preserves_detection_and_review(monkey
         rescanned = client.post(workflow_url + "/rescan").json()
         assert rescanned["status"] == "done"
         assert rescanned["walls"] == [kept]
-        assert sum(name == "identify" for name, _ in events) == 2
+        assert sum(name == "identify" for name, _ in events) == 3  # the two catalog marks plus this explicit rescan
         assert sum(name == "annotate" for name, _ in events) == 2
 
         other = f"/sheets/{second_floor['sheet_id']}"
@@ -190,3 +197,150 @@ def test_uploaded_pdf_workflow_resumes_and_preserves_detection_and_review(monkey
         assert client.post(review_url, json={"action": "remove"}).status_code == 409
         assert client.post(f"{sheet_url}/detect-doors", json={}).status_code == 404
         assert client.post("/projects/project/ai/sheet-info", json={}).status_code == 404
+
+
+# --- vector geometry annotation -------------------------------------------------------------------------------------
+
+
+def _vector_fixture(monkeypatch, tmp_path, tags):
+    """A vector PDF page with one drawn two-line wall and a diamond tag per entry of `tags` (centre x, leader?)."""
+    settings = wall_workflow.settings
+    monkeypatch.setattr(settings, "ai_mock", False)
+    monkeypatch.setattr(settings, "gemini_api_key", "test-only")
+    monkeypatch.setattr(settings, "ai_daily_budget_usd", 0)
+    path = tmp_path / "vector.pdf"
+    with fitz.open() as document:
+        page = document.new_page(width=700, height=500)
+        for i in range(450):  # enough drawing objects for the page to count as vector
+            x, y = 20 + (i % 30) * 20, 300 + (i // 30) * 10
+            page.draw_line((x, y), (x + 3, y + 5), width=0.3)
+        page.draw_line((70, 140), (310, 140), width=2)
+        page.draw_line((70, 146), (310, 146), width=2)
+        for cx, leader in tags:
+            points = [(cx, 92), (cx + 8, 100), (cx, 108), (cx - 8, 100)]
+            for a, b in zip(points, points[1:] + points[:1]):
+                page.draw_line(a, b, width=0.5)
+            if leader:
+                page.draw_line((cx, 108), (cx, 140), width=0.5)
+        document.save(path)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    db = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)()
+    db.add_all([Organization(id="org", name="Org"), Project(id="project", org_id="org", name="Plans"),
+                PlanFile(id="file", project_id="project", filename="v.pdf", path=str(path), status="ready")])
+    db.flush()
+    sheet = Sheet(id="sheet", project_id="project", file_id="file", page_index=0, image_path="x", thumb_path="x",
+                  width=700, height=500, dpi=72, pixels_per_foot=9, scale_verified=True)
+    run = AiRun(id="run", project_id="project", sheet_id="sheet", kind=wall_workflow.WORKFLOW, status="running",
+                input_tokens=0, output_tokens=0)
+    walls = [WallInstance(id=f"w{i}", sheet_id="sheet", position=i, wall_type={"tag": "A2"},
+                          detection={"tag": "A2", "detection_box": [cx - 8, 92, cx + 8, 108]})
+             for i, (cx, _) in enumerate(tags)]
+    db.add_all([sheet, run, *walls])
+    db.commit()
+    return db, sheet, run, walls
+
+
+def _forbid_gemini_drawing(monkeypatch):
+    def forbidden(*args):
+        raise AssertionError("Gemini drawing must not be called")
+
+    monkeypatch.setattr(providers, "annotate_walls", forbidden)
+
+
+def test_vector_page_walls_are_traced_without_any_ai_call(monkeypatch, tmp_path):
+    db, sheet, run, walls = _vector_fixture(monkeypatch, tmp_path, [(190, True)])
+    _forbid_gemini_drawing(monkeypatch)
+    monkeypatch.setattr(wall_workflow.settings, "gemini_api_key", "")  # not needed when every wall is traced
+    with Image.new("RGB", (700, 500), "white") as image:
+        assert wall_workflow._annotate(run, db, sheet, image, walls)
+    annotation = walls[0].annotation
+    assert annotation["model"] == "vector-geometry" and len(annotation["boundaries"]) == 2
+    assert annotation["method"] == "leader" and annotation["confidence"] >= 0.9 and annotation["processed_at"]
+    assert (run.cost_usd or 0) == 0 and "usage" not in (run.result or {})
+
+
+def test_untraceable_tags_fall_back_to_gemini_only_for_those_walls(monkeypatch, tmp_path):
+    db, sheet, run, walls = _vector_fixture(monkeypatch, tmp_path, [(190, True), (500, False)])
+    asked = []
+
+    def annotate(image, batch):
+        asked.append([wall["id"] for wall in batch])
+        return {wall["id"]: {"boundaries": [[[1, 1], [2, 2]], [[1, 3], [2, 4]]], "centerline": [],
+                             "confidence": .8, "reason": "drawn"} for wall in batch}, {"model": "gemini-x"}
+
+    monkeypatch.setattr(providers, "annotate_walls", annotate)
+    with Image.new("RGB", (700, 500), "white") as image:
+        assert wall_workflow._annotate(run, db, sheet, image, walls)
+    assert asked == [["w1"]]
+    assert walls[0].annotation["model"] == "vector-geometry" and walls[1].annotation["model"] == "gemini-x"
+
+
+def test_scanned_page_uses_gemini_for_every_wall(monkeypatch, tmp_path):
+    db, sheet, run, walls = _vector_fixture(monkeypatch, tmp_path, [(190, True)])
+    from app.services.detection import tag_walls
+
+    monkeypatch.setattr(tag_walls, "is_vector_page", lambda page: False)
+    monkeypatch.setattr(providers, "annotate_walls", lambda image, batch: (
+        {batch[0]["id"]: {"boundaries": [], "centerline": [], "confidence": .5, "reason": "scan"}},
+        {"model": "gemini-x"}))
+    with Image.new("RGB", (700, 500), "white") as image:
+        assert wall_workflow._annotate(run, db, sheet, image, walls)
+    assert walls[0].annotation["model"] == "gemini-x"
+
+
+def _ambiguous(monkeypatch, choice):
+    from app.services.detection import tag_walls
+
+    geometry = {"boundaries": [[[0, 0], [9, 0]], [[0, 5], [9, 5]]], "centerline": [[0, 2], [9, 2]]}
+    other = {"boundaries": [[[0, 20], [9, 20]], [[0, 25], [9, 25]]], "centerline": [[0, 22], [9, 22]]}
+    monkeypatch.setattr(tag_walls, "trace_tags", lambda page, dpi, ppf, tags: {tags[0]["id"]: {
+        **geometry, "confidence": .75, "method": "leader", "reason": "leader", "ambiguous": True,
+        "candidates": [geometry, other]}})
+    stub = types.ModuleType("app.services.ai.wall_choice")
+    stub.choose_wall = choice
+
+    def claude_unavailable(*args):
+        raise llm.AIError("Claude is not available in this test.")
+
+    stub.choose_wall_claude = claude_unavailable
+    monkeypatch.setitem(sys.modules, "app.services.ai.wall_choice", stub)
+    monkeypatch.setattr(ai_package, "wall_choice", stub, raising=False)
+    return other
+
+
+def test_ambiguous_tag_is_resolved_by_the_cheap_choice_call(monkeypatch, tmp_path):
+    db, sheet, run, walls = _vector_fixture(monkeypatch, tmp_path, [(190, True)])
+    calls = []
+
+    def choose(image, box, tag, candidates):
+        calls.append((tag, len(candidates)))
+        return 1, {"model": "gemini-2.5-flash-lite", "input_tokens": 100, "output_tokens": 5}
+
+    other = _ambiguous(monkeypatch, choose)
+    _forbid_gemini_drawing(monkeypatch)
+    with Image.new("RGB", (700, 500), "white") as image:
+        assert wall_workflow._annotate(run, db, sheet, image, walls)
+    assert calls == [("A2", 2)]
+    assert walls[0].annotation["boundaries"] == other["boundaries"]
+    assert walls[0].annotation["model"] == "gemini-2.5-flash-lite"
+    assert run.result["usage"]["gemini"]["calls"] == 1
+
+
+def test_unsure_or_failed_choice_keeps_the_best_guess_for_review(monkeypatch, tmp_path):
+    db, sheet, run, walls = _vector_fixture(monkeypatch, tmp_path, [(190, True)])
+    _ambiguous(monkeypatch, lambda *a: (None, {"model": "gemini-2.5-flash-lite"}))
+    with Image.new("RGB", (700, 500), "white") as image:
+        assert wall_workflow._annotate(run, db, sheet, image, walls)
+    assert walls[0].annotation["confidence"] == 0.3 and len(walls[0].annotation["boundaries"]) == 2
+    assert walls[0].annotation["reason"] == "The model could not tell which wall the tag names."
+
+    def failing(*args):
+        raise llm.AIError("Gemini timed out.")
+
+    walls[0].annotation = None
+    _ambiguous(monkeypatch, failing)
+    with Image.new("RGB", (700, 500), "white") as image:
+        assert wall_workflow._annotate(run, db, sheet, image, walls)
+    assert walls[0].annotation["confidence"] <= 0.3 and "review" in walls[0].annotation["reason"]
+    assert len(walls[0].annotation["boundaries"]) == 2

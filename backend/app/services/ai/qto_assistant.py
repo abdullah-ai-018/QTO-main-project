@@ -1,4 +1,4 @@
-"""QTO Assistant: answers questions from the saved PDF context and from nothing else.
+"""QTO Assistant: answers questions from the saved PDF context and the walls the estimator traced, and from nothing else.
 
 Pipeline: analyze the question (typos, follow-ups, tags, intent) -> gather evidence from the saved context ->
 answer from that evidence only -> verify every citation and number in code. Anything that fails a check becomes
@@ -21,11 +21,13 @@ MAX_KNOWN_TAGS = 300
 MAX_TERMS = 8
 HISTORY_CHARS = 500
 ANALYZE_TOKENS = 600
-ANSWER_TOKENS = 2400  # Long printed notes (fire tests, schedules) must not cut the json reply short.
+# The model's own reasoning counts against this limit: on a full evidence page it used 2,345 of 2,400 tokens and the
+# json reply was cut off (an empty answer). The limit only caps spend; a normal reply is far shorter.
+ANSWER_TOKENS = 6000
 
 ANALYZE_SYSTEM = (
     "You prepare a question for QTO Assistant, a drywall estimating assistant that answers only from the saved "
-    "text of the user's project PDFs. Reply with one json object and nothing else:\n"
+    "text of the user's project PDFs and the walls the estimator traced in the app. Reply with one json object and nothing else:\n"
     '{"intent": "wall_question|summary|project_question|greeting|other_trade|out_of_scope", '
     '"corrected_question": "...", "terms": ["..."], "tags": ["..."]}\n'
     "Rules:\n"
@@ -53,11 +55,18 @@ ANSWER_SYSTEM = (
     "does not contain the answer, return status no_answer. Reply with one json object and nothing else:\n"
     '{"status": "answered|no_answer", "answer": "...", "citations": '
     '[{"evidence_id": "E1", "quote": "words copied exactly from that evidence block"}]}\n'
-    "Every answered reply needs at least one citation. A quote must be copied word for word, 6 to 200 characters."
+    "Every answered reply needs at least one citation. A quote must be copied word for word, 6 to 200 characters. "
+    "A floor has two different heights: floor to floor (to the floor or roof above) and floor to ceiling. When the "
+    "evidence offers more than one candidate value for what was asked, state every candidate with its sheet and page "
+    "and what it measures. Never choose one silently. A traced_walls block holds the walls the estimator traced in the "
+    "app and the quantities the app counted for them: use it for questions about traced walls, lengths, areas, "
+    "materials and totals, and say these come from the estimator's tracing, not from the PDF. Do not mix them up with "
+    "the detected tag marks."
 )
 
 _SUMMARY_WORDS = re.compile(r"\b(summary|summari[sz]e|overview|whole pdf|entire pdf|all sheets|whole project|"
                             r"what is in (?:this|the) pdf)\b", re.I)
+_HEIGHT_QUESTION = re.compile(r"\b(?:heights?|tall|high|ceilings?|clg)\b", re.I)
 _STOPWORDS = {
     "the", "and", "for", "with", "what", "which", "where", "when", "how", "many", "much", "this", "that", "these",
     "those", "are", "was", "were", "has", "have", "does", "did", "can", "you", "your", "tell", "about", "give",
@@ -71,6 +80,8 @@ def _retrieval():
 
 
 def _ask(system: str, user: str, max_tokens: int):
+    if settings.assistant_provider == "gemini":
+        return vp.ask_gemini_text(system, user, max_tokens=max_tokens)
     return vp.ask_deepseek(system, user, max_tokens=max_tokens)
 
 
@@ -228,6 +239,47 @@ def _search_terms(plan: dict) -> list[str]:
     return list(dict.fromkeys([*plan["terms"], *extra]))[:12]
 
 
+def _verification_note(retrieval, question: str, evidence: list[dict]) -> str:
+    """Several height values for a height question: a note listing them all, for the user to verify."""
+    build = getattr(retrieval, "verification_note", None)
+    if build is None or not _HEIGHT_QUESTION.search(question):
+        return ""
+    try:
+        return build(question, evidence)
+    except Exception as exc:  # noqa: BLE001 - the note is extra help and must never break an answer
+        log.warning("Assistant verification note failed (%s)", type(exc).__name__)
+        return ""
+
+
+def _uncertain_note(evidence: list[dict]) -> str:
+    """Wall definitions the app itself is unsure about: say so and send the user to the printed sheet."""
+    seen, lines = set(), []
+    for item in evidence:
+        reason = item.get("uncertain") if item.get("kind") == "wall_definition" else ""
+        key = (item.get("tag"), item.get("sheet_number"), item.get("page_number"))
+        if reason and key not in seen:
+            seen.add(key)
+            where = f"sheet {item.get('sheet_number') or '-'}" + (f", page {item['page_number']}" if item.get("page_number") else "")
+            lines.append(f"- Wall type {item.get('tag')}: I am not fully sure because {reason}. Please check {where} yourself.")
+    return "\n".join(lines[:5])
+
+
+def _option_citations(retrieval, question: str, evidence: list[dict]) -> list[dict]:
+    """One citation per evidence block that holds a listed height, quoting the printed line."""
+    options = retrieval.height_options(question, evidence)
+    citations = []
+    for item in evidence:
+        # A line is quoted only when it holds a listed value of the floor asked about, not the same number elsewhere.
+        pairs = {(option["value"], option["from"]) for option in item.get("options") or []
+                 for kept in options if (kept["value"], kept["from"]) == (option["value"], option["from"])}
+        quote = next((line.strip() for line in str(item.get("text") or "").split("\n")
+                      if 6 <= len(line.strip()) <= 200
+                      and any(value in line and (not level or level in line) for value, level in pairs)), "")
+        if quote:
+            citations.append(_citation(item, quote))
+    return citations[:6]
+
+
 # ---------- public entry points ----------
 def start(db, context, project_id: str, user, sheet_id: str | None) -> dict:
     ready = _ready(_retrieval().project_context_status(db, project_id, context=context))
@@ -262,9 +314,23 @@ def answer(db, context, project_id: str, user, message: str, sheet_id: str | Non
         db, context, project_id, sheet_id=sheet.get("sheet_id"), terms=_search_terms(plan), tags=plan["tags"],
         want_outline=plan["intent"] == "summary", budget_chars=int(_setting("assistant_evidence_chars", 24000)))
     if not evidence:
-        return _reply(guard.NO_ANSWER, "no_answer", suggestions=_suggestions(db, context, project_id, sheet_id, question))
-    verified = answer_from_evidence(plan["corrected_question"], evidence)
+        return _reply(guard.not_sure(), "no_answer", suggestions=_suggestions(db, context, project_id, sheet_id, question))
+    note = _verification_note(retrieval, plan["corrected_question"], evidence)
+    try:
+        verified = answer_from_evidence(plan["corrected_question"], evidence)
+    except llm.AIError:
+        if not note:
+            raise
+        verified = None  # the model failed, but the heights printed on the drawings can still be shown
+    if verified is None and note:
+        # The drawings do hold values, even though the model gave no checked answer: show them, ask for a check.
+        return _reply(note, "answered", _option_citations(retrieval, plan["corrected_question"], evidence),
+                      _suggestions(db, context, project_id, sheet_id, question))
     if verified is None:
-        return _reply(guard.NO_ANSWER, "no_answer", suggestions=_suggestions(db, context, project_id, sheet_id, question))
+        return _reply(guard.not_sure(evidence), "no_answer",
+                      suggestions=_suggestions(db, context, project_id, sheet_id, question))
     text, citations = verified
+    note = "\n\n".join(part for part in (note, _uncertain_note(evidence)) if part)
+    if note:
+        text = f"{text}\n\n{note}"
     return _reply(text, "answered", citations, _suggestions(db, context, project_id, sheet_id, question))

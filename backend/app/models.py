@@ -45,7 +45,29 @@ class User(Base):
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(200), default="")
     password_hash: Mapped[str] = mapped_column(String(255))
-    role: Mapped[str] = mapped_column(String(20), default="owner")  # owner | admin | estimator | viewer
+    # owner | admin | estimator | viewer, or member: a person a project's team added, who sees only that project
+    role: Mapped[str] = mapped_column(String(20), default="owner")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PasswordReset(Base):
+    """A one-time link to choose a new password. Only a hash of the token is kept."""
+    __tablename__ = "password_resets"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ProjectMember(Base):
+    """A person added to one project by its team. They log in with the email and password they were given."""
+    __tablename__ = "project_members"
+    __table_args__ = (UniqueConstraint("project_id", "user_id", name="uq_project_member"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -113,6 +135,9 @@ class Sheet(Base):
     sheet_type: Mapped[str | None] = mapped_column(String(40), nullable=True)
     # Phase 4: user says every wall on this sheet is now in the takeoff, so it can be a training mask.
     walls_complete: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Wall height of this floor plan, in feet, as entered or confirmed by the estimator (often read from the chatbot).
+    wall_height_ft: Mapped[float | None] = mapped_column(Float, nullable=True)
+    wall_height_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -147,6 +172,10 @@ class Classification(Base):
     is_drywall: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     drywall_prob: Mapped[float | None] = mapped_column(Float, nullable=True)
     drywall_proof: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # legend line, model, who, when
+    # What goes on each side of this wall type, as chosen by the estimator:
+    # {"sides": [{"name": "Side A", "material": "5/8\" Type X GWB", "layers": 2}, ...], "framing": {"include": true, "spacing_in": 16}}
+    # None = not chosen: the layers and sides above are used.
+    build: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

@@ -213,7 +213,8 @@ def save_page_context(db: Session, *, document_id: str, page_id: str, page_numbe
             "line_index": item.get("line_index"),
         })
     # Prefer complete OCR/PDF lines for reconstruction, avoiding a duplicate word copy.
-    lines = [item["text"] for item in text_rows if item["kind"] != "word"]
+    # Table rows repeat text that is already a line of the page, so they stay out of the reading copy.
+    lines = [item["text"] for item in text_rows if item["kind"] not in ("word", "table_row")]
     page.full_text = "\n".join(lines or [item["text"] for item in text_rows])
     db.flush()
     _write_asset(db, document_id, page_id, "page_image", image_path)
@@ -310,6 +311,12 @@ def document_summary(db: Session, document_id: str) -> dict | None:
 
 def page_statuses(db: Session, document_id: str) -> dict[str, str]:
     return dict(db.execute(select(ContextPage.id, ContextPage.status).where(ContextPage.document_id == document_id)).all())
+
+
+def stale_pages(db: Session, document_id: str, version: int) -> set[str]:
+    """Pages saved by an older extractor, which would now find more information."""
+    rows = db.execute(select(ContextPage.id, ContextPage.details).where(ContextPage.document_id == document_id))
+    return {page_id for page_id, details in rows if int((details or {}).get("extractor_version") or 0) < version}
 
 
 def _page_categories(db: Session, page_ids: list[str]) -> dict[str, list[dict]]:

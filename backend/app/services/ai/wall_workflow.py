@@ -108,10 +108,17 @@ def catalog(db: Session, sheet: Sheet) -> list[dict]:
     result = []
     for sources in grouped.values():
         preferred = [entry for entry in sources if entry["file_id"] == sheet.file_id] or sources
-        confirmed = [entry for entry in preferred if not entry.get("requires_review")]
+        # A row of the printed legend defines the type. Mentions of the same tag in notes or sections stay listed as
+        # sources, but they cannot make the definition look contradictory.
+        defining = [entry for entry in preferred if entry.get("legend_row") and not entry.get("requires_review")]
+        confirmed = defining or [entry for entry in preferred if not entry.get("requires_review")]
         conflicts = any(len({" ".join(str(entry[field]).casefold().split()) for entry in confirmed if entry.get(field)}) > 1
                         for field in ("material", "thickness", "assembly"))
-        best = max(preferred, key=lambda entry: (not entry.get("requires_review"), entry.get("confidence") or 0))
+        # Among equally trusted legend rows, the one that prints the most (board, studs, thickness) is the definition.
+        detail = lambda entry: sum(bool(entry.get(field)) for field in ("thickness", "assembly")) + len(  # noqa: E731
+            {part.strip().lower() for part in str(entry.get("material") or "").split(",") if part.strip()})
+        best = max(defining or preferred, key=lambda entry: (not entry.get("requires_review"), entry.get("confidence") or 0,
+                                                               detail(entry)))
         result.append({**best, "sources": preferred, "conflicting_sources": conflicts})
     return sorted(result, key=lambda entry: tag_key(entry["tag"]))
 
@@ -165,7 +172,8 @@ def sheet_state(db: Session, sheet: Sheet) -> dict:
     source = latest_run(db, file_id=sheet.file_id)
     classification = (page.classification or {}) if page else {}
     verified = scale_verified(sheet)
-    red_ready = bool(verified and page and page.red_ready_at)
+    # Marks found while the PDF was processed are ready to show as soon as the scale is verified.
+    red_ready = bool(verified and page and (page.red_ready_at or page.detected_at))
     walls = [_wall_output(wall) for wall in db.query(WallInstance).filter_by(sheet_id=sheet.id)
              .order_by(WallInstance.position)] if red_ready else []
     stage, status, error = "page_classification", "idle", None
@@ -277,9 +285,9 @@ def _catalog_job(run: AiRun, db: Session) -> None:
                 if outcome["kind"] == FLOOR_PLAN:
                     db.refresh(sheet, with_for_update=True)
                     verify_sheet_from_pdf(db, sheet, document[sheet.page_index])
-                # Jev's page decision is probabilistic, so a legend it misjudges must not lose its tags. Only floor
-                # plans without wall information are skipped; every other page is read for specified wall tags.
-                reads_tags = bool(outcome.get("has_wall_types")) or outcome["kind"] not in (FLOOR_PLAN, "other")
+                # The catalog holds the legends of the wall information pages and nothing else. Sections, details and
+                # notes mention wall tags in passing; those mentions are not definitions, so those pages are not read.
+                reads_tags = bool(outcome.get("has_wall_types"))
                 page.catalog_stage = "wall_information" if reads_tags else "ready"
                 if not reads_tags:
                     page.wall_types = []
@@ -311,7 +319,27 @@ def _catalog_job(run: AiRun, db: Session) -> None:
                 page.catalog_error = str(exc)[:1000] if isinstance(exc, llm.AIError) else "Wall information extraction failed."
                 db.commit()
                 raise
+    _mark_all_floor_plans(run, db, planned)
     _stage(db, run, "wall_identification", progress={"completed": len(planned), "total": len(planned)})
+
+
+def _mark_all_floor_plans(run: AiRun, db: Session, planned: list[tuple[Sheet, WallPage]]) -> None:
+    """Find every catalog tag on every floor plan while the PDF is processed, so the marks are ready to open.
+
+    A floor plan that cannot be read does not stop the others; its warning says what to do.
+    """
+    plans = [(sheet, page) for sheet, page in planned
+             if (page.classification or {}).get("kind") == FLOOR_PLAN and page.detected_at is None]
+    for index, (sheet, page) in enumerate(plans):
+        _stage(db, run, "wall_identification", progress={"completed": index, "total": len(plans)})
+        try:
+            with Image.open(sheet.image_path) as image:
+                _detect(run, db, sheet, page, image)
+        except llm.AIError as exc:
+            db.rollback()
+            page = db.get(WallPage, sheet.id)
+            page.catalog_warning = f"Wall tags could not be marked on this floor plan: {str(exc)[:300]}"
+            db.commit()
 
 
 def _load_floor_plan(run: AiRun, db: Session) -> tuple[Sheet, WallPage]:
@@ -349,8 +377,11 @@ def _detect(run: AiRun, db: Session, sheet: Sheet, page: WallPage, image: Image.
     with fitz.open(plan.path) as document:
         lines, source = _text_source(sheet, document)
     # Marks land on the printed tag callouts of every extracted wall tag, not on guessed wall runs.
+    # A bare number ("1", "10") is a wall type in the catalog, but printed on a plan it is also a room number, a grid
+    # bubble or a detail mark. Searching for it would flood the plan with false marks, so only lettered tags are marked.
+    searchable = [entry for entry in types if not str(entry["tag"]).strip().isdigit()]
     detections, usage = _call(db, run, "jev", tag_locator.locate_tags,
-                              image, lines, types, source, _definition_regions(types, sheet))
+                              image, lines, searchable, source, _definition_regions(types, sheet))
     if len(detections) > settings.wall_check_max_walls:
         raise llm.AIError(f"This floor plan exceeds the configured {settings.wall_check_max_walls}-wall limit.")
     by_tag = {tag_key(entry["tag"]): entry for entry in types}
@@ -418,11 +449,89 @@ def _batches(walls: list[WallInstance]):
         yield walls[offset:offset + BATCH_SIZE]
 
 
+def _trace_vector(db: Session, sheet: Sheet, pending: list[WallInstance]) -> dict[str, dict | None]:
+    """Wall geometry for each pending wall from the PDF's vector drawing, at no AI cost. Empty on scans."""
+    from app.services.detection import tag_walls
+
+    tags = [{"id": wall.id, "box": wall.detection.get("detection_box")} for wall in pending
+            if wall.detection.get("detection_box")]
+    plan = db.get(PlanFile, sheet.file_id)
+    if not tags or not plan or not sheet.pixels_per_foot:
+        return {}
+    try:
+        with fitz.open(plan.path) as document:
+            page = document[sheet.page_index]
+            if not tag_walls.is_vector_page(page):
+                return {}
+            return tag_walls.trace_tags(page, sheet.dpi, sheet.pixels_per_foot, tags)
+    except (OSError, RuntimeError, IndexError, ValueError):
+        return {}
+
+
+def _geometry_annotation(result: dict, **extra) -> dict:
+    keys = ("boundaries", "centerline", "confidence", "reason", "method")
+    return {**{key: result[key] for key in keys if key in result}, "model": "vector-geometry",
+            "processed_at": now().isoformat(), **extra}
+
+
+def _resolve_ambiguous(db: Session, run: AiRun, image: Image.Image, wall: WallInstance, result: dict) -> dict:
+    """Let a cheap crop call pick among close candidate walls; never fail the run because of it."""
+    annotation = _geometry_annotation(result)
+    candidates = result.get("candidates") or []
+    review = "The tag could not be tied to one wall; review this annotation."
+    from app.services.ai import wall_choice
+
+    tag = ((wall.review_type or wall.wall_type) or {}).get("tag", wall.detection.get("tag"))
+    # Gemini first, a small Claude model second. A provider that fails three times is not retried for this run.
+    failures = getattr(run, "_choice_failures", None)
+    if failures is None:
+        failures = run._choice_failures = {}
+    index, usage, answered = None, None, False
+    for provider_name, func in (("gemini", wall_choice.choose_wall), ("claude", wall_choice.choose_wall_claude)):
+        if failures.get(provider_name, 0) >= 3 or not configured(provider_name) or not candidates:
+            continue
+        try:
+            index, usage = _call(db, run, provider_name, func, image, wall.detection.get("detection_box"), tag, candidates)
+            answered = True
+            break
+        except llm.AIError as exc:
+            if "budget" in str(exc).lower():
+                raise
+            failures[provider_name] = failures.get(provider_name, 0) + 1
+    if not answered:
+        return {**annotation, "confidence": min(annotation.get("confidence") or 0.3, 0.3), "reason": review}
+    model = (usage or {}).get("model") or "gemini-choice"
+    if index is None or not 0 <= index < len(candidates):
+        return {**annotation, "confidence": 0.3, "model": model,
+                "reason": "The model could not tell which wall the tag names."}
+    chosen = candidates[index]
+    return {**annotation, **{k: chosen[k] for k in ("boundaries", "centerline") if k in chosen},
+            "confidence": 0.8, "model": model, "method": "model_choice",
+            "reason": "A model picked this wall from the close candidates around the tag."}
+
+
 def _annotate(run: AiRun, db: Session, sheet: Sheet, image: Image.Image, walls: list[WallInstance]) -> bool:
     from app.services.ai import wall_pipeline_providers as provider
 
     pending = [wall for wall in walls if wall.annotation is None]
     _stage(db, run, "gemini_annotation", progress={"completed": len(walls) - len(pending), "total": len(walls)})
+    if pending:
+        traced = _trace_vector(db, sheet, pending)
+        for wall in pending:
+            result = traced.get(wall.id)
+            if not result:
+                continue
+            if not _verified_scale(db, run, sheet):
+                return False
+            if result.get("ambiguous"):
+                wall.annotation = _resolve_ambiguous(db, run, image, wall, result)
+            else:
+                wall.annotation = _geometry_annotation(result)
+            db.commit()
+        pending = [wall for wall in walls if wall.annotation is None]
+        _stage(db, run, "gemini_annotation", progress={
+            "completed": len(walls) - len(pending), "total": len(walls),
+        })
     if pending and not configured("gemini"):
         raise llm.AIError("Configure GEMINI_API_KEY to continue with wall annotations.")
     for batch in _batches(pending):

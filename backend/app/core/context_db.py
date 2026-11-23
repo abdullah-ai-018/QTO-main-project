@@ -14,6 +14,10 @@ class ContextBase(DeclarativeBase):
     pass
 
 
+FOREIGN_KEY_INDEXES = (
+    ("context_entities", "text_id"), ("context_page_categories", "text_id"), ("context_references", "text_id"),
+    ("context_references", "target_page_id"), ("context_references", "target_entity_id"),
+)
 ContextSessionLocal = sessionmaker(expire_on_commit=False)
 _engine = None
 _initialize_lock = Lock()
@@ -50,6 +54,11 @@ def init_context_database() -> bool:
                 if postgres:
                     connection.execute(text("SELECT pg_advisory_xact_lock(1100121135)"))
                 ContextBase.metadata.create_all(connection)
+                if postgres:
+                    # create_all never adds an index to a table that already exists. Without these, every delete of
+                    # a text or entity row scans the tables that point at it (ON DELETE SET NULL) and hits the timeout.
+                    for table, column in FOREIGN_KEY_INDEXES:
+                        connection.execute(text(f"CREATE INDEX IF NOT EXISTS ix_{table}_{column} ON {table} ({column})"))
         except Exception:
             engine.dispose()
             raise

@@ -7,7 +7,7 @@ import Icon from "@/components/layout/Icon";
 import AppShell from "@/components/layout/AppShell";
 import { api, useRequireAuth } from "@/lib/api";
 import { dueText, STATUS } from "@/lib/format";
-import type { Project } from "@/lib/types";
+import type { Project, User } from "@/lib/types";
 
 const FILTERS = [
   { id: "open", label: "Open" },
@@ -23,19 +23,26 @@ export default function ProjectsPage() {
   const [error, setError] = useState("");
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [team, setTeam] = useState<{ email: string; password: string }[]>([]);
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<(typeof FILTERS)[number]["id"]>("open");
 
   useEffect(() => {
-    if (ready) api<Project[]>("/projects").then(setProjects).catch((e) => setError(e.message));
-  }, [ready]);
+    if (!ready) return;
+    Promise.all([api<User>("/auth/me"), api<Project[]>("/projects")]).then(([me, list]) => {
+      setProjects(list);
+      // A person added to one project lands straight in it.
+      if (list.length === 1 && me.role === "member") router.replace(`/projects/${list[0].id}`);
+    }).catch((e) => setError(e.message));
+  }, [ready, router]);
 
   async function create(e: React.FormEvent) {
     e.preventDefault();
     setError("");
     setBusy(true);
     try {
-      const p = await api<Project>("/projects", { body: { ...form, bid_due_date: form.bid_due_date || null } });
+      const members = team.filter((m) => m.email.trim() || m.password);
+      const p = await api<Project>("/projects", { body: { ...form, bid_due_date: form.bid_due_date || null, members } });
       router.push(`/projects/${p.id}`);
     } catch (err) {
       setError((err as Error).message);
@@ -57,9 +64,20 @@ export default function ProjectsPage() {
   return (
     <AppShell>
       <main className="page">
-        <div className="page-head">
+        <section className="hero" aria-label="Overview">
           <div>
             <h1>Projects</h1>
+            <p className="muted" style={{ margin: "4px 0 0" }}>Upload a plan set, trace the walls, and get the board count.</p>
+          </div>
+          <div className="stats">
+            <div className="stat"><b>{projects?.length ?? "–"}</b><span>projects</span></div>
+            <div className="stat"><b>{projects ? projects.filter((p) => !["won", "lost"].includes(p.status)).length : "–"}</b><span>open bids</span></div>
+            <div className="stat"><b>{projects ? projects.reduce((t, p) => t + p.sheet_count, 0) : "–"}</b><span>sheets</span></div>
+          </div>
+        </section>
+        <div className="page-head">
+          <div>
+            <h2 style={{ margin: 0 }}>Your projects</h2>
             <div className="sub">{projects ? `${projects.length} project${projects.length === 1 ? "" : "s"}, soonest bid first` : " "}</div>
           </div>
           <span className="spacer" />
@@ -77,6 +95,28 @@ export default function ProjectsPage() {
                 <label className="field">Client / GC<input value={form.client} onChange={set("client")} /></label>
                 <label className="field">Site address<input value={form.address} onChange={set("address")} /></label>
                 <label className="field">Bid due<input type="date" value={form.bid_due_date} onChange={set("bid_due_date")} /></label>
+              </div>
+              <div style={{ marginTop: 16 }}>
+                <strong>People on this project</strong>
+                <p className="xs muted" style={{ margin: "2px 0 0" }}>
+                  Optional, up to 3. Choose an email and a password for each person and share them. They log in with these and see only this project.
+                </p>
+                <div className="team-rows">
+                  {team.map((m, i) => (
+                    <div key={i} className="team-row">
+                      <label className="field">Email<input type="email" value={m.email} autoComplete="off"
+                        onChange={(e) => setTeam(team.map((x, j) => (j === i ? { ...x, email: e.target.value } : x)))} /></label>
+                      <label className="field">Password<input type="text" minLength={8} value={m.password} autoComplete="off" placeholder="at least 8 characters"
+                        onChange={(e) => setTeam(team.map((x, j) => (j === i ? { ...x, password: e.target.value } : x)))} /></label>
+                      <button type="button" className="ghost" onClick={() => setTeam(team.filter((_, j) => j !== i))} aria-label="Remove this person">Remove</button>
+                    </div>
+                  ))}
+                </div>
+                {team.length < 3 && (
+                  <button type="button" className="ghost small" style={{ marginTop: 8 }} onClick={() => setTeam([...team, { email: "", password: "" }])}>
+                    <Icon name="plus" size={14} /> Add a person
+                  </button>
+                )}
               </div>
               <div className="row" style={{ marginTop: 16 }}>
                 <button className="primary" disabled={busy}>{busy ? "Creating..." : "Create project"}</button>
@@ -113,42 +153,31 @@ export default function ProjectsPage() {
         ) : shown.length === 0 ? (
           <div className="empty"><p style={{ margin: 0 }}>No projects match. Try another search or filter.</p></div>
         ) : (
-          <table className="list">
-            <thead>
-              <tr>
-                <th>Project</th>
-                <th className="hide-sm">Client</th>
-                <th>Bid due</th>
-                <th className="num hide-sm">Sheets</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {shown.map((p) => {
-                const due = dueText(p.bid_due_date);
-                const st = STATUS[p.status] || { label: p.status, cls: "" };
-                return (
-                  <tr key={p.id} className="link">
-                    <td>
-                      <Link className="title stretched" href={`/projects/${p.id}`}>{p.name}</Link>
-                      {p.address && <div className="xs muted">{p.address}</div>}
-                    </td>
-                    <td className="hide-sm">{p.client || <span className="faint">None</span>}</td>
-                    <td>
-                      {p.bid_due_date ? (
-                        <>
-                          <div>{new Date(`${p.bid_due_date}T00:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}</div>
-                          {due && !["won", "lost", "submitted"].includes(p.status) && <div className={`xs due ${due.cls}`}>{due.text}</div>}
-                        </>
-                      ) : <span className="faint">Not set</span>}
-                    </td>
-                    <td className="num hide-sm">{p.sheet_count}</td>
-                    <td><span className={`badge ${st.cls}`}>{st.label}</span></td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <div className="pj-grid">
+            {shown.map((p) => {
+              const due = dueText(p.bid_due_date);
+              const st = STATUS[p.status] || { label: p.status, cls: "" };
+              return (
+                <Link key={p.id} href={`/projects/${p.id}`} className="pj-card">
+                  <div className="pj-top">
+                    <span className="pj-icon" aria-hidden="true"><Icon name="folder" size={20} /></span>
+                    <span className={`badge ${st.cls}`}>{st.label}</span>
+                  </div>
+                  <h3 className="pj-name">{p.name}</h3>
+                  <p className="pj-sub">{[p.client, p.address].filter(Boolean).join(" · ") || "No client or address yet"}</p>
+                  <div className="pj-foot">
+                    <span><b>{p.sheet_count}</b> {p.sheet_count === 1 ? "sheet" : "sheets"}</span>
+                    {p.bid_due_date ? (
+                      <span className={due && !["won", "lost", "submitted"].includes(p.status) ? `due ${due.cls}` : "muted"}>
+                        Bid {new Date(`${p.bid_due_date}T00:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+                        {due && !["won", "lost", "submitted"].includes(p.status) ? ` · ${due.text.toLowerCase()}` : ""}
+                      </span>
+                    ) : <span className="faint">No bid date</span>}
+                  </div>
+                </Link>
+              );
+            })}
+          </div>
         )}
       </main>
     </AppShell>

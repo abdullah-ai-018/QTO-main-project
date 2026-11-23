@@ -38,7 +38,14 @@ evaluate the live Jev, Gemini and Claude results.
 | `test_geometry.py` | Feet, square feet, counts; cutouts, bowties, bad points |
 | `test_pdf_text.py` | Garbled-font repair, scales, sheet number and title, scanned-page check |
 | `test_wall_ai.py` | Gemini structured transport and response limits |
+| `test_wall_choice.py` | Gemini picks which candidate wall a tag names: 1-based answer to index, 0 is none, malformed answers raise, small PNG sent |
+| `test_tag_walls.py` | Vector tracer: a tag resolves to the wall its leader touches, nearest-wall fallback is flagged for review, far tags give no result |
+| `test_floor_walls.py` | Wall style groups, close-up montages, region filter, outline and boundary; Gemini judge with a stub: accepted groups only, budget cap, invalid box |
+| `test_kreo_client.py` | Kreo API client against a fake server: key header, call counts, polling and timeout, failure and HTTP errors, refused arguments |
 | `test_wall_pipeline_providers.py` | Jev choices and boxes, stable coordinate conversion, Gemini boundaries and Claude review-only validation |
+| `test_wall_runs.py` | Tracing a wall as a legend wall type: remembered colour, length and area from the floor height, materials per wall type, no board for concrete, the errors for a missing scale, height or unknown tag, per-side materials, double trace, and the traced-walls evidence the assistant receives |
+| `test_render_batches.py` | Parallel page rendering of a big PDF and its fallback when a render process fails |
+| `test_wall_legend_cells.py` | Wall legends drawn as tag cells (1, 2a, 10) with their rows, categories from printed materials, note numbers rejected, and automatic tag marking of every floor plan |
 | `test_wall_workflow.py` | PDF upload and rendering, resume from failures, per-page scale gate, persistent overlays, type colors and estimator audit history |
 | `test_tag_locator.py` | Tag callouts from the PDF text layer, OCR and Jev image tiers, notes column exclusion, no probability dropping |
 | `test_local_page_kind.py` | Page classification from printed titles: floor plan titles, index rows and references, wall type headings, pages left to Jev |
