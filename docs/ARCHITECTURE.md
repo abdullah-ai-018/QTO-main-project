@@ -61,3 +61,7 @@ Manual takeoff, existing counts and openings, materials, revisions and exports c
 ## QTO Assistant
 
 A question is first analysed (typos repaired, tags resolved against the project catalog, other trades and off-topic questions answered with a fixed message). Evidence is then read live from the context database, the wall catalog and the wall marks, with the open sheet ranked first. DeepSeek answers only from that evidence and must cite it; the server rejects any answer whose quotes are not in the evidence or whose numbers and tags are not printed there, and replies with a fixed "no answer" message instead.
+
+## Uploading the same plan again
+
+A PDF with the same content or the same file name replaces the earlier copy: `PlanFile.archived_at` and `Sheet.archived_at` are set, every list, takeoff total, export and the assistant skip archived rows, and nothing is deleted. Two-sided walls: `materials.legend_sides` reads the board printed for each side; a side with no material asks the estimator, and a wall whose sides differ carries a red "Double sided" mark until it is double traced.

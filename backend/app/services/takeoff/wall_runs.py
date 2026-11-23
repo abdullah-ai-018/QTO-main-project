@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Classification, Sheet, TakeoffItem
 from app.services.ai.wall_pipeline_providers import STUDS, tag_key, wall_category
-from app.services.takeoff.materials import second_face, summarize
+from app.services.takeoff.materials import second_face, side_status, summarize
 
 # Twelve colours the estimator chooses from. Green first: it is the colour of the tag marks on the plans.
 PALETTE = ("#16a34a", "#2563eb", "#e11d48", "#ea580c", "#9333ea", "#0891b2",
@@ -110,6 +110,12 @@ def _run(item, condition, here, project_settings, ppf, heights, height) -> dict:
     run = {"id": item.id, "length_ft": round(item.quantity, 2), "wall_sqft": round(item.quantity * height, 2),
            "own_build": bool((item.evidence or {}).get("build")), "double": (item.evidence or {}).get("face") == "A",
            "board_applies": own["board_applies"], "sides_detail": own["sides_detail"], **{key: own[key] for key in NUMBERS}}
+    if own["board_applies"]:
+        status = side_status(item, condition)
+        run["needs_material"] = status["missing"]
+        run["needs_double"] = status["differs"] and not run["double"]
+    else:
+        run["needs_material"] = run["needs_double"] = False
     if run["double"] and twin is not None:
         run["twin_id"] = twin.id
     return run
@@ -120,10 +126,10 @@ def sheet_takeoff(db: Session, sheet: Sheet, project_settings: dict) -> dict:
     classes = [c for c in db.query(Classification).filter(Classification.project_id == sheet.project_id,
                                                           Classification.kind == "linear") if c.tag]
     items = (db.query(TakeoffItem).join(Sheet, Sheet.id == TakeoffItem.sheet_id)
-             .filter(Sheet.project_id == sheet.project_id, TakeoffItem.deleted_at.is_(None),
+             .filter(Sheet.project_id == sheet.project_id, Sheet.archived_at.is_(None), TakeoffItem.deleted_at.is_(None),
                      TakeoffItem.kind == "linear").all())
-    ppf = {sid: v for sid, v in db.query(Sheet.id, Sheet.pixels_per_foot).filter(Sheet.project_id == sheet.project_id)}
-    heights = {sid: v for sid, v in db.query(Sheet.id, Sheet.wall_height_ft).filter(Sheet.project_id == sheet.project_id)}
+    ppf = {sid: v for sid, v in db.query(Sheet.id, Sheet.pixels_per_foot).filter(Sheet.project_id == sheet.project_id, Sheet.archived_at.is_(None))}
+    heights = {sid: v for sid, v in db.query(Sheet.id, Sheet.wall_height_ft).filter(Sheet.project_id == sheet.project_id, Sheet.archived_at.is_(None))}
     here = [item for item in items if item.sheet_id == sheet.id]
     floor = summarize(classes, here, project_settings, ppf, heights)
     project = summarize(classes, items, project_settings, ppf, heights)

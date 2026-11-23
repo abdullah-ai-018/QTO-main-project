@@ -45,7 +45,7 @@ def list_projects(db: Session = Depends(get_db), user: User = Depends(get_curren
         mine = mine.filter(Project.id.in_(db.query(ProjectMember.project_id).filter(ProjectMember.user_id == user.id)))
     projects = mine.order_by(Project.updated_at.desc()).all()
     ids = [p.id for p in projects]
-    counts = dict(db.query(Sheet.project_id, func.count(Sheet.id)).filter(Sheet.project_id.in_(ids))
+    counts = dict(db.query(Sheet.project_id, func.count(Sheet.id)).filter(Sheet.project_id.in_(ids), Sheet.archived_at.is_(None))
                   .group_by(Sheet.project_id).all()) if ids else {}
     return [_out(p, counts.get(p.id, 0)) for p in projects]
 
@@ -79,7 +79,7 @@ def create_project(body: ProjectIn, db: Session = Depends(get_db), user: User = 
 @router.get("/projects/{project_id}", response_model=ProjectOut)
 def read_project(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     p = get_project(db, project_id, user)
-    return _out(p, db.query(Sheet).filter(Sheet.project_id == p.id).count())
+    return _out(p, db.query(Sheet).filter(Sheet.project_id == p.id, Sheet.archived_at.is_(None)).count())
 
 
 @router.patch("/projects/{project_id}", response_model=ProjectOut)
@@ -94,7 +94,7 @@ def update_project(project_id: str, body: ProjectPatch, db: Session = Depends(ge
     for k, v in data.items():
         setattr(p, k, v)
     db.commit()
-    return _out(p, db.query(Sheet).filter(Sheet.project_id == p.id).count())
+    return _out(p, db.query(Sheet).filter(Sheet.project_id == p.id, Sheet.archived_at.is_(None)).count())
 
 
 @router.delete("/projects/{project_id}", status_code=204)

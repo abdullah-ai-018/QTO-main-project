@@ -524,6 +524,7 @@ button.qa-cite:hover { background: var(--qa-chip-hover); border-color: var(--qa-
 }
 
 /* Height panel: scale, wall height (asked from the assistant) and the tag marks of one floor plan. */
+.hp-marks { margin: 0 0 14px; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--accent, #2563eb) 9%, transparent); line-height: 1.4; }
 .hp-step { padding: 0 0 16px; margin-bottom: 16px; border-bottom: 1px solid var(--rule); }
 .hp-step:last-child { border-bottom: none; margin-bottom: 0; }
 .hp-step h3 { margin: 0 0 8px; }

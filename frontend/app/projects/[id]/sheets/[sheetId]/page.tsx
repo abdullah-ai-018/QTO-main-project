@@ -402,6 +402,9 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     if (at) setFocusWall({ at });
   }
 
+  /** Walls whose two sides carry different boards and are not double traced yet: shown with a red mark. */
+  const doubleFlags = useMemo(() => new Set((takeoff?.rows || []).flatMap((r) => r.runs.filter((x) => x.needs_double).map((x) => x.id))), [takeoff]);
+
   const active = classes.find((c) => c.id === activeId) || null;
 
   const chooseTool = useCallback((t: Tool) => {
@@ -464,7 +467,12 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       recordCreate("wall run", [reply.item]);
       setPendingRun(null);
       // A wall type with no construction in the legend (or one the estimator added) asks what goes on it, right on the wall.
-      if (reply.classification.is_drywall === null && !reply.classification.build) setBuildFor(reply.item.id);
+      const run = reply.takeoff.rows.flatMap((r) => r.runs).find((r) => r.id === reply.item.id);
+      if (run?.needs_material || (reply.classification.is_drywall === null && !reply.classification.build)) {
+        setBuildFor(reply.item.id);
+      } else if (run?.needs_double) {
+        say("This wall has a different board on each side. It is marked red: right-click it and choose Double trace.");
+      }
       return true;
     } catch (e) {
       setError((e as Error).message);
@@ -755,6 +763,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             height={sheet.height}
             ppf={sheet.pixels_per_foot}
             items={items}
+            doubleFlags={doubleFlags}
             classifications={classes}
             active={active}
             tool={tool}

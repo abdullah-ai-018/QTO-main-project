@@ -54,6 +54,8 @@ interface Props {
   height: number;
   ppf: number | null;
   items: TakeoffItem[];
+  /** Ids of walls to mark with a red double-sided signal. */
+  doubleFlags?: Set<string>;
   classifications: Classification[];
   active: Classification | null;
   tool: Tool;
@@ -503,6 +505,18 @@ export default function Viewer(props: Props) {
                   props.onSelect(it.id);
                   props.onWallMenu(it.id, e.evt.clientX, e.evt.clientY);
                 }} />
+            );
+          })}
+          {items.filter((it) => props.doubleFlags?.has(it.id) && it.points.length > 1).map((it) => {
+            const k = Math.floor((it.points.length - 1) / 2);
+            const a = it.points[k], b = it.points[k + 1];
+            const x = (a[0] + b[0]) / 2, y = (a[1] + b[1]) / 2;
+            return (
+              <Group key={`df${it.id}`} x={x} y={y} listening={false}>
+                <Circle radius={sw(11)} fill="#dc2626" stroke="#fff" strokeWidth={sw(2)} />
+                <Text x={sw(-11)} y={sw(-7)} width={sw(22)} align="center" text="!" fontSize={sw(15)} fontStyle="bold" fill="#fff" />
+                <Text x={sw(16)} y={sw(-8)} text="Double sided" fontSize={sw(13)} fontStyle="bold" fill="#dc2626" />
+              </Group>
             );
           })}
         </Layer>

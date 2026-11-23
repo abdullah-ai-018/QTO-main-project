@@ -84,7 +84,7 @@ def _text(sheet: Sheet, document: fitz.Document) -> list[dict]:
 
 def _sheet_rows(db: Session, *, project_id: str, file_id: str | None = None):
     query = (db.query(Sheet, WallPage).outerjoin(WallPage, WallPage.sheet_id == Sheet.id)
-             .filter(Sheet.project_id == project_id))
+             .filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None)))
     if file_id:
         query = query.filter(Sheet.file_id == file_id)
     return query.order_by(Sheet.page_index, Sheet.id)
@@ -176,6 +176,9 @@ def sheet_state(db: Session, sheet: Sheet) -> dict:
     red_ready = bool(verified and page and (page.red_ready_at or page.detected_at))
     walls = [_wall_output(wall) for wall in db.query(WallInstance).filter_by(sheet_id=sheet.id)
              .order_by(WallInstance.position)] if red_ready else []
+    # How many tags Jev marked here, so a page whose marks are still hidden (scale or height missing) says what is waiting.
+    marks_found = (db.query(WallInstance).filter(WallInstance.sheet_id == sheet.id, WallInstance.review_status != "removed").count()
+                   if page and (page.red_ready_at or page.detected_at) else None)
     stage, status, error = "page_classification", "idle", None
     if source:
         stage = (source.result or {}).get("stage", stage)
@@ -193,7 +196,7 @@ def sheet_state(db: Session, sheet: Sheet) -> dict:
     return {
         "sheet_id": sheet.id, "file_id": sheet.file_id, "page_number": sheet.page_index + 1,
         "page_kind": classification.get("kind"), "page_classification": classification or None,
-        "scale_verified": verified, "red_ready": red_ready, "stage": stage, "status": status, "error": error,
+        "scale_verified": verified, "red_ready": red_ready, "marks_found": marks_found, "stage": stage, "status": status, "error": error,
         "scale_verification": scale_description(sheet), "pixels_per_foot": sheet.pixels_per_foot,
         "wall_types": catalog(db, sheet) if source and source.status == "done" else [],
         "walls": walls, "progress": (run.result or {}).get("progress") if run else None,

@@ -42,8 +42,8 @@ def traced_evidence(db: Session, project_id: str, question_text: str = "") -> di
     classes = [c for c in db.query(Classification).filter(Classification.project_id == project_id,
                                                           Classification.kind == "linear") if c.tag]
     items = (db.query(TakeoffItem).join(Sheet, Sheet.id == TakeoffItem.sheet_id)
-             .filter(Sheet.project_id == project_id, TakeoffItem.deleted_at.is_(None), TakeoffItem.kind == "linear").all())
-    sheets = {s.id: s for s in db.query(Sheet).filter(Sheet.project_id == project_id)}
+             .filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None), TakeoffItem.deleted_at.is_(None), TakeoffItem.kind == "linear").all())
+    sheets = {s.id: s for s in db.query(Sheet).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None))}
     heights = {sid: s.wall_height_ft for sid, s in sheets.items()}
     ppf = {sid: s.pixels_per_foot for sid, s in sheets.items()}
     asked = bool(TRACE_WORDS.search(question_text))

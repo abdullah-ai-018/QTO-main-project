@@ -45,10 +45,12 @@ FEET = re.compile(r"^(\d{1,3})\s*['′]")
 MAX_FLOOR_FT = 40
 CEILING_MIN_FT, CEILING_MAX_FT = 7, 20  # shorter vertical dimensions are door and window heights
 CEILING_WORDS = re.compile(r"(?<![A-Za-z])(?:CLG\.?|CEILING|CLEAR\s+HEIGHT|CLR\.?\s*HT\.?)(?![A-Za-z])", re.I)
+AFF_WORDS = re.compile(r"(?<![A-Za-z])A\.?\s?F\.?\s?F\.?(?![A-Za-z])", re.I)
+SECTION_WIDTH_PX = 2200        # the drawn building of a section reaches this far right of its level marks
 TITLE_BLOCK_SHARE = 0.75      # a sheet number printed in the bottom-right corner is the drawing's own title block
 LEVEL_REACH_PX = 600           # a floor-to-floor dimension string stands this close to its level marks
 MIN_LEVELS = 3
-EXTRACTOR_VERSION = 6          # bump when extraction gains new information: older saved pages are indexed again
+EXTRACTOR_VERSION = 7          # bump when extraction gains new information: older saved pages are indexed again
 SPARSE_LINES = 25              # fewer text lines than this on a big drawing page means the text may be outlines
 SPARSE_DRAWING_BYTES = 20_000
 UNREADABLE_TITLE_LINES = 60
@@ -188,8 +190,10 @@ def _entities_and_references(sheet_number: str, lines: list[dict], categories: l
                         for kind, pattern in (("dimension", DIMENSION), ("material", MATERIAL),
                                               ("elevation", ELEVATION), ("fire_rating", FIRE_RATING))
                         for match in pattern.finditer(text))
-        if CEILING_WORDS.search(text):
-            entities.extend({**base, "kind": "ceiling_height", "value": match.group().strip(), "metadata": {"line": text}}
+        if CEILING_WORDS.search(text) or AFF_WORDS.search(text):
+            # A note such as "... UNDER CEILING @ 8'-0" A.F.F. IN BATHROOM" wraps over lines: keep the line before it.
+            line = f"{lines[index - 1]['text'].strip()} {text}" if index and AFF_WORDS.search(text) else text
+            entities.extend({**base, "kind": "ceiling_height", "value": match.group().strip(), "metadata": {"line": line}}
                             for match in DIMENSION.finditer(text) if "'" in match.group())
         if HEIGHT_WORDS.search(text):
             # A dimension printed on a line that talks about height is a height. The whole line travels with it.
@@ -303,6 +307,30 @@ def _floor_heights(lines: list[dict]) -> list[dict]:
                                          "metadata": {"from_level": low[1], "to_level": high[1],
                                                       "meaning": "another vertical dimension between these level marks; "
                                                                  "may be the ceiling height, not confirmed"}})
+        # Clear heights drawn inside the building: up to the underside of the deck or slab, or up to a ceiling. The room
+        # name printed beside each one says where it is measured.
+        words = [(index, " ".join(row["text"].split()), row["box"]) for index, row in enumerate(lines)
+                 if 2 < len(row["text"].strip()) <= 30 and re.fullmatch(r"[A-Za-z][A-Za-z &/.\-]*", row["text"].strip())
+                 and not FLOOR_LABEL.match(row["text"].strip().rstrip("."))]
+        for low, high in zip(marks, marks[1:]):
+            seen_clear = set()
+            for dim in dims:
+                x, y = _centre(dim[2])
+                feet = FEET.match(dim[1])
+                if not (feet and CEILING_MIN_FT <= int(feet.group(1)) <= MAX_FLOOR_FT
+                        and right + LEVEL_REACH_PX < x <= right + SECTION_WIDTH_PX
+                        and _centre(high[2])[1] < y < _centre(low[2])[1]):
+                    continue
+                near = sorted(((_centre(w[2])[0] - x) ** 2 + (_centre(w[2])[1] - y) ** 2, w[1]) for w in words)
+                room = next((name for distance, name in near[:1] if distance <= 450 ** 2), "")
+                if (dim[1], room) in seen_clear:
+                    continue
+                seen_clear.add((dim[1], room))
+                entities.append({"kind": "clear_height", "value": dim[1], "text_index": dim[0], "box": dim[2],
+                                 "metadata": {"from_level": low[1], "to_level": high[1], "room": room,
+                                              "meaning": "vertical dimension inside the building section between these "
+                                                         "level marks: clear height up to the underside of the deck or slab, "
+                                                         "or up to a ceiling"}})
         entities.extend({"kind": "floor_level", "value": item[1], "text_index": item[0], "box": item[2]} for item in marks)
         entities.extend({"kind": "floor_height", "value": dim[1], "text_index": dim[0], "box": dim[2],
                          "metadata": {"from_level": low[1], "to_level": high[1],

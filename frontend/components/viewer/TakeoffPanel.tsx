@@ -105,7 +105,7 @@ export default function TakeoffPanel({ takeoff, hasHeight, floorName, selectedId
                         <li key={run.id} className={`tk-run ${selectedId === run.id || selectedId === run.twin_id ? "on" : ""}`}>
                           <div className="xs tk-run-head">
                             <button className="ghost small tk-pick" onClick={() => onSelectRun(run.id)} aria-label={`Select wall ${index + 1} of ${row.tag}`}>
-                              Wall {index + 1}{run.double ? " · double" : ""}: {n(run.length_ft)} ft · {n(run.wall_sqft, 0)} sq ft
+                              Wall {index + 1}{run.double ? " · double" : ""}{run.needs_double ? " · ⚠ double sided" : ""}: {n(run.length_ft)} ft · {n(run.wall_sqft, 0)} sq ft
                             </button>
                             <span className="spacer" />
                             <button className="ghost small" onClick={() => onShowMaterials(run.id)}>Materials</button>

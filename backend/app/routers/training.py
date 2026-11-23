@@ -40,7 +40,7 @@ that were never taken off, so use them only for crops around labeled walls.
 
 def _labeled_sheets(db: Session, project_id: str) -> list[Sheet]:
     labeled = {sid for (sid,) in db.query(WallLabel.sheet_id).filter(WallLabel.project_id == project_id).distinct()}
-    sheets = db.query(Sheet).filter(Sheet.project_id == project_id).order_by(Sheet.sort_order).all()
+    sheets = db.query(Sheet).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None)).order_by(Sheet.sort_order).all()
     return [s for s in sheets if s.id in labeled or s.walls_complete]
 
 

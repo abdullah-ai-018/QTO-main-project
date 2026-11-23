@@ -43,7 +43,7 @@ def project_workflow(project_id: str, db: Session = Depends(get_db),
                      user: User = Depends(get_current_user)):
     get_project(db, project_id, user)
     _refresh_stalled(db, project_id)
-    plans = db.query(PlanFile).filter_by(project_id=project_id).order_by(PlanFile.created_at).all()
+    plans = db.query(PlanFile).filter(PlanFile.project_id == project_id, PlanFile.archived_at.is_(None)).order_by(PlanFile.created_at).all()
     return {"files": [workflow.file_state(db, plan) for plan in plans]}
 
 

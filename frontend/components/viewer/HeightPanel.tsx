@@ -58,7 +58,7 @@ const formatFeet = (feet: number) => {
   return inches === 12 ? `${whole + 1}'-0"` : `${whole}'-${inches}"`;
 };
 
-export default function HeightPanel({ projectId, sheet, workflow, busy, onVerifyScale, onSaveHeight, onLocate, takeoff, onRemoveRun, floorName, selectedId, onSelectRun, onShowMaterials }: Props) {
+export default function HeightPanel({ projectId, sheet, workflow, busy, onVerifyScale, onSaveHeight, takeoff, onRemoveRun, floorName, selectedId, onSelectRun, onShowMaterials }: Props) {
   const [reply, setReply] = useState<AssistantReply | null>(null);
   const [asking, setAsking] = useState(false);
   const [problem, setProblem] = useState("");
@@ -69,19 +69,6 @@ export default function HeightPanel({ projectId, sheet, workflow, busy, onVerify
   const chips = useMemo(() => (reply ? heightChips(reply.answer) : []), [reply]);
   const parsed = parseHeight(entry);
   const saved = sheet.wall_height_ft;
-
-  const groups = useMemo(() => {
-    const byTag = new Map<string, { tag: string; color: string; walls: WorkflowWall[] }>();
-    for (const wall of workflow?.walls || []) {
-      if (wall.review_status === "removed") continue;
-      const tag = wall.review_tag || wall.wall_type?.tag || wall.tag || "?";
-      const color = workflow?.wall_types.find((t) => t.tag === tag)?.color || wall.color || "#16a34a";
-      const group = byTag.get(tag) || { tag, color, walls: [] };
-      group.walls.push(wall);
-      byTag.set(tag, group);
-    }
-    return [...byTag.values()].sort((a, b) => a.tag.localeCompare(b.tag, undefined, { numeric: true }));
-  }, [workflow]);
 
   async function ask() {
     setAsking(true);
@@ -107,6 +94,13 @@ export default function HeightPanel({ projectId, sheet, workflow, busy, onVerify
 
   return (
     <div className="hp">
+      {workflow && workflow.marks_found !== null && workflow.marks_found !== undefined && (
+        <p className="xs hp-marks" role="status">
+          {workflow.marks_found > 0
+            ? `Jev marked ${workflow.marks_found} wall ${workflow.marks_found === 1 ? "tag" : "tags"} on this page${workflow.red_ready && saved ? "." : ": they show on the plan once the scale is verified and the height is saved."}`
+            : "Jev found no wall tag printed on this page (zoning, roof and detail pages often have none)."}
+        </p>
+      )}
       <section className="hp-step">
         <h3>1. Scale</h3>
         {sheet.pixels_per_foot ? (
@@ -164,37 +158,6 @@ export default function HeightPanel({ projectId, sheet, workflow, busy, onVerify
             </p>
           ) : null}
         </>)}
-      </section>
-
-      <section className={`hp-step ${saved ? "" : "hp-off"}`}>
-        <h3>3. Wall tags marked on this plan</h3>
-        {!saved ? (
-          <p className="xs muted" style={{ margin: 0 }}>
-            {workflow?.red_ready || workflow?.walls.length
-              ? "Save the height to show the green tag marks on the plan."
-              : "Tag marks appear here once the height is saved."}
-          </p>
-        ) : groups.length === 0 ? (
-          <p className="xs muted" style={{ margin: 0 }}>
-            No wall tags were found printed on this plan{workflow?.status === "running" ? " yet; the analysis is still running" : ""}.
-          </p>
-        ) : (
-          <ul className="hp-tags">
-            {groups.map((group) => {
-              const type = workflow?.wall_types.find((t) => t.tag === group.tag);
-              const detail = [type?.category, type?.material, type?.thickness].filter(Boolean).join(" · ");
-              return (
-                <li key={group.tag}>
-                  <button className="cls-btn" onClick={() => onLocate(group.walls[0])} title="Show the first mark on the plan">
-                    <span className="swatch" style={{ background: "#16a34a" }} />
-                    <span><b>{group.tag}</b>{detail ? <span className="muted xs"> — {detail}</span> : null}</span>
-                    <span className="qty">{group.walls.length}×</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
       </section>
 
       <TakeoffPanel takeoff={takeoff} hasHeight={!!saved} floorName={floorName} selectedId={selectedId}

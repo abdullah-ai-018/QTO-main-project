@@ -45,6 +45,7 @@ evaluate the live Jev, Gemini and Claude results.
 | `test_wall_pipeline_providers.py` | Jev choices and boxes, stable coordinate conversion, Gemini boundaries and Claude review-only validation |
 | `test_wall_runs.py` | Tracing a wall as a legend wall type: remembered colour, length and area from the floor height, materials per wall type, no board for concrete, the errors for a missing scale, height or unknown tag, per-side materials, double trace, and the traced-walls evidence the assistant receives |
 | `test_render_batches.py` | Parallel page rendering of a big PDF and its fallback when a render process fails |
+| `test_replace_upload.py` | A PDF uploaded again hides the earlier copy (kept in the database); legend side-by-side board reading |
 | `test_wall_legend_cells.py` | Wall legends drawn as tag cells (1, 2a, 10) with their rows, categories from printed materials, note numbers rejected, and automatic tag marking of every floor plan |
 | `test_wall_workflow.py` | PDF upload and rendering, resume from failures, per-page scale gate, persistent overlays, type colors and estimator audit history |
 | `test_tag_locator.py` | Tag callouts from the PDF text layer, OCR and Jev image tiers, notes column exclusion, no probability dropping |

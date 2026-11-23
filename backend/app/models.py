@@ -98,6 +98,9 @@ class PlanFile(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     page_count: Mapped[int] = mapped_column(Integer, default=0)
     pages_done: Mapped[int] = mapped_column(Integer, default=0)
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Set when the same plan is uploaded again: the old copy stays in the database but is hidden everywhere.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -138,6 +141,7 @@ class Sheet(Base):
     # Wall height of this floor plan, in feet, as entered or confirmed by the estimator (often read from the chatbot).
     wall_height_ft: Mapped[float | None] = mapped_column(Float, nullable=True)
     wall_height_note: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)  # its file was replaced
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

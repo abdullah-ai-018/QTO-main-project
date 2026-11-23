@@ -1,7 +1,10 @@
+import hashlib
 import os
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
 from kombu.exceptions import OperationalError as BrokerError
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.auth import get_current_user, require_editor
@@ -14,6 +17,19 @@ from app.worker import index_document_context_task, process_file_task
 
 router = APIRouter(tags=["files"])
 CHUNK = 1024 * 1024
+
+
+def archive_replaced(db: Session, new: PlanFile) -> int:
+    """The same plan uploaded again replaces the earlier copy: that copy (same content or same file name) and its pages are
+    hidden everywhere but stay in the database with their traced walls, so nothing is lost and nothing shows twice."""
+    same = [PlanFile.sha256 == new.sha256, PlanFile.filename == new.filename]
+    old = (db.query(PlanFile).filter(PlanFile.project_id == new.project_id, PlanFile.id != new.id,
+                                     PlanFile.archived_at.is_(None), or_(*same)).all())
+    now = datetime.now(timezone.utc)
+    for plan in old:
+        plan.archived_at = now
+        db.query(Sheet).filter(Sheet.file_id == plan.id).update({Sheet.archived_at: now}, synchronize_session=False)
+    return len(old)
 
 
 @router.post("/projects/{project_id}/files", response_model=PlanFileOut, status_code=201)
@@ -30,6 +46,7 @@ async def upload_file(project_id: str, file: UploadFile, db: Session = Depends(g
     path = os.path.join(folder, f"{fid}.pdf")
     limit = settings.max_upload_mb * CHUNK
     size = 0
+    digest = hashlib.sha256()
     try:
         with open(path, "wb") as out:
             first = True
@@ -38,6 +55,7 @@ async def upload_file(project_id: str, file: UploadFile, db: Session = Depends(g
                     raise HTTPException(400, "This file is not a valid PDF")
                 first = False
                 size += len(chunk)
+                digest.update(chunk)
                 if size > limit:
                     raise HTTPException(413, f"File is larger than {settings.max_upload_mb} MB")
                 out.write(chunk)
@@ -47,8 +65,9 @@ async def upload_file(project_id: str, file: UploadFile, db: Session = Depends(g
         os.remove(path)
         raise
 
-    f = PlanFile(id=fid, project_id=project_id, filename=name, path=path, size_bytes=size)
+    f = PlanFile(id=fid, project_id=project_id, filename=name, path=path, size_bytes=size, sha256=digest.hexdigest())
     db.add(f)
+    archive_replaced(db, f)
     db.commit()
     process_file_task.delay(fid, user.id)
     return f
@@ -57,7 +76,7 @@ async def upload_file(project_id: str, file: UploadFile, db: Session = Depends(g
 @router.get("/projects/{project_id}/files", response_model=list[PlanFileOut])
 def list_files(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     get_project(db, project_id, user)
-    return (db.query(PlanFile).filter(PlanFile.project_id == project_id)
+    return (db.query(PlanFile).filter(PlanFile.project_id == project_id, PlanFile.archived_at.is_(None))
             .order_by(PlanFile.created_at).all())
 
 

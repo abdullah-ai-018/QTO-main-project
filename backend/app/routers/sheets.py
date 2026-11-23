@@ -23,7 +23,7 @@ IMAGE_HEADERS = {"Cache-Control": "private, max-age=86400"}
 @router.get("/projects/{project_id}/sheets", response_model=list[SheetOut])
 def list_sheets(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     get_project(db, project_id, user)
-    return db.query(Sheet).filter(Sheet.project_id == project_id).order_by(Sheet.sort_order).all()
+    return db.query(Sheet).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None)).order_by(Sheet.sort_order).all()
 
 
 @router.get("/projects/{project_id}/search")
@@ -33,7 +33,7 @@ def search_text(project_id: str, q: str = Query(max_length=100), db: Session = D
     get_project(db, project_id, user)
     if len(q.strip()) < 2:
         raise HTTPException(400, "Type at least 2 characters")
-    sheets = db.query(Sheet).filter(Sheet.project_id == project_id).order_by(Sheet.sort_order).all()
+    sheets = db.query(Sheet).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None)).order_by(Sheet.sort_order).all()
     paths = {f.id: f.path for f in db.query(PlanFile).filter(PlanFile.project_id == project_id)}
     return search_sheets(sheets, paths, q)
 

@@ -20,14 +20,14 @@ def _load(db: Session, project_id: str):
     classes = (db.query(Classification).filter(Classification.project_id == project_id)
                .order_by(Classification.sort_order, Classification.created_at).all())
     items = (db.query(TakeoffItem).join(Sheet, Sheet.id == TakeoffItem.sheet_id)
-             .filter(Sheet.project_id == project_id, TakeoffItem.deleted_at.is_(None)).all())
-    ppf = {sid: v for sid, v in db.query(Sheet.id, Sheet.pixels_per_foot).filter(Sheet.project_id == project_id)}
+             .filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None), TakeoffItem.deleted_at.is_(None)).all())
+    ppf = {sid: v for sid, v in db.query(Sheet.id, Sheet.pixels_per_foot).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None))}
     return classes, items, ppf
 
 
 def _heights(db: Session, project_id: str) -> dict[str, float | None]:
     """The wall height saved for each floor plan, so a wall's area uses the height of the floor it was traced on."""
-    return {sid: v for sid, v in db.query(Sheet.id, Sheet.wall_height_ft).filter(Sheet.project_id == project_id)}
+    return {sid: v for sid, v in db.query(Sheet.id, Sheet.wall_height_ft).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None))}
 
 
 @router.get("/projects/{project_id}/summary")
@@ -43,7 +43,7 @@ def export_xlsx(project_id: str, db: Session = Depends(get_db), user: User = Dep
     classes, items, ppf = _load(db, p.id)
     summary = summarize(classes, items, p.settings or {}, ppf, _heights(db, p.id))
 
-    sheets = {s.id: s for s in db.query(Sheet).filter(Sheet.project_id == p.id)}
+    sheets = {s.id: s for s in db.query(Sheet).filter(Sheet.project_id == p.id, Sheet.archived_at.is_(None))}
     cmap = {c.id: c for c in classes}
     rows = []
     for it in sorted(items, key=lambda i: (sheets[i.sheet_id].sort_order, i.created_at)):
@@ -94,7 +94,7 @@ def export_markup_pdf(project_id: str, walls_only: bool = False, db: Session = D
     walls_only=true leaves ceilings and counts off, for a walls-only bid markup."""
     p = get_project(db, project_id, user)
     classes, items, _ = _load(db, p.id)
-    sheets = db.query(Sheet).filter(Sheet.project_id == p.id).order_by(Sheet.sort_order).all()
+    sheets = db.query(Sheet).filter(Sheet.project_id == p.id, Sheet.archived_at.is_(None)).order_by(Sheet.sort_order).all()
     paths = {f.id: f.path for f in db.query(PlanFile).filter(PlanFile.project_id == p.id)}
     by_sheet: dict[str, list] = {}
     for it in items:

@@ -370,7 +370,7 @@ def test_two_kinds_of_height_for_one_floor_are_both_listed_with_a_verify_request
     result = ask(FakeDB(), "What is the wall height of the first floor?")
     assert result["status"] == "answered" and "14'-10\" from floor to floor" in result["answer"]
     assert "verify them on the drawings yourself" in result["answer"]
-    assert "Floor-to-floor height" in result["answer"] and "9'-6 3/4\"" in result["answer"]
+    assert "Floor height" in result["answer"] and "9'-6 3/4\"" in result["answer"]
     assert "(1ST FL. to 2ND FL.; sheets A-301 p24)" in result["answer"]
     assert "10'-0\"" not in result["answer"].split("verify")[1]  # the second floor's height is not offered for floor one
 

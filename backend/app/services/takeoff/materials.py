@@ -47,6 +47,31 @@ def legend_material(text: str | None) -> str | None:
     return f"{thickness}\" {'Type X ' if rated else ''}{kind}"
 
 
+_LAYER_BEFORE = re.compile(r"(one|two|three|[123])\)?\s+layers?\s+(?:of\s*)?$", re.I)
+_LAYER_N = {"one": 1, "two": 2, "three": 3, "1": 1, "2": 2, "3": 3}
+_EACH_SIDE = re.compile(r"each\s+side|both\s+sides|either\s+side|two\s+sides", re.I)
+_A_SIDE = re.compile(r"side", re.I)
+
+
+def legend_sides(text: str | None, count: int) -> list[dict | None]:
+    """What the legend prints for each side of a wall type: {"material", "layers"}, or None where it says nothing.
+
+    "ON EACH SIDE" gives every side the board; a single "ON ... SIDE" gives the board to one side and leaves the other
+    bare. A legend that names no side gives nothing: the caller then asks the estimator."""
+    found = _BOARD.search(text or "")
+    material = legend_material(text)
+    if not found or not material or count < 1:
+        return [None] * count
+    before = _LAYER_BEFORE.search(text[max(0, found.start() - 30):found.start()])
+    layers = _LAYER_N[before.group(1).lower()] if before else 1
+    tail = text[found.end():found.end() + 90]
+    if _EACH_SIDE.search(tail) or count == 1:
+        return [{"material": material, "layers": layers} for _ in range(count)]
+    if _A_SIDE.search(tail.split(".")[0]):
+        return [{"material": material, "layers": layers}] + [{"material": None, "layers": 0}] * (count - 1)
+    return [None] * count
+
+
 def build_of(item, c) -> dict:
     """What goes on each side of a wall run: its own choice, else its wall type's, else the type's layers and sides.
 
@@ -62,8 +87,19 @@ def build_of(item, c) -> dict:
                 "stud_spacing_in": float(framing.get("spacing_in") or c.stud_spacing_in), "explicit": True,
             }
     printed = legend_material(getattr(c, "notes", None))
-    return {"sides": [{"name": f"Side {chr(65 + n)}", "material": printed, "layers": c.layers} for n in range(c.sides)],
+    read = legend_sides(getattr(c, "notes", None), c.sides)
+    return {"sides": [{"name": f"Side {chr(65 + n)}", "material": read[n]["material"] if read[n] else printed,
+                       "layers": read[n]["layers"] if read[n] else c.layers} for n in range(c.sides)],
             "include_framing": c.include_framing, "stud_spacing_in": c.stud_spacing_in, "explicit": False}
+
+
+def side_status(item, c) -> dict:
+    """Whether the sides of a wall carry different boards (so it should be double traced) and whether a side that takes
+    board still has no material (so the estimator is asked)."""
+    sides = build_of(item, c)["sides"]
+    covered = [s for s in sides if s["layers"] > 0]
+    return {"differs": len(sides) == 2 and (sides[0]["material"], sides[0]["layers"]) != (sides[1]["material"], sides[1]["layers"]),
+            "missing": any(not s["material"] for s in covered)}
 
 
 def second_face(item, ids: set) -> bool:

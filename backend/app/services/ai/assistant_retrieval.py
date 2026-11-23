@@ -95,7 +95,7 @@ def _hit_matches(text: str, term: str) -> bool:
 
 
 def _plans(db: Session, project_id: str) -> list[PlanFile]:
-    return db.query(PlanFile).filter_by(project_id=project_id).order_by(PlanFile.created_at, PlanFile.id).all()
+    return db.query(PlanFile).filter(PlanFile.project_id == project_id, PlanFile.archived_at.is_(None)).order_by(PlanFile.created_at, PlanFile.id).all()
 
 
 class _Sheets:
@@ -103,7 +103,7 @@ class _Sheets:
 
     def __init__(self, db: Session, project_id: str, plans: list[PlanFile]):
         order = {plan.id: index for index, plan in enumerate(plans)}
-        rows = db.query(Sheet).filter_by(project_id=project_id).all()
+        rows = db.query(Sheet).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None)).all()
         self.rows = sorted(rows, key=lambda sheet: (order.get(sheet.file_id, len(order)), sheet.page_index, sheet.id))
         self.rank = {sheet.id: index for index, sheet in enumerate(self.rows)}
         self.by_id = {sheet.id: sheet for sheet in self.rows}
@@ -140,7 +140,7 @@ def _catalog(db: Session, project_id: str, anchor: Sheet | None, sheets: _Sheets
     """The project's wall tag definitions. The open sheet's PDF is preferred when a tag is defined twice."""
     anchor = anchor or (sheets.rows[0] if sheets and sheets.rows else None)
     if anchor is None:
-        anchor = db.query(Sheet).filter_by(project_id=project_id).order_by(Sheet.page_index, Sheet.id).first()
+        anchor = db.query(Sheet).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None)).order_by(Sheet.page_index, Sheet.id).first()
     return wall_workflow.catalog(db, anchor) if anchor is not None else []
 
 
@@ -163,7 +163,7 @@ def _effective_tag(wall: WallInstance) -> str:
 def _marks(db: Session, project_id: str) -> list[tuple[WallInstance, Sheet]]:
     """Detected marks that carry a tag and have not been removed by the estimator."""
     rows = (db.query(WallInstance, Sheet).join(Sheet, Sheet.id == WallInstance.sheet_id)
-            .filter(Sheet.project_id == project_id, WallInstance.review_status != "removed").all())
+            .filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None), WallInstance.review_status != "removed").all())
     return [(wall, sheet) for wall, sheet in rows if _effective_tag(wall)]
 
 
@@ -472,7 +472,8 @@ def _entity_lines(context: Session, page_id: str, kinds: tuple[str, ...]) -> lis
     return lines[:MAX_ENTITY_LINES]
 
 
-HEIGHT_KINDS = {"floor_height": "floor_to_floor", "floor_dimension": "other_vertical", "ceiling_height": "ceiling_note"}
+HEIGHT_KINDS = {"floor_height": "floor_to_floor", "floor_dimension": "other_vertical", "ceiling_height": "ceiling_note",
+                "clear_height": "clear_height"}
 
 
 def _height_options(context: Session, page_id: str, sheet_number: str, page_number: int) -> list[dict]:
@@ -483,6 +484,7 @@ def _height_options(context: Session, page_id: str, sheet_number: str, page_numb
     ordered = sorted(rows, key=lambda row: (-((row.box or [0, 0, 0, 0])[1]), row.kind))
     return [{"kind": HEIGHT_KINDS[row.kind], "value": row.value, "from": (row.details or {}).get("from_level", ""),
              "to": (row.details or {}).get("to_level", ""), "line": (row.details or {}).get("line", ""),
+             "room": (row.details or {}).get("room", ""),
              "sheet": sheet_number, "page": page_number} for row in ordered]
 
 
@@ -492,6 +494,10 @@ def _option_line(option: dict) -> str:
     if option["kind"] == "other_vertical":
         return (f"other vertical dimension between {option['from']} and {option['to']} "
                 f"(may be the ceiling height, not confirmed): {_one_line(option['value'], 40)}")
+    if option["kind"] == "clear_height":
+        where = f" at {option['room']}" if option.get("room") else ""
+        return (f"clear height inside the section between {option['from']} and {option['to']}{where}: "
+                f"{_one_line(option['value'], 40)} ({option.get('role') or 'deck'} height)")
     return f"ceiling height note: {_one_line(option['value'], 40)} — printed as: \"{_one_line(option['line'], 160)}\""
 
 
@@ -558,6 +564,9 @@ def _structured_evidence(context: Session, plans: list[PlanFile], sheets: "_Shee
         if page is None or left < 200:
             continue
         options = _height_options(context, page_id, page.sheet_number or "", page.page_number) if wants_height else []
+        _name_clear_heights(options)
+        measured = {option["from"] for option in options if option["kind"] == "clear_height"}
+        options = [option for option in options if not (option["kind"] == "other_vertical" and option["from"] in measured)]
         floors = [_option_line(option) for option in options]
         lines = list(floors)
         if kinds and not floors and page_id not in pointing:  # a plan that points at sections prints no heights itself
@@ -586,12 +595,33 @@ def _structured_evidence(context: Session, plans: list[PlanFile], sheets: "_Shee
     return items
 
 
-KIND_TEXT = {"floor_to_floor": "Floor-to-floor height (floor to the floor or roof above)",
-             "other_vertical": "Other vertical dimensions between the same floors (one may be the ceiling height)",
-             "ceiling_note": "Ceiling height printed in a note"}
+KIND_TEXT = {"floor_to_floor": "Floor height (floor to the floor or roof above)",
+             "deck": "Deck height (clear height up to the underside of the deck or slab)",
+             "ceiling": "Ceiling height (ceiling notes and clear heights that stop at a ceiling)",
+             "other_vertical": "Other vertical dimensions between the same floors (one may be the ceiling height)"}
 
 
 ASKS_ABOUT_STOREY = re.compile(r"(?<![A-Za-z])(?:ceilings?|clg|floor height|floor to floor|storey|story)(?![A-Za-z])", re.I)
+
+
+def _feet(value: str) -> float | None:
+    found = re.match(r"\s*(\d+)\s*['′]\s*-?\s*(?:(\d+)(?:\s+(\d+)\s*/\s*(\d+))?)?", value or "")
+    if not found:
+        return None
+    inches = float(found.group(2) or 0) + (float(found.group(3)) / float(found.group(4)) if found.group(3) and found.group(4) != "0" else 0)
+    return int(found.group(1)) + inches / 12
+
+
+DECK_MARGIN_FT = 1.25  # a clear height this close to the floor-to-floor height reaches the underside of the deck or slab
+
+
+def _name_clear_heights(options: list[dict]) -> None:
+    """Says which clear heights read up to the deck (close to the floor-to-floor height) and which stop lower, at a ceiling."""
+    storey = {option["from"]: _feet(option["value"]) for option in options if option["kind"] == "floor_to_floor"}
+    for option in options:
+        if option["kind"] == "clear_height":
+            full, value = storey.get(option["from"]), _feet(option["value"])
+            option["role"] = "deck" if full and value is not None and value >= full - DECK_MARGIN_FT else "ceiling"
 
 
 def height_options(question: str, evidence: list[dict]) -> list[dict]:
@@ -603,11 +633,15 @@ def height_options(question: str, evidence: list[dict]) -> list[dict]:
     if floors:  # a note is not tied to one floor, so it stays
         options = [option for option in options if option["kind"] == "ceiling_note" or _floor_key(option["from"]) & floors]
     main = {(_fold(option["value"]), option["from"]) for option in options if option["kind"] == "floor_to_floor"}
+    _name_clear_heights(options)
+    measured = {option["from"] for option in options if option["kind"] == "clear_height"}
+    # Clear heights read inside the section replace the loose "other vertical dimension" guesses of that floor.
+    options = [option for option in options if not (option["kind"] == "other_vertical" and option["from"] in measured)]
     seen, unique = set(), []
     for option in options:
         if option["kind"] == "other_vertical" and (_fold(option["value"]), option["from"]) in main:
             continue  # the same value is already listed as the floor-to-floor height
-        key = (option["kind"], _fold(option["value"]), option["from"], option["sheet"])
+        key = (option["kind"], _fold(option["value"]), option["from"], option["sheet"], option.get("room", ""))
         if key not in seen:
             seen.add(key)
             unique.append(option)
@@ -628,8 +662,13 @@ def verification_note(question: str, evidence: list[dict]) -> str:
     for kind, label in KIND_TEXT.items():
         grouped: dict[tuple, list[str]] = {}
         for option in options:
-            if option["kind"] == kind:
+            group = option.get("role") if option["kind"] == "clear_height" else option["kind"]
+            if option["kind"] == "ceiling_note":
+                group = "ceiling"
+            if group == kind:
                 span = f"{option['from']} to {option['to']}" if option["from"] else "note"
+                if option.get("room"):
+                    span += f", {option['room'].title()}"
                 grouped.setdefault((option["value"], span), []).append(f"{option['sheet'] or '-'} p{option['page']}")
         if grouped:
             lines.append(f"- {label}: " + "; ".join(

@@ -118,6 +118,8 @@ export interface WallWorkflow {
   scale_verification?: ScaleVerification | null;
   pixels_per_foot?: number | null;
   red_ready: boolean;
+  /** Tags Jev marked on this page (null while the page is not analysed); shown once the scale is verified and the height saved. */
+  marks_found?: number | null;
   stage: WallWorkflowStage;
   status: "idle" | "queued" | "running" | "waiting_scale" | "failed" | "done";
   error: string | null;
@@ -342,6 +344,10 @@ export interface WallTakeoffRow extends WallTakeoffNumbers {
   framing: boolean;
   runs: {
     id: string; length_ft: number; wall_sqft: number; own_build: boolean; double: boolean; twin_id?: string;
+    /** A side that takes board has no material yet: the estimator is asked. */
+    needs_material: boolean;
+    /** The two sides carry different boards, so the wall should be double traced. */
+    needs_double: boolean;
     board_applies: boolean; sides_detail: { side: string; material: string | null; layers: number; sqft: number }[];
     board_sqft: number; board_sheets: number; board_size: string; studs: number; track_lf: number; screws: number; tape_lf: number; mud_buckets: number;
   }[];
