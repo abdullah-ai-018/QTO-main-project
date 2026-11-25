@@ -399,7 +399,8 @@ input.bare:focus { background: var(--surface); }
   --qa-notice-ink: #5f3a00; --qa-chip-hover: var(--cyan-wash); --qa-logo-bg: #1e4d78;
 }
 .qa-launcher {
-  position: fixed; right: 18px; bottom: 76px; z-index: 45; width: 56px; height: 56px; padding: 0; overflow: visible;
+  position: fixed; right: 18px; bottom: 76px; z-index: 45; width: 44px; height: 44px; padding: 0; overflow: visible;
+  cursor: grab; touch-action: none; user-select: none;
   border-radius: 50%; border: 2px solid rgba(255, 255, 255, .92); background: var(--qa-logo-bg);
   box-shadow: 0 6px 18px rgba(30, 77, 120, .45), 0 0 0 1px rgba(30, 77, 120, .5);
   transition: transform .16s ease, box-shadow .16s ease;
@@ -412,6 +413,7 @@ input.bare:focus { background: var(--surface); }
 .qa-launcher.is-open::after { animation: none; }
 .qa-launcher:hover:not(:disabled) { transform: scale(1.07); border-color: #fff; box-shadow: 0 8px 22px rgba(30, 77, 120, .55), 0 0 0 1px rgba(30, 77, 120, .5); }
 .qa-launcher:active:not(:disabled) { transform: scale(.97); }
+.qa-launcher:active { cursor: grabbing; }
 @keyframes qa-pulse {
   0% { transform: scale(1); opacity: .55; }
   65%, 100% { transform: scale(1.38); opacity: 0; }

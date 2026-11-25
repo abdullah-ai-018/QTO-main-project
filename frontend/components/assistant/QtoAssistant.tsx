@@ -12,6 +12,29 @@ import type { AssistantCitation, AssistantMessage, AssistantStatus } from "@/lib
 
 const LOGO_1X = "/qto-assistant-logo-96.png";
 const LOGO_2X = "/qto-assistant-logo.png";
+const LAUNCHER = 44; // the round button's size in px
+const PANEL_W = 372;
+const POS_KEY = "qto-assistant-position"; // remembered in this browser only; a missing or broken value means the default corner
+
+type Pos = { x: number; y: number };
+
+/** Keeps the button fully inside the window. */
+function clampPos({ x, y }: Pos): Pos {
+  return {
+    x: Math.min(Math.max(8, x), window.innerWidth - LAUNCHER - 8),
+    y: Math.min(Math.max(8, y), window.innerHeight - LAUNCHER - 8),
+  };
+}
+
+/** The panel opens next to the button: above it when there is room, below it otherwise, always inside the window. */
+function panelPlace(pos: Pos): React.CSSProperties {
+  const height = Math.min(560, window.innerHeight - 168);
+  const left = Math.min(Math.max(8, pos.x + LAUNCHER / 2 - PANEL_W / 2), window.innerWidth - PANEL_W - 8);
+  let top = pos.y - height - 12;
+  if (top < 8) top = pos.y + LAUNCHER + 12;
+  top = Math.min(Math.max(8, top), window.innerHeight - height - 8);
+  return { left, top, right: "auto", bottom: "auto" };
+}
 const NEUTRAL: AssistantStatus[] = ["no_answer", "out_of_scope", "other_trade"];
 const NOTICE: AssistantStatus[] = ["unavailable", "not_ready"];
 
@@ -249,6 +272,58 @@ export default function QtoAssistant() {
     }
   };
 
+  // The button can be dragged anywhere on the screen; its place is kept for this browser.
+  const [pos, setPos] = useState<Pos | null>(null);
+  const drag = useRef<{ dx: number; dy: number; sx: number; sy: number; moved: boolean } | null>(null);
+  const skipClick = useRef(false);
+  useEffect(() => {
+    let saved: Pos | null = null;
+    try {
+      const raw = window.localStorage.getItem(POS_KEY);
+      if (raw) {
+        const v = JSON.parse(raw) as Pos;
+        if (Number.isFinite(v.x) && Number.isFinite(v.y)) saved = v;
+      }
+    } catch {
+      saved = null; // storage can be blocked or hold junk: fall back to the corner
+    }
+    setPos(clampPos(saved ?? { x: window.innerWidth - 18 - LAUNCHER, y: window.innerHeight - 76 - LAUNCHER }));
+    const keepInside = () => setPos((cur) => (cur ? clampPos(cur) : cur));
+    window.addEventListener("resize", keepInside);
+    return () => window.removeEventListener("resize", keepInside);
+  }, []);
+
+  const onDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!pos || e.button !== 0) return;
+    drag.current = { dx: e.clientX - pos.x, dy: e.clientY - pos.y, sx: e.clientX, sy: e.clientY, moved: false };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const onMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    const d = drag.current;
+    if (!d) return;
+    if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 5) return; // a small shake is still a click
+    d.moved = true;
+    setPos(clampPos({ x: e.clientX - d.dx, y: e.clientY - d.dy }));
+  };
+  const onUp = () => {
+    const d = drag.current;
+    drag.current = null;
+    if (!d?.moved || !pos) return;
+    skipClick.current = true; // the click that follows the drag must not open the panel
+    try {
+      window.localStorage.setItem(POS_KEY, JSON.stringify(pos));
+    } catch {
+      /* the place is only remembered where storage is allowed */
+    }
+  };
+  const onLauncherClick = () => {
+    if (skipClick.current) {
+      skipClick.current = false;
+      return;
+    }
+    toggle();
+  };
+
   if (!projectId) return null;
   const nearLimit = draft.length >= MAX_QUESTION_LENGTH * 0.8;
 
@@ -256,7 +331,7 @@ export default function QtoAssistant() {
     <div className="qa-root">
       {shown && (
         <section id="qto-assistant-panel" className="qa-panel" role="dialog" aria-label={ASSISTANT_NAME}
-          aria-modal="false" hidden={!open} onKeyDown={onKeyDown}>
+          aria-modal="false" hidden={!open} onKeyDown={onKeyDown} style={pos ? panelPlace(pos) : undefined}>
           <header className="qa-head">
             <img className="qa-head-logo" src={LOGO_1X} srcSet={`${LOGO_1X} 1x, ${LOGO_2X} 2x`} alt="" width={38} height={38} />
             <div className="qa-head-text">
@@ -319,8 +394,10 @@ export default function QtoAssistant() {
 
       <button ref={launcherRef} type="button" className={`qa-launcher${open ? " is-open" : ""}`}
         aria-label={open ? "Close QTO Assistant" : "Open QTO Assistant"} aria-expanded={open}
-        aria-controls="qto-assistant-panel" title={ASSISTANT_NAME} onClick={toggle}>
-        <img src={LOGO_1X} srcSet={`${LOGO_1X} 1x, ${LOGO_2X} 2x`} alt="" width={56} height={56} />
+        aria-controls="qto-assistant-panel" title={`${ASSISTANT_NAME} (drag to move)`} onClick={onLauncherClick}
+        onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+        style={pos ? { left: pos.x, top: pos.y, right: "auto", bottom: "auto" } : undefined}>
+        <img src={LOGO_1X} srcSet={`${LOGO_1X} 1x, ${LOGO_2X} 2x`} alt="" width={LAUNCHER} height={LAUNCHER} draggable={false} />
       </button>
     </div>
   );
