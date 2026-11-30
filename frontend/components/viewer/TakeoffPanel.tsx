@@ -76,6 +76,7 @@ export default function TakeoffPanel({ takeoff, hasHeight, floorName, selectedId
                     </summary>
                     {row.board_applies ? (
                       <ul className="tk-mats" aria-label={`Materials for ${row.tag}`}>
+                        {row.legend_sides ? <li className="tk-legend-sides"><span>Legend</span><b>{row.legend_sides}</b></li> : null}
                         <li><span>Board</span><b>{n(row.board_sqft, 0)} sq ft · {row.board_sheets} sheets ({row.board_size} ft)</b></li>
                         <li><span>Studs</span><b>{row.studs}</b></li>
                         <li><span>Track</span><b>{n(row.track_lf)} ft</b></li>
@@ -100,7 +101,7 @@ export default function TakeoffPanel({ takeoff, hasHeight, floorName, selectedId
                         <li key={run.id} className={`tk-run ${selectedId === run.id || selectedId === run.twin_id ? "on" : ""}`}>
                           <div className="tk-run-head">
                             <button className="tk-pick" onClick={() => onSelectRun(run.id)} aria-label={`Select wall ${index + 1} of ${row.tag}`}>
-                              Wall {index + 1} · {n(run.length_ft)} ft{run.double ? " · 2 sides" : ""}
+                              Wall {index + 1} · {n(run.length_ft)} ft × {n(run.height_ft ?? 0)} ft{run.height_label ? ` (${run.height_label})` : ""}{run.double ? " · 2 sides" : ""}
                               {run.needs_double ? <span className="tk-warn"> ⚠ double sided</span> : null}
                             </button>
                             <button className="tk-ib" onClick={() => onShowMaterials(run.id)} title="Materials" aria-label={`Materials of wall ${index + 1} of ${row.tag}`}><Icon name="layers" size={14} /></button>
@@ -110,7 +111,20 @@ export default function TakeoffPanel({ takeoff, hasHeight, floorName, selectedId
                             && run.sides_detail[0].material === run.sides_detail[1].material && run.sides_detail[0].layers === run.sides_detail[1].layers && (
                             <p className="tk-same">Same board on both sides · counted as one wall</p>
                           )}
+                          {!run.double && run.board_applies && run.sides_detail.length === 1 && (
+                            <p className="tk-same">One-sided wall · board on one face only</p>
+                          )}
                           {(run.double || row.runs.length > 1) && <SideLines run={run} indent />}
+                          {run.calc && run.calc.length > 0 && (
+                            <details className="tk-calc">
+                              <summary className="xs">How this wall is counted</summary>
+                              <ul>
+                                {run.calc.map((c) => (
+                                  <li key={c.item}><b>{c.item}</b> <span>{c.formula}</span></li>
+                                ))}
+                              </ul>
+                            </details>
+                          )}
                         </li>
                       ))}
                     </ul>

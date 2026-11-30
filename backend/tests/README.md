@@ -43,18 +43,20 @@ evaluate the live Jev, Gemini and Claude results.
 | `test_floor_walls.py` | Wall style groups, close-up montages, region filter, outline and boundary; Gemini judge with a stub: accepted groups only, budget cap, invalid box |
 | `test_kreo_client.py` | Kreo API client against a fake server: key header, call counts, polling and timeout, failure and HTTP errors, refused arguments |
 | `test_wall_pipeline_providers.py` | Jev choices and boxes, stable coordinate conversion, Gemini boundaries and Claude review-only validation |
-| `test_wall_runs.py` | Tracing a wall as a legend wall type: remembered colour, length and area from the floor height, materials per wall type, no board for concrete, the errors for a missing scale, height or unknown tag, per-side materials, double trace, and the traced-walls evidence the assistant receives |
+| `test_wall_runs.py` | Tracing a wall as a legend wall type: remembered colour, length and area from the floor height, materials per wall type, no board for concrete, the errors for a missing scale, height or unknown tag, per-side materials, double trace, one-sided / same board on both faces / different boards read from the legend (board counted per face, the double-sided signal only for different boards, one trace and a double trace giving the same board), and the traced-walls evidence the assistant receives |
 | `test_render_batches.py` | Parallel page rendering of a big PDF and its fallback when a render process fails |
-| `test_replace_upload.py` | A PDF uploaded again hides the earlier copy (kept in the database); legend side-by-side board reading |
+| `test_revisions.py` | The same PDF uploaded again (even after a delete) brings back its earlier copy with its work and is not read again; a revised PDF takes over heights, scale and traced walls (double traces paired) by sheet number, but not walls on a sheet of another size |
+| `test_semantic_search.py` | Meaning search: pages cut into chunks, embedded once, found by meaning with no word in common, nothing returned for an unrelated question |
+| `test_replace_upload.py` | A PDF uploaded again hides the earlier copy (kept in the database); "Replace PDF" hides the old PDF only once the new one is ready, and a failed replacement hides nothing; legend side-by-side board reading |
 | `test_markup_truth.py` | Markup truth for the two-part eval on synthetic images: legend rows (pastel swatches, notes beside the label, MR variants), per-type masks without area fills, geometry and type scores |
 | `test_tag_symbols.py` | Wall tag symbol filter on synthetic PDFs: grid bubbles (curved and polyline circles), detail callouts, symbol learned from lettered tags |
 | `test_wall_legend_cells.py` | Wall legends drawn as tag cells (1, 2a, 10) with their rows, categories from printed materials, note numbers rejected, and automatic tag marking of every floor plan |
-| `test_wall_workflow.py` | PDF upload and rendering, resume from failures, per-page scale gate, persistent overlays, type colors and estimator audit history |
-| `test_tag_locator.py` | Tag callouts from the PDF text layer, OCR and Jev image tiers, notes column exclusion, no probability dropping |
+| `test_wall_workflow.py` | PDF upload and rendering, resume from failures, per-page scale gate, persistent overlays, type colors and estimator audit history; one page that breaks (any error) does not stop the others |
+| `test_tag_locator.py` | Tag callouts from the PDF text layer, OCR and Jev image tiers, notes column exclusion, no probability dropping; numbered wall tags marked only where printed alone and confirmed by Jev; the right-hand notes and title column never marked; a callout Jev says is not a wall tag left out |
 | `test_local_page_kind.py` | Page classification from printed titles: floor plan titles, index rows and references, wall type headings, pages left to Jev |
 | `test_deepseek_client.py` | DeepSeek request shape, usage mapping and error messages |
 | `test_assistant_retrieval.py` | Evidence ordering with the open sheet first, tag definitions and mark counts, outline and suggestions |
-| `test_assistant_guard.py` and `test_qto_assistant.py` | Fixed refusals, quote and number verification, typo repair, history, router fallback |
+| `test_assistant_guard.py` and `test_qto_assistant.py` | Fixed refusals, quote and number verification (whole values only, so "2 ft" is never backed by "12 ft", and the same kind of unit), typo repair, history, router fallback, each answer's AI cost booked as an ai_runs row, the daily budget |
 | `test_ai_lifecycle.py` | Job deduplication, stale jobs, dispatch failures and retired routes |
 | `test_evals_match.py` | The golden-sheet wall matcher |
 | `test_pricing.py` | AI call cost from published prices: known models, Haiku long prompts, DeepSeek peak hours, unknown model gives None |

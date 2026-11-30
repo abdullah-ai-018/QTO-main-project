@@ -70,3 +70,38 @@ def test_list_markers_and_spelled_numbers_are_ignored_and_the_users_own_tokens_m
 def test_answers_are_trimmed_and_collapsed():
     assert guard.clean_answer("  one\n\n\n\ntwo  ") == "one\n\ntwo"
     assert len(guard.clean_answer("x" * 5000)) == guard.MAX_ANSWER_CHARS
+
+
+def test_a_number_inside_a_longer_number_does_not_support_the_answer():
+    # The reproduced case: the evidence says 12 ft, the answer says 2 ft. "2" is printed inside "12", not as itself.
+    evidence = ["Floor 2 wall height: 12 ft (12'-0\")."]
+    assert "2 ft" in guard.unsupported_tokens("The wall is 2 ft high.", evidence)
+    assert guard.unsupported_tokens("The wall is 12 ft high.", evidence) == []
+    assert guard.unsupported_tokens("The wall is 12'-0\" high.", evidence) == []
+    # 5/8" board is not supported by a 3-5/8" stud, and 2 is not supported by 2.5.
+    assert "5/8" in guard.unsupported_tokens('It uses 5/8" board.', ['3-5/8" METAL STUDS'])
+    assert "2" in guard.unsupported_tokens("2 layers", ["2.5 layers"])
+
+
+def test_a_value_must_carry_the_same_kind_of_unit_as_the_evidence():
+    evidence = ["Wall 2A: 45.5 ft long, wall area 455 sq ft, 2 layers of 5/8\" GWB."]
+    assert guard.unsupported_tokens("Wall 2A is 45.5 ft long with 455 sq ft of wall.", evidence) == []
+    assert "455 ft" in guard.unsupported_tokens("Wall 2A is 455 ft long.", evidence)   # an area used as a length
+    assert "2 ft" in guard.unsupported_tokens("Wall 2A is 2 ft long.", evidence)       # a layer count used as a length
+    # "2 in the legend" is not 2 inches, and 45.50 ft is 45.5 ft.
+    assert guard.unsupported_tokens("There are 2 in the legend; 45.50 ft.", evidence) == []
+
+
+def test_drywall_facts_in_words_must_be_backed_by_the_evidence():
+    evidence = ['Wall type 2A: Two-sided, same board: 2 layers of 5/8" Type X GWB on each face. 2 HOUR RATED PARTITION.']
+    assert guard.unsupported_claims("2A has 5/8\" Type X board on each side and is 2 hour rated.", evidence) == []
+    assert guard.unsupported_claims("2A is a double sided wall.", evidence) == ["double sided"]
+    assert guard.unsupported_claims("2A is one-sided.", evidence) == ["one-sided"]
+    assert guard.unsupported_claims("2A uses cement board.", evidence) == ["cement board"]
+    assert "concrete" in guard.unsupported_claims("2A is a concrete wall.", evidence)
+
+
+def test_a_denied_fact_needs_no_evidence():
+    evidence = ['Wall type 2A: Two-sided, same board: 2 layers of 5/8" Type X GWB on each face.']
+    assert guard.unsupported_claims("No, 2A is not double sided: it has the same board on both sides.", evidence) == []
+    assert guard.unsupported_claims("2A is double sided.", evidence) == ["double sided"]

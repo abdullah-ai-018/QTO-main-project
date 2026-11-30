@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import Icon from "@/components/layout/Icon";
+import ThemeToggle from "@/components/layout/ThemeToggle";
 import { api, logout } from "@/lib/api";
 import type { User } from "@/lib/types";
 
@@ -26,6 +27,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           <img src="/protake-word.png" alt="Protake" height={7} />
         </Link>
         <span className="spacer" />
+        <ThemeToggle />
         {user && <span className="avatar" title={`${user.name || ""} ${user.email}`.trim()}>{initials}</span>}
         <button title="Log out" aria-label="Log out" onClick={logout}>
           <Icon name="logout" size={17} />

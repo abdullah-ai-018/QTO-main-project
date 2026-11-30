@@ -11,7 +11,7 @@ export interface ToolDef {
   hint: string;
 }
 
-/** The tools, grouped like a drawing program's tool rail. Every one of them works on the floor plan. */
+/** The drawing and measuring tools of the side rail (the ones the estimator always had). */
 export const TOOL_GROUPS: { name: string; tools: ToolDef[] }[] = [
   { name: "Select", tools: [
     { id: "select", label: "Select", key: "v", icon: "select", hint: "Click a wall or area to select it. Drag its corners to resize or reshape." },
@@ -40,10 +40,29 @@ export const TOOL_GROUPS: { name: string; tools: ToolDef[] }[] = [
 
 export const ALL_TOOLS: ToolDef[] = TOOL_GROUPS.flatMap((g) => g.tools);
 
-/** The vertical tool rail: one bar that never scrolls. The first button opens the gallery of all plans. */
-export default function ToolRail({ tool, onChoose, disabled, galleryOpen, onGallery }: {
+export interface RailAction {
+  id: string;
+  label: string;
+  key?: string;
+  icon: IconName;
+  hint: string;
+  on?: boolean;
+  disabled?: boolean;
+  run: () => void;
+}
+
+export interface RailGroup {
+  name: string;
+  actions: RailAction[];
+}
+
+/**
+ * The side rail: the gallery, the drawing and measuring tools the estimator always had, and the extras (straight
+ * lines, double trace, the panel, shortcuts). One column; it scrolls up and down on a short screen.
+ */
+export default function ToolRail({ tool, onChoose, disabled, galleryOpen, onGallery, after = [] }: {
   tool: Tool; onChoose: (t: Tool) => void; disabled?: Partial<Record<Tool, boolean>>;
-  galleryOpen: boolean; onGallery: () => void;
+  galleryOpen: boolean; onGallery: () => void; after?: RailGroup[];
 }) {
   return (
     <nav className="toolrail" aria-label="Tools">
@@ -53,13 +72,24 @@ export default function ToolRail({ tool, onChoose, disabled, galleryOpen, onGall
           <Icon name="sheets" size={19} />
         </button>
       </div>
-      {TOOL_GROUPS.map((group) => (
-        <div key={group.name} className="rail-group" role="group" aria-label={group.name}>
-          {group.tools.map((t) => (
+      {TOOL_GROUPS.map((g) => (
+        <div key={g.name} className="rail-group" role="group" aria-label={g.name}>
+          {g.tools.map((t) => (
             <button key={t.id} type="button" className={`rail-btn ${tool === t.id ? "on" : ""}`} aria-pressed={tool === t.id}
               disabled={disabled?.[t.id]} onClick={() => onChoose(t.id)} aria-label={`${t.label} (${t.key.toUpperCase()})`}
               data-tip={`${t.label}  ·  ${t.key.toUpperCase()}`} title={t.hint}>
               <Icon name={t.icon} size={19} />
+            </button>
+          ))}
+        </div>
+      ))}
+      {after.map((g) => (
+        <div key={g.name} className="rail-group" role="group" aria-label={g.name}>
+          {g.actions.map((a) => (
+            <button key={a.id} type="button" className={`rail-btn ${a.on ? "on" : ""}`} aria-pressed={a.on === undefined ? undefined : a.on}
+              disabled={a.disabled} onClick={a.run} aria-label={a.key ? `${a.label} (${a.key})` : a.label}
+              data-tip={a.key ? `${a.label}  ·  ${a.key}` : a.label} title={a.hint}>
+              <Icon name={a.icon} size={19} />
             </button>
           ))}
         </div>

@@ -14,6 +14,7 @@ from app.services.takeoff.geometry import compute_quantity
 
 PLAN_LABEL = re.compile(r"\b(?:floor|cellar|basement|ground level|level \d+)\s+plan\b", re.I)
 DETAIL_LABEL = re.compile(r"\b(?:detail|elevation|section|enlarged)\b", re.I)
+PLAN_MAX_INCHES_PER_FOOT = 1.0  # 1" = 1'-0" (1:12); anything larger is a detail scale
 UNSPECIFIED = re.compile(r"\b(?:not to scale|n\.?\s*t\.?\s*s\.?|scale\s*[:=]?\s*as (?:indicated|shown))\b", re.I)
 
 
@@ -73,6 +74,9 @@ def printed_plan_scale(page: fitz.Page, dpi: float) -> dict:
         for label, ratio in printed_scales(text):
             notes.append({"label": label, "ratio": ratio, "evidence": text[:400], "box": line["box"],
                           "context": _scale_context(line, captions)})
+    # A floor plan is drawn at 1" = 1'-0" or smaller. Larger scales on the sheet belong to details (or are misread
+    # text such as 11" = 1'-0"), so they never make the plan's scale ambiguous.
+    notes = [note for note in notes if note["ratio"] <= PLAN_MAX_INCHES_PER_FOOT]
     named_plan = [note for note in notes if note["context"] == "plan"]
     conflicting_note = any(
         _scale_context(line, captions) in ({"plan"} if named_plan else {"plan", None})
@@ -90,8 +94,9 @@ def printed_plan_scale(page: fitz.Page, dpi: float) -> dict:
 
 
 def verify_sheet_from_pdf(db: Session, sheet: Sheet, page: fitz.Page) -> None:
-    if is_verified(sheet) or sheet.scale_verification is not None:
-        return
+    earlier = sheet.scale_verification if isinstance(sheet.scale_verification, dict) else None
+    if is_verified(sheet) or (sheet.scale_verification is not None and (earlier or {}).get("method") != "unresolved"):
+        return  # a scale already settled (by the PDF or the estimator) is never read again; an unresolved one is
     old_scale = sheet.pixels_per_foot
     if sheet.scale_source in ("preset", "calibrated") and old_scale and isfinite(old_scale) and old_scale > 0:
         proof = {"method": sheet.scale_source, "label": sheet.scale_text, "pixels_per_foot": old_scale}

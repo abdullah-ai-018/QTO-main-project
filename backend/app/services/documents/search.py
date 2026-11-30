@@ -6,6 +6,7 @@ from the PDF text layer (garbled fonts repaired) on vector sheets, from the OCR 
 
 import json
 import os
+import uuid
 
 import fitz
 
@@ -44,10 +45,18 @@ def sheet_lines(sheet, pdf_path: str, doc_cache: dict) -> list[dict]:
         lines = [{"text": w["text"], "box": w["box"]} for w in sheet_ocr(sheet.image_path, run=False) or []]
         if not lines:
             return []  # OCR may still be running; don't cache an empty answer
-    tmp = path + ".tmp"
-    with open(tmp, "w") as fh:
-        json.dump(lines, fh)
-    os.replace(tmp, path)
+    # The cache is only a speed-up. Two searches at once each write their own temporary file, so neither can move
+    # the other's file away (that failed the second search), and a failed write never fails the search.
+    tmp = f"{path}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    try:
+        with open(tmp, "w") as fh:
+            json.dump(lines, fh)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
     return lines
 
 

@@ -66,6 +66,8 @@ interface Props {
   onDelete: (id: string) => void;
   onCalibrate: (pixelLength: number) => void;
   fitSignal: number;
+  /** Straight-line lock from the tool bar: every new segment is horizontal or vertical, as if Shift were held. */
+  ortho?: boolean;
   wallOverlays: WallOverlay[];
   showDetections: boolean;
   showAnnotations: boolean;
@@ -239,7 +241,7 @@ export default function Viewer(props: Props) {
     if (!p) return null;
     let pt: Point = [(p.x - view.x) / view.scale, (p.y - view.y) / view.scale];
     const last = draft[draft.length - 1];
-    if (shift && last) {
+    if ((shift || props.ortho) && last) {
       const dx = Math.abs(pt[0] - last[0]);
       const dy = Math.abs(pt[1] - last[1]);
       pt = dx > dy ? [pt[0], last[1]] : [last[0], pt[1]];
@@ -719,12 +721,8 @@ export default function Viewer(props: Props) {
         <div className="banner">Pick a condition on the right first.</div>
       )}
       <div className="hud">{hud}</div>
-      <div className="zoomctl" role="group" aria-label="Zoom">
-        <button onClick={() => zoomBy(1.25)} title="Zoom in" aria-label="Zoom in"><Icon name="plus" size={16} /></button>
-        <div className="z">{Math.round(view.scale * 100)}%</div>
-        <button onClick={() => zoomBy(0.8)} title="Zoom out" aria-label="Zoom out"><Icon name="minus" size={16} /></button>
-        <button onClick={fit} title="Fit sheet (F)" aria-label="Fit sheet"><Icon name="fit" size={16} /></button>
-      </div>
+      {/* Zoom in, zoom out and fit are in the tool sidebar; the sheet only shows how far it is zoomed. */}
+      <div className="zoompct" aria-live="polite" title="Zoom (scroll, + and - keys, or the sidebar)">{Math.round(view.scale * 100)}%</div>
     </div>
   );
 }

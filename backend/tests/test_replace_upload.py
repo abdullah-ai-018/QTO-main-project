@@ -6,7 +6,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.db import Base
 from app.models import Organization, PlanFile, Project, Sheet
-from app.routers.files import archive_replaced
+from app.services.documents.pdf_processing import archive_replaced
 from app.services.takeoff.materials import legend_sides
 
 
@@ -45,6 +45,48 @@ def test_same_content_or_same_name_archives_the_old_copy():
 
     again = _plan(db, "c", "keep.pdf", "h5")
     assert archive_replaced(db, again) == 1
+
+
+def test_replace_pdf_archives_the_picked_pdf_only_when_the_new_one_is_ready(monkeypatch):
+    """"Replace PDF" with a different file: the old PDF stays in use while the new one is read, and if the new one
+    fails the old one is kept. Only a ready replacement hides it."""
+    from app.services.documents import pdf_processing as pp
+
+    db = _db()
+    _plan(db, "old", "plans-v1.pdf", "h1")
+    new = _plan(db, "new", "plans-v2.pdf", "h2")
+    new.replaces_id = "old"
+    db.commit()
+    live = lambda: {p.id for p in db.query(PlanFile).filter(PlanFile.archived_at.is_(None))}  # noqa: E731
+    assert live() == {"old", "new"}  # uploaded, not read yet: nothing hidden
+
+    class _NoClose:
+        def __init__(self, session):
+            self.session = session
+
+        def __getattr__(self, name):
+            return getattr(self.session, name)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(pp, "SessionLocal", lambda: _NoClose(db))
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("cannot open")
+
+    monkeypatch.setattr(pp.fitz, "open", broken)
+    try:
+        pp.process_file("new")
+    except RuntimeError:
+        pass
+    assert db.get(PlanFile, "new").status == "failed"
+    assert live() == {"old", "new"}  # the failed replacement hid nothing
+
+    assert archive_replaced(db, db.get(PlanFile, "new")) == 1  # what process_file does once the new PDF is ready
+    db.commit()
+    assert live() == {"new"}
+    assert db.query(Sheet).filter(Sheet.file_id == "old", Sheet.archived_at.is_(None)).count() == 0
 
 
 def test_legend_sides_reads_each_side_or_asks():

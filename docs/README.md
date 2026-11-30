@@ -14,6 +14,8 @@ walls and get the materials counted. This folder is the up-to-date description o
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Change the code: layout, tests, UI rules, branches and merging |
 | [DOCUMENT_CONTEXT.md](DOCUMENT_CONTEXT.md) | See how page text and entities are saved for the chatbot |
 | [PRODUCTION_CHECKLIST.md](PRODUCTION_CHECKLIST.md) | Prepare for real users |
+| [SYSTEM_REVIEW.md](SYSTEM_REVIEW.md) | See how the analysis and the chatbot work, the open risks, and what to build next |
+| [TEST_REPORT.md](TEST_REPORT.md) | See the latest full test: wall sides, tag marks, takeoff math, chatbot, on a real PDF |
 | [FLOWCHART.html](FLOWCHART.html) | Open the one-page picture of the workflow |
 
 ## The system in one minute

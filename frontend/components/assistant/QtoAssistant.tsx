@@ -56,8 +56,24 @@ function DocIcon() {
   );
 }
 
+const DARK_1X = "/qto-assistant-logo-dark-96.png";
+const DARK_2X = "/qto-assistant-logo-dark.png";
+
+/** The assistant's logo in the colours of the theme: blue and white, or black and yellow. Both are in the page and
+ * the theme shows one, so switching the theme recolours it at once. */
+function Logo({ className, size }: { className?: string; size: number }) {
+  return (
+    <>
+      <img className={`${className || ""} qa-logo-light`} src={LOGO_1X} srcSet={`${LOGO_1X} 1x, ${LOGO_2X} 2x`} alt=""
+        width={size} height={size} draggable={false} />
+      <img className={`${className || ""} qa-logo-dark`} src={DARK_1X} srcSet={`${DARK_1X} 1x, ${DARK_2X} 2x`} alt=""
+        width={size} height={size} draggable={false} />
+    </>
+  );
+}
+
 function Avatar() {
-  return <img className="qa-avatar" src={LOGO_1X} srcSet={`${LOGO_1X} 1x, ${LOGO_2X} 2x`} alt="" width={28} height={28} />;
+  return <Logo className="qa-avatar" size={28} />;
 }
 
 function Citation({ c, onOpen }: { c: AssistantCitation; onOpen: (c: AssistantCitation) => void }) {
@@ -333,7 +349,7 @@ export default function QtoAssistant() {
         <section id="qto-assistant-panel" className="qa-panel" role="dialog" aria-label={ASSISTANT_NAME}
           aria-modal="false" hidden={!open} onKeyDown={onKeyDown} style={pos ? panelPlace(pos) : undefined}>
           <header className="qa-head">
-            <img className="qa-head-logo" src={LOGO_1X} srcSet={`${LOGO_1X} 1x, ${LOGO_2X} 2x`} alt="" width={38} height={38} />
+            <Logo className="qa-head-logo" size={38} />
             <div className="qa-head-text">
               <strong>{ASSISTANT_NAME}</strong>
               <span>Drywall project assistant</span>
@@ -397,7 +413,7 @@ export default function QtoAssistant() {
         aria-controls="qto-assistant-panel" title={`${ASSISTANT_NAME} (drag to move)`} onClick={onLauncherClick}
         onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
         style={pos ? { left: pos.x, top: pos.y, right: "auto", bottom: "auto" } : undefined}>
-        <img src={LOGO_1X} srcSet={`${LOGO_1X} 1x, ${LOGO_2X} 2x`} alt="" width={LAUNCHER} height={LAUNCHER} draggable={false} />
+        <Logo size={LAUNCHER} />
       </button>
     </div>
   );

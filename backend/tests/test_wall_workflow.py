@@ -345,3 +345,23 @@ def test_unsure_or_failed_choice_keeps_the_best_guess_for_review(monkeypatch, tm
         assert wall_workflow._annotate(run, db, sheet, image, walls)
     assert walls[0].annotation["confidence"] <= 0.3 and "review" in walls[0].annotation["reason"]
     assert len(walls[0].annotation["boundaries"]) == 2
+
+
+def test_one_page_that_breaks_does_not_stop_the_other_pages(monkeypatch):
+    """Any failure while reading one page (not only a model error) becomes that page's error; the others are kept."""
+    from types import SimpleNamespace
+
+    from app.services.ai import llm, wall_workflow
+
+    monkeypatch.setattr(wall_workflow, "_check_budget", lambda db, run: None)
+    db = SimpleNamespace(commit=lambda: None)
+    run = SimpleNamespace(result={}, input_tokens=0, output_tokens=0, cost_usd=0.0, model=None)
+
+    def read(path):
+        if path == "broken.png":
+            raise OSError("cannot identify image file")
+        return {"page": path}, {"model": "jev-test", "input_tokens": 1, "output_tokens": 1}
+
+    results = wall_workflow._call_many(db, run, "jev", read, [("a.png",), ("broken.png",), ("c.png",)])
+    assert results[0][0] == {"page": "a.png"} and results[2][0] == {"page": "c.png"}
+    assert isinstance(results[1], llm.AIError) and "could not be read" in str(results[1])

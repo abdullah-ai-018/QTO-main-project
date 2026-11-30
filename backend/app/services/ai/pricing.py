@@ -19,10 +19,21 @@ PRICES: dict[tuple[str, str], tuple[float, float]] = {
     ("anthropic", "claude-haiku-5-5"): (0.10, 0.50),  # prompts up to 100,000 tokens; see LONG_PROMPT
     # https://aistudio.google.com/docs/pricing (retrieved 2026-11-17), Standard paid tier, no length tiers
     ("google", "gemini-4-hydrogen"): (1.50, 7.50),
+    # same page (retrieved 2026-11-25): Gemini 3.6 Flash, the chatbot's model; output includes thinking tokens.
+    # $0.75 / $3.75 through 2026-12-31, then $1.50 / $7.50 (see LATER).
+    ("google", "gemini-3.6-flash"): (0.75, 3.75),
+    # same page (retrieved 2026-11-30): embeddings for the chatbot's meaning search, text input only
+    ("google", "gemini-embedding-2"): (0.20, 0.0),
+    ("google", "gemini-embedding-001"): (0.15, 0.0),
     # https://docs.typesafe.ai/models (retrieved 2026-11-17): $42 per billion input tokens, output free
     ("typesafe", "jev-latest"): (0.042, 0.0),
     ("typesafe", "jev-1.14.0"): (0.042, 0.0),
     ("typesafe", "jev-1.13.0"): (0.042, 0.0),
+}
+
+# Announced price changes: from that UTC date on, the model costs these prices instead.
+LATER: dict[tuple[str, str], tuple[datetime, tuple[float, float]]] = {
+    ("google", "gemini-3.6-flash"): (datetime(2027, 1, 1, tzinfo=timezone.utc), (1.50, 7.50)),
 }
 
 # https://platform.claude.com/docs/en/about-claude/pricing#long-context-pricing (retrieved 2026-11-17):
@@ -74,6 +85,8 @@ def estimate_cost(provider: str, model: str | None, in_tok: int, out_tok: int,
         if not key:
             return None
         rates = PRICES[key]
+        if key in LATER and (at or datetime.now(timezone.utc)) >= LATER[key][0]:
+            rates = LATER[key][1]
         if key in LONG_PROMPT and in_tok > LONG_PROMPT[key][0]:
             rates = LONG_PROMPT[key][1]
     if rates is None:

@@ -127,6 +127,16 @@ export default function WallDocuments({ projectId, files, workflows, onRefresh, 
                 setErrors((errors) => ({ ...errors, [file.id]: error.message }));
               })}>Delete</button>
             </div>
+            {file.replaces_id && file.status !== "ready" && (() => {
+              const old = files.find((other) => other.id === file.replaces_id);
+              return old ? (
+                <p className="small muted" style={{ margin: 0, padding: "8px 16px" }}>
+                  {file.status === "failed"
+                    ? `This PDF could not be read, so "${old.filename}" is still in use.`
+                    : `Replaces "${old.filename}" when it is ready. Until then "${old.filename}" stays in use.`}
+                </p>
+              ) : null;
+            })()}
             {errorsForFile && (
               <p className="small error" role="alert" style={{ margin: 0, padding: "10px 16px" }}>{errorsForFile}</p>
             )}

@@ -583,19 +583,6 @@ button.qa-cite:hover { background: var(--qa-chip-hover); border-color: var(--qa-
 .tk-pick { text-align: left; padding-left: 0; }
 .tk-sides { list-style: none; margin: 2px 0 0; padding: 0; display: grid; gap: 2px; }
 
-/* ---- Tool rail (left) and menu bar (top) of the sheet viewer ---- */
-.toolrail { width: 52px; flex: none; display: flex; flex-direction: column; gap: 2px; padding: 6px 0; overflow-y: auto; overflow-x: visible;
-  background: var(--surface); border-right: 1px solid var(--rule); z-index: 5; }
-.rail-group { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 0 6px; border-bottom: 1px solid var(--rule); }
-.rail-group:last-child { border-bottom: 0; }
-.rail-btn { position: relative; width: 38px; height: 38px; display: grid; place-items: center; border-radius: 9px; border: 1px solid transparent;
-  background: transparent; color: var(--ink); cursor: pointer; padding: 0; }
-.rail-btn:hover:not(:disabled) { background: var(--sunken); }
-.rail-btn.on { background: var(--mark); border-color: #d9a91c; }
-.rail-btn:disabled { opacity: .4; cursor: not-allowed; }
-.rail-btn::after { content: attr(data-tip); position: fixed; margin-left: 52px; padding: 5px 9px; border-radius: 6px; background: #111827; color: #fff;
-  font-size: 12px; white-space: nowrap; pointer-events: none; opacity: 0; transform: translateX(-4px); transition: opacity .12s, transform .12s; z-index: 70; }
-.rail-btn:hover::after, .rail-btn:focus-visible::after { opacity: 1; transform: none; }
 .menu { position: relative; }
 .menu > button { height: 30px; padding: 0 10px; border: 0; background: transparent; border-radius: 6px; color: var(--ink); font-size: var(--t-sm); cursor: pointer; }
 .menu > button:hover, .menu > button.on { background: var(--sunken); }
@@ -766,16 +753,8 @@ button.primary:active:not(:disabled) { transform: translateY(1px); }
 .dl-pop small { display: block; margin-top: 2px; font-size: 11.5px; font-weight: 400; color: #5c6873; white-space: normal; }
 
 .viewer-body { background: #fff; }
-.toolrail { width: 44px; padding: 6px 0; gap: 0; overflow: hidden; background: var(--vb); border-right: 0; align-items: center; }
-.toolrail .rail-group { width: 100%; padding: 4px 0; gap: 2px; border-bottom: 1px solid rgba(255,255,255,.16); }
-.toolrail .rail-group:last-child { border-bottom: 0; }
-.toolrail .rail-btn { width: 32px; height: 32px; border-radius: 7px; color: #fff; }
-.toolrail .rail-btn:hover:not(:disabled) { background: rgba(255,255,255,.18); }
-.toolrail .rail-btn.on { background: #fff; color: var(--vb); border-color: transparent; }
-.toolrail .rail-btn::after { margin-left: 40px; }
-@media (max-height: 640px) { .toolrail .rail-btn { width: 28px; height: 28px; } .toolrail .rail-group { padding: 3px 0; } }
 
-.gallery { position: absolute; left: 44px; top: 0; bottom: 0; width: 276px; z-index: 40; display: flex; flex-direction: column; background: #fff; border-right: 1px solid var(--rule); box-shadow: 8px 0 24px rgba(15, 42, 67, .14); animation: gl-in .16s ease; }
+.gallery { position: absolute; left: 82px; top: 0; bottom: 0; width: 276px; z-index: 40; display: flex; flex-direction: column; background: #fff; border-right: 1px solid var(--rule); box-shadow: 8px 0 24px rgba(15, 42, 67, .14); animation: gl-in .16s ease; }
 @keyframes gl-in { from { opacity: 0; transform: translateX(-8px); } to { opacity: 1; transform: none; } }
 .gallery-head { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--rule); font-size: 13px; color: var(--vb); }
 .gallery-head span { font-size: 11.5px; color: var(--faint); flex: 1; }
@@ -893,3 +872,75 @@ button.primary:active:not(:disabled) { transform: translateY(1px); }
 .cm button.danger .cm-ic { color: #b42318; }
 .cm button.danger:hover:not(:disabled) { background: #fdecea; color: #b42318; }
 .tk-same { margin: 0 0 0 2px; font-size: 10.5px; color: #1d7044; }
+.tk-legend-sides b { font-weight: 500; white-space: normal; text-align: right; }
+.tp-sides { display: block; margin-top: 1px; color: #1d7044; }
+.tp-sides-diff { color: var(--danger); font-weight: 600; }
+.tp-auto { margin: 0 0 8px; padding: 6px 8px; border-radius: 6px; background: #ecfdf3; color: #14532d; font-size: 12px; line-height: 1.45; }
+.tp-auto kbd { font: inherit; font-size: 11px; padding: 0 4px; border: 1px solid #86efac; border-radius: 3px; background: #fff; }
+.notice-ok { display: flex; align-items: center; gap: 10px; margin: 0 0 12px; padding: 8px 12px; border-radius: 8px;
+  background: #ecfdf3; border: 1px solid #bbf7d0; color: #14532d; font-size: 13px; }
+.notice-ok button { margin-left: auto; }
+
+/* The tool ribbon: every tool in one line under the top bar. Groups are labelled; on a narrow screen the ribbon scrolls
+   sideways so the sheet keeps its room. */
+.viewer-shell { grid-template-rows: auto auto 1fr auto; }
+.ribbon { display: flex; align-items: stretch; gap: 0; padding: 4px 8px; background: var(--surface);
+  border-bottom: 1px solid var(--rule); overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; min-width: 0; }
+.rib-group { display: flex; flex-direction: column; align-items: center; justify-content: space-between; flex: none;
+  padding: 2px 5px; border-right: 1px solid var(--rule); }
+.rib-group:last-child { border-right: 0; }
+.rib-buttons { display: flex; flex-wrap: nowrap; gap: 3px; }
+.rib-btn { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; width: clamp(38px, 3.8vw, 58px); min-height: 48px;
+  padding: 4px 2px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--ink);
+  font: inherit; cursor: pointer; }
+.rib-btn:hover:not(:disabled) { background: var(--sunken); border-color: var(--rule); }
+.rib-btn.on { background: var(--mark); border-color: #d9a91c; color: var(--ink); }
+.rib-btn:disabled { opacity: .4; cursor: not-allowed; }
+.rib-label { font-size: 10px; line-height: 1.1; font-weight: 600; text-align: center; white-space: normal; max-width: 100%; }
+.rib-name { font-size: 9.5px; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; margin-top: 2px; white-space: nowrap; }
+@media (max-width: 800px) { .rib-btn { min-height: 44px; } }
+.gallery { left: 52px !important; }
+.zoompct { position: absolute; right: 12px; bottom: 12px; padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 600;
+  background: var(--surface); color: var(--graphite); border: 1px solid var(--rule); pointer-events: none; }
+.bp-legend { margin: 0 0 8px; }
+.bp-legend summary { cursor: pointer; color: var(--cyan); font-weight: 600; }
+.bp-legend p { margin: 4px 0 0; padding: 6px 8px; border-radius: 6px; background: var(--sunken); color: var(--graphite); line-height: 1.45; max-height: 96px; overflow-y: auto; }
+.bp-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.bp-chips button { height: 22px; padding: 0 7px; font-size: 10.5px; }
+.bp-chips button.on { background: var(--cyan); border-color: var(--cyan); color: #fff; }
+:root[data-theme="dark"] .bp-chips button.on { color: #000; }
+.tp-hgroup { margin: 4px 0 6px; }
+.tp-hname { display: block; font-size: 10.5px; font-weight: 700; color: var(--cyan); margin: 0 0 3px; text-transform: uppercase; letter-spacing: .04em; }
+.tp-hchips { display: flex; flex-wrap: wrap; gap: 4px; }
+.tp-hchip { height: 26px; padding: 0 8px; border: 1px solid var(--rule-strong); border-radius: 6px; background: var(--surface); color: var(--ink); font-size: 12px; cursor: pointer; }
+.tp-hchip.on { background: var(--cyan); border-color: var(--cyan); color: #fff; }
+.tp-hchip.on .xs { color: #fff; }
+.tp-typed { display: flex; gap: 6px; margin-top: 6px; }
+.tp-typed input { flex: 1; min-width: 0; }
+
+.tk-calc { margin: 4px 0 6px 10px; }
+.tk-calc summary { cursor: pointer; color: var(--cyan); font-weight: 600; }
+.tk-calc ul { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 3px; }
+.tk-calc li { font-size: 11px; line-height: 1.4; color: var(--ink); }
+.tk-calc li b { display: inline-block; min-width: 56px; color: var(--graphite); font-weight: 600; }
+
+/* The side rail: the estimator's own tools, one column, icon buttons with names on hover. */
+.toolrail { width: 52px; flex: none; display: flex; flex-direction: column; gap: 2px; padding: 6px 0;
+  overflow-y: auto; overflow-x: hidden; background: var(--surface); border-right: 1px solid var(--rule); scrollbar-width: thin; }
+.toolrail .rail-group { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 4px 0 6px;
+  border-bottom: 1px solid var(--rule); flex: none; }
+.toolrail .rail-group:last-child { border-bottom: 0; }
+.toolrail .rail-btn { position: relative; width: 38px; height: 38px; flex: none; display: grid; place-items: center; border-radius: 9px;
+  border: 1px solid transparent; background: transparent; color: var(--ink); cursor: pointer; }
+.toolrail .rail-btn:hover:not(:disabled) { background: var(--sunken); }
+.toolrail .rail-btn.on { background: var(--mark); border-color: #d9a91c; }
+.toolrail .rail-btn:disabled { opacity: .4; cursor: not-allowed; }
+.toolrail .rail-btn::after { content: attr(data-tip); position: fixed; margin-left: 52px; padding: 5px 9px; border-radius: 6px;
+  background: #111827; color: #fff; font-size: 12px; white-space: nowrap; pointer-events: none; opacity: 0; transform: translateX(-4px);
+  transition: opacity .12s, transform .12s; z-index: 70; }
+.toolrail .rail-btn:hover::after, .toolrail .rail-btn:focus-visible::after { opacity: 1; transform: none; }
+:root[data-theme="dark"] .toolrail { background: #111; border-right-color: #2c2c2c; }
+:root[data-theme="dark"] .toolrail .rail-btn.on { background: #d4a017; border-color: #d4a017; color: #000; }
+.vp-card { text-align: left; justify-items: stretch; width: min(420px, 100%); }
+.vp-input { height: 40px; font-size: 15px; }
+.vp-actions { display: flex; justify-content: flex-end; gap: 8px; }

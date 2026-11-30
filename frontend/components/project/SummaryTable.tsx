@@ -67,7 +67,7 @@ export default function SummaryTable({ project, onProjectChange }: {
         <div className="panel-head">
           <div>
             <h2 style={{ margin: 0 }}>Material list</h2>
-            <div className="xs muted" style={{ marginTop: 2 }}>Waste included. Openings taken off the wall types they deduct from.</div>
+            <div className="xs muted" style={{ marginTop: 2 }}>Waste included. Doors and windows are not taken off the wall board.</div>
           </div>
           <span className="spacer" />
           <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
@@ -119,7 +119,6 @@ export default function SummaryTable({ project, onProjectChange }: {
                     </td>
                     <td className="num">
                       {r.board_sqft ? n(r.board_sqft) : dash}
-                      {r.openings_deducted_sqft > 0 && <div className="sub">−{n(r.openings_deducted_sqft)} openings</div>}
                     </td>
                     <td className="num">{r.board_sheets ? <>{n(r.board_sheets)}<div className="sub">{r.board_size}</div></> : dash}</td>
                     <td className="num">{r.studs ? n(r.studs) : dash}</td>

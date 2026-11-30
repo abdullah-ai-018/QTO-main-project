@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     password_reset_minutes: int = 60
     assistant_provider: str = "deepseek"  # deepseek | gemini: which model answers the QTO Assistant's questions
     assistant_gemini_model: str = ""  # a small, cheap Gemini model for the assistant; empty uses GEMINI_MODEL
+    # Meaning search for the chatbot: page text is cut into short chunks and each gets an embedding vector.
+    embedding_model: str = "gemini-embedding-2"
+    embedding_dims: int = 768
     assistant_max_question_chars: int = 600
     assistant_evidence_chars: int = 24000  # PDF text handed to the model with each question
     assistant_history_turns: int = 6  # earlier chat turns kept for follow-up questions

@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import PlanMotion from "@/components/layout/PlanMotion";
+import ThemeToggle from "@/components/layout/ThemeToggle";
 import { api } from "@/lib/api";
 import type { User } from "@/lib/types";
 
@@ -71,6 +72,7 @@ export default function AuthForm({ mode }: { mode: Mode }) {
       </svg>
       <div className="auth-chip" style={{ top: "18%", right: "40%" }} aria-hidden="true"><b>✓</b> Walls found</div>
       <div className="auth-chip" style={{ bottom: "14%", right: "38%", animationDelay: "-3s" }} aria-hidden="true"><b>✓</b> Board counted</div>
+      <ThemeToggle className="auth-theme" />
       <div className="auth-brand"><img src="/protake-mark.png" alt="" height={28} /><img src="/protake-word.png" alt="Protake" height={8} /></div>
       <section className="auth-art">
         <div className="lede">

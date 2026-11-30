@@ -81,8 +81,17 @@ def traced_evidence(db: Session, project_id: str, question_text: str = "") -> di
                           for sid, (count, feet) in sorted(floors.items(), key=lambda kv: sheets[kv[0]].page_index))
         line = [f"Wall type {cond.tag}: {row['item_count']} traced {'run' if row['item_count'] == 1 else 'runs'}, "
                 f"{_num(row['quantity'])} ft in all, {_num(row['wall_sqft'], 0)} sq ft of wall"]
-        if row["height_ft"]:
-            line.append(f"at a wall height of {_num(row['height_ft'], 2)} ft")
+        # Each wall's own height: where it goes (to the floor above, to the deck, to the ceiling) and how many runs.
+        heights: dict[str, int] = defaultdict(int)
+        for i in mine:
+            ev = i.evidence or {}
+            feet = ev.get("height_ft") or row["height_ft"]
+            name = ev.get("height_label") or ""
+            if feet:
+                heights[f"{_num(float(feet), 2)} ft" + (f" ({name})" if name else "")] += 1
+        if heights:
+            line.append("Wall heights: " + "; ".join(f"{text} on {n} {'run' if n == 1 else 'runs'}"
+                                                       for text, n in heights.items()))
         line[-1] += "."
         line.append(f"By floor: {where}.")
         undecided = cond.is_drywall is None and not cond.build and not any((i.evidence or {}).get("build") for i in mine)
@@ -104,7 +113,14 @@ def traced_evidence(db: Session, project_id: str, question_text: str = "") -> di
             line.append("Some runs are double-traced: each face has its own material, and the wall is counted once.")
         parts.append(" ".join(p for p in line if p))
     totals = result["totals"]
-    parts.append(f"All traced walls together: {_num(totals['board_sqft'], 0)} sq ft of board, {totals['board_sheets']} sheets, "
+    traced = [row for row in result["rows"] if row["item_count"]]
+    runs = sum(row["item_count"] for row in traced)
+    # The overall counts are printed too, so "how many walls are traced and how long" is answered from this text.
+    parts.append(f"All traced walls together: {runs} traced {'wall' if runs == 1 else 'walls'} of "
+                 f"{len(traced)} wall {'type' if len(traced) == 1 else 'types'}, "
+                 f"{_num(sum(row['quantity'] for row in traced))} ft in all, "
+                 f"{_num(sum(row['wall_sqft'] for row in traced), 0)} sq ft of wall, "
+                 f"{_num(totals['board_sqft'], 0)} sq ft of board, {totals['board_sheets']} sheets, "
                  f"{totals['studs']} studs, {_num(totals['track_lf'])} ft track.")
     text = " ".join(parts)
     primary = max(traced_sheets, key=lambda sid: traced_sheets[sid]) if traced_sheets else None

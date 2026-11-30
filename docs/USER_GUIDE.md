@@ -39,8 +39,15 @@ notice instead of the popup. The preparation runs once for everyone; when it is 
 
 - A password-protected, damaged or empty PDF is refused at once with a plain message.
 - If one page of a big PDF cannot be read, the rest is kept and the PDF row names the page that was left out.
-- **Replace PDF** (or uploading the same plan again) hides the old copy and shows the new one. Nothing is deleted
-  in the database; the old copy just stops showing in lists, totals, exports and the chatbot.
+- **The same PDF uploaded again** (even after it was deleted) is not read again: its earlier copy comes back with
+  its analysis, scales, heights and traced walls, so you carry on where you stopped. **Delete** only hides a PDF.
+- **A revised PDF** (Replace PDF): once it is ready, each sheet takes over the floor height, the scale and the traced
+  walls of the earlier sheet with the same number (walls only when the sheet size is the same; they are marked
+  "carried over, check it").
+- **Replace PDF** (or uploading the same plan again) swaps the old copy for the new one, but only once the new one
+  has been read. Until then the old PDF stays in use (its row says so), and if the new one fails the old one is
+  simply kept. Nothing is deleted in the database; the replaced copy just stops showing in lists, totals, exports
+  and the chatbot.
 
 ### Sheets
 
@@ -49,28 +56,24 @@ badge. Click a page to open it in the plan viewer.
 
 ## 4. The plan viewer
 
-**Top blue bar:** logo (back to the project), the plan name, previous and next plan, undo and redo, and
-**Download**.
+**Top blue bar:** logo (back to the project), the plan name, previous and next plan, undo and redo, the theme
+switch and **Download**.
 
 - **Download** has two choices: **Annotated PDF** (the plans with every traced wall marked) and **Excel sheet** (all
   the data: walls, areas, materials, totals).
 
-**Left blue tool bar** (hover a tool for its name and key; it never scrolls):
+**Light and dark theme:** the sun / moon button in the top bar (and on the login page) switches between blue and
+white, and black, dark yellow and white. The choice is remembered. When the app opens, a short loading screen shows
+the Protake logo moving to the middle (blue in the light theme, black with a yellow logo in the dark theme).
 
-| Tool | Key | Use |
-|---|---|---|
-| Gallery | | Opens all plans as thumbnails; click one to open it |
-| Select | V | Click a wall or area; drag its corners; drag a mid-point to add a corner |
-| Rectangle area | R | Two corners measure an area |
-| Polygon area | A | Click the corners, double-click to close |
-| Fill floor | F | Click inside a closed room to fill and measure its floor |
-| Wall | L | Trace a wall corner to corner, double-click or Enter to finish |
-| Count | C | Click each door or fixture |
-| Cutout | X | Cut a hole out of the selected area |
-| Ruler | M | Click two points to see a distance (nothing is saved) |
-| Set scale | K | Click two ends of a known length |
-| Hand | H | Drag to move (or hold Space) |
-| Zoom | Z | Click to zoom in, Alt+click to zoom out |
+**Top ribbon** (under the top bar, every button labelled): Navigate (Previous, Next, Fit page, Zoom in, Zoom out,
+Pan), Edit (Undo, Redo), Scale (Set scale, Verify scale), Measure (Ruler, Area, Rectangle, Count), Takeoff (Wall, Fill
+floor, Double trace) and View (Straight, Panel, Shortcuts). It fits the screen width; on a narrow screen it scrolls
+sideways.
+
+**Side rail** (left, hover a button for its name): the gallery and the estimator's own tools: Select, Rectangle area,
+Polygon area, Fill floor, Wall, Count, Cutout, Ruler, Set scale, Hand and Zoom. Shortcuts: `+` and `-` zoom, `0` fits
+the sheet, `O` straight lines, `D` double trace, `P` the right panel, `?` the list.
 
 Other keys: `0` fit the sheet, `[` and `]` make the selected wall or area 10% smaller or bigger, `Ctrl+C` and
 `Ctrl+V` copy and paste, `Ctrl+D` duplicate, `Del` delete, `Ctrl+Z` and `Ctrl+Shift+Z` undo and redo, `?` shows
@@ -78,10 +81,11 @@ all of them, Shift keeps a line straight.
 
 **Right panel (Height and walls)**, with an arrow to minimise it:
 
+
 1. **Scale.** Shows the scale found on the page. Press "Yes, this scale is correct" to verify it, or choose another
    scale in the bottom bar, or use Calibrate.
-2. **Wall height.** Type the floor's height (for example `10'-0"`), or press "Ask the assistant for the height" and
-   pick one of the heights it found. Save it.
+2. **Wall types and the panel:** the right panel shows the scale and the walls traced on this floor, with their materials.
+   There is no floor height to type: each wall is given its own height when it is traced (see below).
 3. **The floor folder.** One folder per floor with one entry per wall type (colour, number of walls, length, area).
    Open a wall type to see its materials: board per side, studs, track, screws, tape, mud, and each wall with
    Materials and Remove buttons. "Floor total" gives the board, sheets, studs, track, screws, tape and mud of the
@@ -89,16 +93,44 @@ all of them, Shift keeps a line straight.
 
 **Bottom bar:** the scale list and Calibrate, the sheet number, the number of items.
 
-The green tag marks Jev found appear on the plan once the scale is verified and the height is saved.
+The tag marks appear on the plan once the scale is verified and the height is saved. Only wall tags on the drawing
+are marked: tags in the notes, legends and title-block column are skipped, and a callout the analysis says is not a
+wall tag (a note number, a detail mark) is left out. Every wall type of the
+legend is searched for, lettered tags (2A, WT-8) and numbered ones (1, 10) alike. A number is marked only where it
+is printed alone as a callout and the analysis confirms it is a wall tag, so room numbers, grid bubbles and
+dimensions are not marked.
 
 ### Tracing a wall
 
-Pick the Wall tool, click along the wall, then double-click (or Enter). Choose a colour and which wall type of the
-legend it is. The length comes from your line and the scale, the area from the floor height, and the materials
+Pick the Wall tool, click along the wall, then double-click (or Enter). The picker opens with three steps:
+1. the colour; 2. the wall type, chosen for you from the tag printed nearest to the wall (or the type you traced last);
+3. **how high the wall goes**: the heights the drawings print for this floor, grouped (floor to floor, floor to deck,
+floor to ceiling, named heights such as deck to deck, ceiling notes). The floor-to-floor height is the usual choice.
+Pick one or type a height, then press **Enter** to save. Each wall keeps its own height, and its quantities use it. The length comes from your line and the scale, the area from the floor height, and the materials
 from the legend of that wall type (layers, sides, framing, no board for concrete or masonry). Anything you change
 updates the totals at once.
 
-### Walls with a board on both sides
+### Materials of a wall
+
+The materials form (right-click a wall, **Change materials**) opens already filled in from the legend: the board and
+layers on each side, one side only for a one-sided wall. "What the legend prints" shows the legend row itself, and the
+common boards are one click away. A side saved with no material takes the legend's board, so a wall never shows
+"material not chosen" when the legend says what it is. When the legend prints no board at all, the form asks for it.
+A chase wall, furring or liner with one board and no side named counts that board on one face.
+
+### One-sided, two-sided and double-sided walls
+
+The legend decides, and the wall-type list shows it under each tag:
+
+| The legend prints | Counted as | Signal |
+|---|---|---|
+| "… ON ONE SIDE", "… EXTERIOR SIDE ONLY", "… KITCHENETTE SIDE" | One-sided: board on one face | none ("One-sided wall · board on one face only") |
+| "… EACH SIDE", "EA. SIDE", "BOTH SIDES" | Two-sided, the same board on each face | none ("Same board on both sides · counted as one wall") |
+| "5/8" GWB ONE SIDE, 1/2" CEMENT BOARD OTHER SIDE" | Two faces with different boards | red "Double sided" |
+| No side at all | The usual partition: the board on both faces | none |
+
+Board GWB, gypsum board, "GYP. BD.", G.W.B. and cement board are read, with their layers ("TWO LAYERS OF",
+"(2) LAYERS") and Type X.
 
 - **Same board on both sides** (for example "5/8" Type X GWB on each side"): the system counts one wall with
   board on both sides. The wall shows "Same board on both sides · counted as one wall". Nothing to do.
@@ -133,6 +165,11 @@ and rooms they were read from: the **floor height** (floor to floor), the **deck
 underside of the deck) and the **ceiling height**. Deck and ceiling are told apart by size, because drawings do not
 label them, so it also asks you to verify them on the drawing. A summary question that cannot be backed by the text
 falls back to the project outline the app built itself.
+
+Every number in an answer must be printed in the evidence as that same value (so "2 ft" is never backed by "12 ft")
+and with the same kind of unit (a length, an area, inches). An answer that fails is asked again once, then the
+assistant says it is not sure. Each question's AI cost counts in the daily AI budget; when the budget is used up the
+assistant says so instead of answering.
 
 ## 6. People
 

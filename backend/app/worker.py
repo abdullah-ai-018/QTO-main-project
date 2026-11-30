@@ -65,6 +65,14 @@ def index_document_context_task(file_id: str, retry_incomplete: bool = True) -> 
 
     index_saved_pdf(file_id, retry_incomplete)
     purge_deleted_context()
+    embed_document_task.delay(file_id)  # meaning search for the chatbot, once the page text is saved
+
+
+@celery_app.task(name="embed_document_context")
+def embed_document_task(file_id: str) -> None:
+    from app.services.context.semantic import embed_saved_pdf
+
+    embed_saved_pdf(file_id)
 
 
 @celery_app.task(name="purge_document_context", autoretry_for=(SQLAlchemyError,), retry_backoff=10,

@@ -66,8 +66,7 @@ def _filename(p, ext: str) -> str:
 CSV_COLUMNS = [("Condition", "name"), ("Kind", "kind"), ("Quantity", "quantity"), ("Unit", "unit"),
                ("Items", "item_count"), ("Wall SF", "wall_sqft"), ("Board SF", "board_sqft"),
                ("Board sheets", "board_sheets"), ("Board size", "board_size"), ("Studs", "studs"),
-               ("Track LF", "track_lf"), ("Screws", "screws"), ("Tape LF", "tape_lf"), ("Mud buckets", "mud_buckets"),
-               ("Openings deducted SF", "openings_deducted_sqft"), ("Above doors added SF", "headers_added_sqft")]
+               ("Track LF", "track_lf"), ("Screws", "screws"), ("Tape LF", "tape_lf"), ("Mud buckets", "mud_buckets")]
 
 
 @router.get("/projects/{project_id}/export.csv")

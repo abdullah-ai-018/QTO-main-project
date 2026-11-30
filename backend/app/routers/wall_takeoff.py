@@ -30,6 +30,9 @@ class WallRunIn(BaseModel):
     tag: str = Field(min_length=1, max_length=30)
     color: str | None = None
     points: list[Point] = Field(min_length=2, max_length=5000)
+    # How high this wall goes: picked from the heights the drawings print for the floor (or typed).
+    height_ft: float | None = Field(default=None, gt=0, le=200, allow_inf_nan=False)
+    height_label: str | None = Field(default=None, max_length=120)
     # A wall type the legend does not have: the estimator names it here (and may describe it).
     custom: CustomTypeIn | None = None
 
@@ -72,12 +75,14 @@ def wall_takeoff(sheet_id: str, db: Session = Depends(get_db), user: User = Depe
         condition = wall_runs.find_condition(db, sheet.project_id, entry["tag"])
         tags.append({"tag": entry["tag"], "description": entry.get("description"), "category": entry.get("category"),
                      "material": entry.get("material"), "color": condition.color if condition else None,
-                     "requires_review": bool(entry.get("requires_review")), "custom": False})
+                     "requires_review": bool(entry.get("requires_review")), "custom": False,
+                     "sides": wall_runs.describe_faces(entry.get("description"))})
     for condition in db.query(Classification).filter(Classification.project_id == sheet.project_id,
                                                      Classification.kind == "linear", Classification.source == "manual"):
         if condition.tag and tag_key(condition.tag) not in legend:  # a wall type the estimator added earlier
             tags.append({"tag": condition.tag, "description": condition.notes or None, "category": None, "material": None,
-                         "color": condition.color, "requires_review": False, "custom": True})
+                         "color": condition.color, "requires_review": False, "custom": True,
+                         "sides": wall_runs.describe_faces(condition.notes)})
     return {"palette": list(wall_runs.PALETTE), "tags": tags, **wall_runs.sheet_takeoff(db, sheet, project.settings or {})}
 
 
@@ -87,8 +92,9 @@ def create_wall_run(sheet_id: str, body: WallRunIn, db: Session = Depends(get_db
     project = get_project(db, sheet.project_id, user)
     if not sheet.pixels_per_foot or not sheet.scale_verified:
         raise HTTPException(409, "Verify this floor plan's scale first.")
-    if not sheet.wall_height_ft:
-        raise HTTPException(409, "Save this floor's wall height first.")
+    height = body.height_ft or sheet.wall_height_ft
+    if not height:
+        raise HTTPException(409, "Choose how high this wall goes (ceiling, deck or floor to floor).")
     error = validate_points("linear", body.points)
     if error:
         raise HTTPException(400, error)
@@ -106,6 +112,7 @@ def create_wall_run(sheet_id: str, body: WallRunIn, db: Session = Depends(get_db
         sheet_id=sheet.id, classification_id=condition.id, kind="linear", points=body.points, created_by=user.id,
         quantity=compute_quantity("linear", body.points, sheet.pixels_per_foot),
         evidence={"source": "manual", "kind": "wall_run", "tag": condition.tag, "floor_height_ft": sheet.wall_height_ft,
+                  "height_ft": float(height), "height_label": (body.height_label or "").strip()[:120],
                   "approved_by": user.email, "approved_at": now,
                   "history": [{"at": now, "by": user.email, "action": f"traced as wall type {condition.tag}"}]})
     db.add(item)

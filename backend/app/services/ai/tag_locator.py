@@ -28,9 +28,23 @@ NOTE_NEIGHBORS = 3  # This many long lines around a candidate make it part of a 
 REGION_PADDING = 6.0
 MAX_VERIFY = 160  # Jev verification calls are bounded; the rest stay located and are flagged for review.
 MAX_JEV_TAGS = 24
+MAX_NUMERIC_VERIFY = 160  # Numbered-tag candidates checked by Jev; an unchecked bare number is not marked.
 TEXT_CONFIDENCE = 0.9
 OCR_CONFIDENCE = 0.75
 _SEPARATOR = r"[\s\-‑–—]*"
+# What may surround a numbered tag printed as a callout: "(3)", "#3", "TYPE 3", "WT 3".
+_NUMERIC_WRAP = re.compile(r"^(?:\(|\[|#|type\s+|wall\s+type\s+|wt\.?\s*|ptn\.?\s*)?\s*(\d{1,3}[a-z]?)\s*(?:\)|\])?$", re.I)
+
+
+def _numeric(tag: str) -> bool:
+    """A tag made only of digits ("1", "10"): on a plan the same text is also a room number, grid bubble or detail."""
+    return wp.tag_key(tag).isdigit()
+
+
+def _numeric_callout(text: str, tag: str) -> bool:
+    """A numbered tag counts as a callout only when its line is the number alone (or "(3)", "TYPE 3")."""
+    found = _NUMERIC_WRAP.match(text.strip())
+    return bool(found) and wp.tag_key(found.group(1)) == wp.tag_key(tag)
 
 
 def _tag_pattern(tag: str) -> re.Pattern | None:
@@ -80,6 +94,9 @@ def _from_lines(lines: list[dict], tags: list[str], size: tuple[int, int], regio
         if not text.strip() or not _valid_box(box):
             continue
         for tag, pattern in patterns:
+            numeric = _numeric(tag)
+            if numeric and not _numeric_callout(text, tag):
+                continue  # "101", "10'-0\"", "SEE 3/A-501": not a numbered wall tag
             for match in pattern.finditer(text):
                 stripped = text.strip()
                 if len(stripped) > MAX_CALLOUT_CHARS or (
@@ -98,7 +115,7 @@ def _from_lines(lines: list[dict], tags: list[str], size: tuple[int, int], regio
                     excluded["notes_or_legend_block"] += 1
                     continue
                 item = {
-                    "tag": tag, "detection_box": spot, "_verified": False,
+                    "tag": tag, "detection_box": spot, "_verified": False, "_numeric": numeric,
                     "confidence": TEXT_CONFIDENCE if source == "text" else OCR_CONFIDENCE,
                     "requires_review": False,
                     "evidence": {"kind": "tag_callout", "source": source, "text": text, "line_box": box,
@@ -106,13 +123,9 @@ def _from_lines(lines: list[dict], tags: list[str], size: tuple[int, int], regio
                                  "mapping_reason": "The printed tag was found at this position on the floor plan."},
                 }
                 (right if center[0] > RIGHT_COLUMN * size[0] else main).append(item)
-    if main:
-        excluded["right_column"] += len(right)
-        return main
-    for item in right:
-        item["requires_review"] = item["_force_review"] = True
-        item["evidence"]["note"] = "Only found in the right-hand notes or title-block column."
-    return right
+    # The right-hand column holds the notes, legends and title block: a tag printed there is not a wall on the plan.
+    excluded["right_column"] += len(right)
+    return main
 
 
 def _dedupe(found: list[dict]) -> list[dict]:
@@ -176,9 +189,11 @@ def _from_jev(image: Image.Image, tags: list[str], usage: dict, coverage: dict) 
 def _verify(image: Image.Image, found: list[dict], usage: dict, coverage: dict) -> None:
     """Ask Jev whether each located callout is a real wall-type tag. The answer never removes a tag."""
     pending = [item for item in found if not item["_verified"]]
+    lettered = [item for item in pending if not item.get("_numeric")][:MAX_VERIFY]
+    numbered = [item for item in pending if item.get("_numeric")][:MAX_NUMERIC_VERIFY]
     cell = max(800, ceil(max(image.size) / 4))
     groups: dict[tuple[int, int], list[dict]] = {}
-    for item in pending[:MAX_VERIFY]:
+    for item in lettered + numbered:
         x, y = wp._center(item["detection_box"])
         groups.setdefault((int(x // cell), int(y // cell)), []).append(item)
     try:
@@ -231,6 +246,20 @@ def locate_tags(image: Image.Image, lines: list[dict], catalog: list[dict], sour
     if tags and not found:
         found = _dedupe(_from_jev(image, tags, usage, coverage))
         coverage["tier"] = "jev"
+    elif tags and found:
+        # A page where the text layer found some tags can still hide others (outlined text, a tag drawn as a symbol).
+        # Every lettered tag the text did not find is searched for on the image as well, so no tag is left unmarked.
+        seen = {wp.tag_key(item["tag"]) for item in found}
+        missing = [tag for tag in tags if wp.tag_key(tag) not in seen and not _numeric(tag)]
+        coverage["missing_on_text"] = missing
+        if missing:
+            try:
+                extra = [item for item in _from_jev(image, missing, usage, coverage)
+                         if not any(_inside(wp._center(item["detection_box"]), region, REGION_PADDING) for region in regions or [])]
+            except llm.AIError as exc:  # the text found the other tags: keep them, say which ones could not be searched
+                extra = []
+                coverage["search_warning"] = f"Jev could not search this page for {', '.join(missing)[:200]}: {exc}"[:300]
+            found = _dedupe(found + extra)
     if not tags:
         coverage["limited_regions"].append({"box": [0, 0, *image.size],
                                             "reason": "No wall tags were extracted from the information pages."})
@@ -238,8 +267,24 @@ def locate_tags(image: Image.Image, lines: list[dict], catalog: list[dict], sour
         coverage["limited_regions"].append({"box": [0, 0, *image.size],
                                             "reason": "No printed tag callout was located on this page."})
     _verify(image, found, usage, coverage)
+    # Only wall tags are marked. Jev's answer decides: a callout Jev says is not a wall-type tag (a note reference, a
+    # detail mark, a room or grid number) is left out. A bare number must also be verified: unverified, it is too
+    # likely a room number or grid bubble. A lettered tag Jev could not check stays, flagged for review.
+    kept, numbers, rejected = [], 0, 0
+    for item in found:
+        if item["_verified"] and item["confidence"] < wp.POSSIBLE:
+            numbers += bool(item.get("_numeric"))
+            rejected += not item.get("_numeric")
+        elif item.get("_numeric") and (not item["_verified"] or item["confidence"] < wp.CONFIRMED):
+            numbers += 1  # a bare number is marked only when Jev is sure it is a wall tag: section and room numbers are not
+        else:
+            kept.append(item)
+    coverage["excluded"]["numbers_not_wall_tags"] = numbers
+    coverage["excluded"]["not_wall_tags"] = rejected
+    found = kept
     coverage["callouts_found"] = coverage["walls_found"] = coverage["walls_linked"] = len(found)
     for item in found:
         item.pop("_verified", None)
         item.pop("_force_review", None)
+        item.pop("_numeric", None)
     return found, {**usage, "coverage": coverage}

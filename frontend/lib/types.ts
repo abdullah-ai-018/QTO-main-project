@@ -37,6 +37,11 @@ export interface PlanFile {
   error: string | null;
   page_count: number;
   pages_done: number;
+  /** The PDF this upload replaces: it stays in use until this one is ready. */
+  replaces_id?: string | null;
+  /** "restored": this PDF was read here before and its earlier work came back; "already_here": it is in use. */
+  restored?: "restored" | "already_here" | null;
+  restored_walls?: number | null;
   created_at: string;
 }
 
@@ -197,6 +202,8 @@ export interface Classification {
   drywall_proof: DrywallProof | null;
   /** What the estimator chose to put on each side of this wall type (null = not chosen). */
   build?: WallBuild | null;
+  /** What the legend puts on each side (board and layers): the materials form opens with it filled in. */
+  legend_build?: WallBuild | null;
 }
 
 export interface DrywallProof {
@@ -314,6 +321,8 @@ export interface WallTakeoffTag {
   requires_review: boolean;
   /** A wall type the estimator added because the legend does not have it. */
   custom?: boolean;
+  /** What the legend prints for the sides: one-sided, the same board on both faces, or a different board on each. */
+  sides?: { kind: "one_side" | "same_both" | "different" | "unknown"; label: string };
 }
 
 export interface WallTakeoffNumbers {
@@ -342,8 +351,14 @@ export interface WallTakeoffRow extends WallTakeoffNumbers {
   layers: number;
   sides: number;
   framing: boolean;
+  /** The legend's sides in words, for example "Two-sided, same board: 1 layer of 5/8" Type X GWB on each face". */
+  legend_sides?: string;
   runs: {
     id: string; length_ft: number; wall_sqft: number; own_build: boolean; double: boolean; twin_id?: string;
+    /** The height this wall uses and where it goes (ceiling, deck, floor to floor). */
+    height_ft?: number; height_label?: string;
+    /** How each quantity is counted, with the numbers: the formula an estimator would write. */
+    calc?: { item: string; formula: string }[];
     /** A side that takes board has no material yet: the estimator is asked. */
     needs_material: boolean;
     /** The two sides carry different boards, so the wall should be double traced. */

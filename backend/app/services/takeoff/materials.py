@@ -15,61 +15,139 @@ def _setting(settings: dict, key: str) -> float:
         return DEFAULT_PROJECT_SETTINGS[key]
 
 
-def door_position(at, walls: list[list[list[float]]], width_px: float, tol_px: float) -> str:
-    """Where a counted door sits on its wall type: 'through' (a drawn wall runs across the opening),
-    'gap' (walls stop at the opening, as detected walls do) or 'unknown' (no wall of that type near)."""
-    near_end = False
-    for pts in walls:
-        for a, b in zip(pts, pts[1:]):
-            L = math.dist(a, b)
-            if L == 0:
-                continue
-            ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
-            t = (at[0] - a[0]) * ux + (at[1] - a[1]) * uy
-            d = abs((at[0] - a[0]) * -uy + (at[1] - a[1]) * ux)
-            if d <= tol_px and width_px / 4 < t < L - width_px / 4:
-                return "through"
-            near_end |= min(math.dist(at, a), math.dist(at, b)) <= width_px / 2 + tol_px
-    return "gap" if near_end else "unknown"
+_RATED = r"TYPE\s*['\"‘’“”]?\s*X\s*['\"‘’“”]?"
+# 5/8" GWB, 5/8" TYPE X GYP. BD., 1/2" G.W.B., 5/8" GYPSUM WALLBOARD TYPE 'X', 1/2" CEMENT BOARD / CEMENTITIOUS BACKER
+_BOARD = re.compile(
+    rf"(\d{{1,2}}/\d{{1,2}})\s*[\"”″]?\s*(?:({_RATED})\s*)?"
+    r"(GWB|G\.\s?W\.\s?B\.?|GYP(?:SUM)?\.?\s*(?:WALL\s*)?(?:BOARD|BD)\.?|GYPSUM|"
+    r"CEMENT(?:ITIOUS)?\s+(?:BACKER\s+)?(?:BOARD|BD\.?|UNITS?)|CEMENT(?:ITIOUS)?\s+BACKER)"
+    rf"(?:\s*,?\s*({_RATED}))?", re.I)
 
 
-_BOARD = re.compile(r"(\d{1,2}/\d{1,2})\s*[\"”]?\s*(?:(TYPE\s*['\"‘’“”]?X['\"‘’“”]?)\s*)?(GWB|GYPSUM(?:\s+BOARD)?|CEMENT\s+BOARD)", re.I)
+def _board_name(found: re.Match) -> str:
+    thickness, rated, kind = found.group(1), found.group(2) or found.group(4), found.group(3).upper()
+    return f"{thickness}\" {'Type X ' if rated else ''}{'cement board' if kind.startswith('CEMENT') else 'GWB'}"
 
 
 def legend_material(text: str | None) -> str | None:
     """The first board the legend prints for a wall type (for example 5/8" Type X GWB), so a side with no chosen
     material still says what the legend expects there."""
     found = _BOARD.search(text or "")
-    if not found:
+    return _board_name(found) if found else None
+
+
+_LAYER_BEFORE = re.compile(r"(one|two|three|single|double|triple|[123])\)?\s+(?:layers?|ply)\s+(?:of\s*)?$", re.I)
+_LAYER_N = {"one": 1, "two": 2, "three": 3, "single": 1, "double": 2, "triple": 3, "1": 1, "2": 2, "3": 3}
+# "ON EACH SIDE", "BOTH SIDES", "EA. SIDE", "EACH FACE": the board goes on both faces of the wall.
+_EACH_SIDE = re.compile(r"\b(?:each|both|either|two|ea\.?)\s+(?:sides?|faces?)\b", re.I)
+# One named face: "ONE SIDE", "INTERIOR SIDE", "KITCHENETTE SIDE", "DRY SIDE", "THE OTHER SIDE", "SIDE B".
+_NAMED_SIDE = re.compile(r"\b(?:sides?|faces?)\s+([ab])\b|"
+                         r"\b(?!(?:on|of|the|at|to|per|this|that|which|its|a|an|in|by|w)\b)([a-z][a-z\-]*)\s+(?:sides?|faces?)\b|"
+                         r"\bone[\s-]sided\b", re.I)
+_OPPOSITE = {"other", "opposite", "second", "reverse", "b"}
+_FIRST = {"one", "single", "1", "first", "a"}
+# A board named as the other choice ("... FOR DRY WALL OR ONE LAYER OF 1/2" CEMENT BOARD FOR WET WALL") is an
+# alternative, not one more layer; "ON TOP OF THE BASE LAYER OF 5/8" GWB" points back at a board already counted.
+_ALTERNATIVE = re.compile(r"\bor\b[^.]{0,30}$", re.I)
+_REFERENCE = re.compile(r"\bbase\s+layers?\s+(?:of\s*)?$", re.I)
+_ABBREVIATIONS = {"OC", "MAX", "MIN", "MTL", "GA", "EA", "BD", "GYP", "TYP", "NO", "AFF", "EQ", "SIM", "APPROX",
+                  "DIA", "FT", "IN", "W", "STL", "CONT", "GALV", "REQ", "INSUL", "FIN", "FL", "EXT", "INT"}
+
+
+def _clause_bounds(text: str, start: int, end: int) -> tuple[int, int]:
+    """The sentence around text[start:end]: a side named in another sentence ("... ON EXTERIOR SIDE" of the
+    sheathing) is not about this board. Abbreviations such as O.C., MAX. and GYP. BD. do not end a sentence."""
+    def ends_at(dot: int) -> bool:
+        word = re.search(r"([A-Za-z.]+)$", text[:dot])
+        token = (word.group(1) if word else "").replace(".", "").upper()
+        return not (token in _ABBREVIATIONS or len(token) == 1)
+
+    stops = [m.start() for m in re.finditer(r"\.(?=\s|$)", text) if ends_at(m.start())]
+    before = max((s + 1 for s in stops if s < start), default=0)
+    after = min((s for s in stops if s >= end), default=len(text))
+    return before, after
+
+
+def _layers_before(text: str, start: int) -> int:
+    before = _LAYER_BEFORE.search(text[max(0, start - 30):start])
+    return _LAYER_N[before.group(1).lower()] if before else 1
+
+
+def legend_faces(text: str | None) -> list[dict] | None:
+    """The faces of a wall type as its legend prints them, or None when the legend does not say which side.
+
+    One entry per face that takes board, {"material", "layers"}: two entries for a wall with board on both faces (the
+    same board, or a different one on each face), one entry for a wall with board on one face only. Each board is
+    read with the side its own sentence names (after the board, else before it):
+
+    - "5/8" TYPE X GWB EACH SIDE" -> both faces, the same board;
+    - "5/8" GWB ON ONE SIDE", "... INTERIOR SIDE", "FURRING ON KITCHENETTE SIDE w/ 5/8" GWB" -> one face;
+    - "5/8" GWB ON SIDE A, 1/2" CEMENT BOARD ON SIDE B", "... DRY SIDE ... WET SIDE" -> two faces, different boards;
+    - "... FOR DRY WALL OR ONE LAYER OF 1/2" CEMENT BOARD FOR WET WALL" -> the alternative is not counted;
+    - "... ON TOP OF THE BASE LAYER OF 5/8" GWB" -> the base layer is not counted twice.
+    """
+    text = text or ""
+    found_all = list(_BOARD.finditer(text))
+    boards = []  # the boards that add a layer: not an alternative, not a pointer back at the base layer
+    for n, found in enumerate(found_all):
+        lead = text[found_all[n - 1].end() if n else 0:found.start()]
+        if not (_ALTERNATIVE.search(lead) or _REFERENCE.search(text[max(0, found.start() - 30):found.start()])):
+            boards.append(found)
+    if not boards:
         return None
-    thickness, rated, kind = found.group(1), found.group(2), found.group(3).upper()
-    kind = "cement board" if kind.startswith("CEMENT") else "GWB"
-    return f"{thickness}\" {'Type X ' if rated else ''}{kind}"
-
-
-_LAYER_BEFORE = re.compile(r"(one|two|three|[123])\)?\s+layers?\s+(?:of\s*)?$", re.I)
-_LAYER_N = {"one": 1, "two": 2, "three": 3, "1": 1, "2": 2, "3": 3}
-_EACH_SIDE = re.compile(r"each\s+side|both\s+sides|either\s+side|two\s+sides", re.I)
-_A_SIDE = re.compile(r"side", re.I)
+    faces: list[list[tuple[str, int]]] = [[], []]
+    names: dict[str, int] = {}
+    last: int | None = None
+    named = False
+    for n, found in enumerate(boards):
+        previous_end = boards[n - 1].end() if n else 0
+        next_start = boards[n + 1].start() if n + 1 < len(boards) else len(text)
+        begin, stop = _clause_bounds(text, found.start(), found.end())
+        tail = text[found.end():min(next_start, stop, found.end() + 120)]
+        head = text[max(begin, previous_end):found.start()]
+        board = (_board_name(found), _layers_before(text, found.start()))
+        side = _EACH_SIDE.search(tail) or (None if _NAMED_SIDE.search(tail) else _EACH_SIDE.search(head))
+        if side:
+            faces[0].append(board)
+            faces[1].append(board)
+            named = True
+            continue
+        one = _NAMED_SIDE.search(tail) or _NAMED_SIDE.search(head)
+        if not one:
+            continue  # this sentence names no side: the board is not placed (a label, or a legend that does not say)
+        name = (one.group(1) or one.group(2) or "one").lower()
+        if name in _OPPOSITE:
+            face = 1 - last if last is not None else 1
+        elif name in _FIRST and last is None:
+            face = 0
+        elif name in names:
+            face = names[name]
+        else:
+            face = 0 if 0 not in names.values() and not (name in _FIRST and last == 0) else 1
+            names[name] = face
+        faces[face].append(board)
+        last, named = face, True
+    if not named:
+        # A chase wall, a furring or a liner with one board and no side named is built against another wall: the
+        # board goes on its one open face ("PLUMBING CHASE ... w/ ONE LAYER OF 1/2" CEMENT BOARD ON TOP").
+        if len(boards) == 1 and re.search(r"\b(?:chase|furr(?:ing|ed)|liner)\b", text, re.I):
+            return [{"material": _board_name(boards[0]), "layers": _layers_before(text, boards[0].start())}]
+        return None
+    result = []
+    for face in faces:
+        if face:
+            materials = list(dict.fromkeys(material for material, _ in face))
+            result.append({"material": " + ".join(materials), "layers": sum(layers for _, layers in face)})
+    return result
 
 
 def legend_sides(text: str | None, count: int) -> list[dict | None]:
-    """What the legend prints for each side of a wall type: {"material", "layers"}, or None where it says nothing.
-
-    "ON EACH SIDE" gives every side the board; a single "ON ... SIDE" gives the board to one side and leaves the other
-    bare. A legend that names no side gives nothing: the caller then asks the estimator."""
-    found = _BOARD.search(text or "")
-    material = legend_material(text)
-    if not found or not material or count < 1:
-        return [None] * count
-    before = _LAYER_BEFORE.search(text[max(0, found.start() - 30):found.start()])
-    layers = _LAYER_N[before.group(1).lower()] if before else 1
-    tail = text[found.end():found.end() + 90]
-    if _EACH_SIDE.search(tail) or count == 1:
-        return [{"material": material, "layers": layers} for _ in range(count)]
-    if _A_SIDE.search(tail.split(".")[0]):
-        return [{"material": material, "layers": layers}] + [{"material": None, "layers": 0}] * (count - 1)
-    return [None] * count
+    """What the legend prints for each of `count` sides of a wall type: {"material", "layers"}, or None where it says
+    nothing. A side the legend leaves bare (a one-sided wall counted with two sides) gets no board."""
+    faces = legend_faces(text)
+    if faces is None or count < 1:
+        return [None] * max(count, 0)
+    return (faces + [{"material": None, "layers": 0}] * count)[:count]
 
 
 def build_of(item, c) -> dict:
@@ -77,16 +155,23 @@ def build_of(item, c) -> dict:
 
     "explicit" is true when the estimator chose it (layers of zero then mean no board at all on that side).
     """
+    printed = legend_material(getattr(c, "notes", None))
     for source in ((getattr(item, "evidence", None) or {}).get("build"), getattr(c, "build", None)):
         if isinstance(source, dict) and source.get("sides"):
+            if printed and not any(side.get("material") for side in source["sides"][:2]):
+                continue  # saved with no material at all: not a real choice, so the legend's reading stands
             framing = source.get("framing") if isinstance(source.get("framing"), dict) else {}
+            # A side that takes board but was saved without a material gets the board the legend prints for it, so a
+            # wall never shows "material not chosen" when the legend says what it is.
+            read = legend_sides(getattr(c, "notes", None), 2)
             return {
-                "sides": [{"name": str(side.get("name") or f"Side {chr(65 + n)}"), "material": side.get("material") or None,
+                "sides": [{"name": str(side.get("name") or f"Side {chr(65 + n)}"),
+                           "material": side.get("material") or (
+                               ((read[n] or {}).get("material") or printed) if int(side.get("layers") or 0) > 0 else None),
                            "layers": max(0, int(side.get("layers") or 0))} for n, side in enumerate(source["sides"][:2])],
                 "include_framing": bool(framing.get("include", c.include_framing)),
                 "stud_spacing_in": float(framing.get("spacing_in") or c.stud_spacing_in), "explicit": True,
             }
-    printed = legend_material(getattr(c, "notes", None))
     read = legend_sides(getattr(c, "notes", None), c.sides)
     return {"sides": [{"name": f"Side {chr(65 + n)}", "material": read[n]["material"] if read[n] else printed,
                        "layers": read[n]["layers"] if read[n] else c.layers} for n in range(c.sides)],
@@ -98,7 +183,8 @@ def side_status(item, c) -> dict:
     board still has no material (so the estimator is asked)."""
     sides = build_of(item, c)["sides"]
     covered = [s for s in sides if s["layers"] > 0]
-    return {"differs": len(sides) == 2 and (sides[0]["material"], sides[0]["layers"]) != (sides[1]["material"], sides[1]["layers"]),
+    # Only a wall with board on BOTH faces can be "double sided"; a face with no board makes it a one-sided wall.
+    return {"differs": len(covered) == 2 and (covered[0]["material"], covered[0]["layers"]) != (covered[1]["material"], covered[1]["layers"]),
             "missing": any(not s["material"] for s in covered)}
 
 
@@ -109,11 +195,25 @@ def second_face(item, ids: set) -> bool:
     return ev.get("face") == "B" and ev.get("twin_of") in ids
 
 
+def item_height(item, floor_height: dict, condition) -> float:
+    """The height a traced wall uses: the height chosen for that wall (ceiling, deck, floor to floor, or typed), else
+    the floor's saved height, else the wall type's own height."""
+    chosen = (getattr(item, "evidence", None) or {}).get("height_ft")
+    if isinstance(chosen, (int, float)) and chosen > 0:
+        return float(chosen)
+    return floor_height.get(item.sheet_id) or condition.height_ft
+
+
+def item_height_is_set(item, floor_height: dict) -> bool:
+    chosen = (getattr(item, "evidence", None) or {}).get("height_ft")
+    return bool(chosen) or bool(floor_height.get(item.sheet_id))
+
+
 def summarize(classifications: list[Classification], items: list[TakeoffItem], settings: dict,
               ppf_by_sheet: dict[str, float | None] | None = None,
               height_by_sheet: dict[str, float | None] | None = None) -> dict:
-    """ppf_by_sheet (sheet id -> pixels per foot) lets counted doors be checked against the walls
-    drawn around them; without it every opening is deducted.
+    """The quantities of every wall type. ppf_by_sheet is accepted for older callers and no longer used: doors and
+    windows are not cut out of the board.
 
     height_by_sheet (sheet id -> wall height in feet) is the height entered for each floor. A wall traced on a floor
     with a saved height uses that height; any other wall falls back to its condition's own height."""
@@ -125,38 +225,13 @@ def summarize(classifications: list[Classification], items: list[TakeoffItem], s
     for it in items:
         by_class.setdefault(it.classification_id, []).append(it)
 
-    # Openings (count conditions with a size) take board off the wall type they sit in.
-    # Quantity used: what was counted on the plans, or the door schedule quantity if nothing was counted.
-    # A wall that already stops at a door (detected walls do) has no board in the opening to take off,
-    # but misses the strip above the door: add that instead of deducting twice.
-    cmap = {c.id: c for c in classifications}
-    deductions: dict[str, float] = {}
-    headers: dict[str, float] = {}
-    in_gaps: dict[str, int] = {}
+    # Doors and windows are counted, but never cut out of the wall board: the estimator's rule is to take the wall
+    # area whole (the board saved at an opening is used up as waste and at the header).
     opening_qty: dict[str, int] = {}
     for c in classifications:
-        if c.kind != "count" or not (c.opening_width_ft and c.opening_height_ft):
-            continue
-        counted = int(sum(i.quantity or 0 for i in by_class.get(c.id, [])))
-        qty = counted or (c.schedule_qty or 0)
-        opening_qty[c.id] = qty
-        wall = cmap.get(c.deduct_from_id or "")
-        if not (wall and wall.kind == "linear" and qty):
-            continue
-        gaps = 0
-        if counted and ppf_by_sheet:
-            for door in by_class.get(c.id, []):
-                ppf = ppf_by_sheet.get(door.sheet_id)
-                if not ppf:
-                    continue
-                walls = [w.points for w in by_class.get(wall.id, []) if w.sheet_id == door.sheet_id]
-                gaps += sum(door_position(at, walls, c.opening_width_ft * ppf, ppf) == "gap" for at in door.points)
-        gaps = min(gaps, qty)
-        faces = wall.sides * wall.layers
-        deductions[wall.id] = deductions.get(wall.id, 0.0) + (qty - gaps) * c.opening_width_ft * c.opening_height_ft * faces
-        headers[wall.id] = headers.get(wall.id, 0.0) + (
-            gaps * c.opening_width_ft * max(0.0, wall.height_ft - c.opening_height_ft) * faces)
-        in_gaps[wall.id] = in_gaps.get(wall.id, 0) + gaps
+        if c.kind == "count" and c.opening_width_ft and c.opening_height_ft:
+            counted = int(sum(i.quantity or 0 for i in by_class.get(c.id, [])))
+            opening_qty[c.id] = counted or (c.schedule_qty or 0)
 
     rows = []
     totals = {"board_sqft": 0.0, "board_sheets": 0, "studs": 0, "track_lf": 0.0,
@@ -200,12 +275,12 @@ def summarize(classifications: list[Classification], items: list[TakeoffItem], s
         board = 0.0
         if c.kind == "linear":
             floor_height = height_by_sheet or {}
-            heights = [(i, floor_height.get(i.sheet_id) or c.height_ft) for i in all_its if i.quantity]
+            heights = [(i, item_height(i, floor_height, c)) for i in all_its if i.quantity]
             wall_area = sum(i.quantity * height for i, height in heights if not second_face(i, ids))
             used = sorted({round(height, 2) for _, height in heights})
             row["heights_ft"] = used
             row["height_ft"] = used[0] if len(used) == 1 else None
-            row["height_from_floor"] = all(floor_height.get(i.sheet_id) for i, _ in heights)
+            row["height_from_floor"] = all(item_height_is_set(i, floor_height) for i, _ in heights)
             # Each run counts its own build when it has one, else its wall type's: per side, the layers of board.
             gross, studs, track, detail, applies_any = 0.0, 0, 0.0, {}, False
             for i, height in heights:
@@ -215,7 +290,9 @@ def summarize(classifications: list[Classification], items: list[TakeoffItem], s
                 if not applies:
                     continue
                 applies_any, area = True, i.quantity * height
-                gross += area * (faces if build["explicit"] else c.sides * c.layers)
+                # The board is exactly what the sides carry (the same numbers the per-side detail shows), so a
+                # one-sided wall counts one face and a wall with board on both faces counts two.
+                gross += area * faces
                 for side in build["sides"]:
                     if side["layers"]:
                         key = (side["name"], side["material"], side["layers"])
@@ -227,10 +304,7 @@ def summarize(classifications: list[Classification], items: list[TakeoffItem], s
                 row["board_applies"] = applies_any
             row["sides_detail"] = [{"side": side, "material": material, "layers": layers, "sqft": round(sqft, 2)}
                                    for (side, material, layers), sqft in sorted(detail.items(), key=lambda kv: str(kv[0][0]))]
-            board = max(0.0, gross + headers.get(c.id, 0.0) - deductions.get(c.id, 0.0))
-            row["openings_deducted_sqft"] = round(min(deductions.get(c.id, 0.0), gross + headers.get(c.id, 0.0)), 2)
-            row["headers_added_sqft"] = round(headers.get(c.id, 0.0), 2)
-            row["openings_in_wall_gaps"] = in_gaps.get(c.id, 0)
+            board = gross  # no door or window is cut out (see above)
             row["wall_sqft"] = round(wall_area, 2)
             row["studs"] = studs
             row["track_lf"] = round(track, 2)

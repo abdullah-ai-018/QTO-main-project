@@ -44,6 +44,7 @@ export default function ProjectPage() {
   const [workflowError, setWorkflowError] = useState("");
   const [tab, setTab] = useState<Tab>("sheets");
   const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
   const [uploading, setUploading] = useState(false);
   const [over, setOver] = useState(false);
   const [q, setQ] = useState("");
@@ -107,11 +108,13 @@ export default function ProjectPage() {
     setUploading(true);
     setUploadedHere(true);
     try {
+      const notes: string[] = [];
       for (const file of pdfs) {
         const form = new FormData();
         form.append("file", file);
-        await api(`/projects/${id}/files`, { form });
+        notes.push(restoredNote(await api<PlanFile>(`/projects/${id}/files`, { form })));
       }
+      setInfo(notes.filter(Boolean).join(" "));
       await loadSheets();
     } catch (e) {
       setError((e as Error).message);
@@ -126,21 +129,21 @@ export default function ProjectPage() {
     if (new URLSearchParams(window.location.search).get("upload") === "1") setWantUpload(true);
   }, []);
 
-  /** A PDF went wrong: upload the corrected one, and only when that worked remove the old one. */
+  /** A PDF went wrong: upload the corrected one. The old one stays in use until the new one is ready, then it is
+   * hidden (kept, not deleted). If the new one fails, the old one is simply kept. */
   async function replaceFile(list: FileList | null) {
     const old = replacing.current;
     const file = list?.[0];
     if (replaceInput.current) replaceInput.current.value = "";
     if (!old || !file) return;
-    if (!confirm(`Replace "${old.filename}" with "${file.name}"? The old PDF, its sheets and everything traced on them are deleted. This cannot be undone.`)) return;
+    if (!confirm(`Replace "${old.filename}" with "${file.name}"? The old PDF stays in use until the new one is ready, then it is hidden. Nothing is deleted.`)) return;
     setError("");
     setUploading(true);
     setUploadedHere(true);
     try {
       const form = new FormData();
       form.append("file", file);
-      await api(`/projects/${id}/files`, { form });
-      await api(`/files/${old.id}`, { method: "DELETE" });
+      setInfo(restoredNote(await api<PlanFile>(`/projects/${id}/files?replaces=${encodeURIComponent(old.id)}`, { form })));
       await loadSheets();
     } catch (e) {
       setError((e as Error).message);
@@ -151,7 +154,7 @@ export default function ProjectPage() {
   }
 
   async function removeFile(f: PlanFile) {
-    if (!confirm(`Delete "${f.filename}" with all its sheets and takeoff? This cannot be undone.`)) return;
+    if (!confirm(`Remove "${f.filename}" from this project? Its sheets and takeoff are kept: uploading the same PDF again brings everything back.`)) return;
     await api(`/files/${f.id}`, { method: "DELETE" });
     await loadSheets();
   }
@@ -216,6 +219,7 @@ export default function ProjectPage() {
           ))}
         </div>
         {error && <div className="error" role="alert">{error}</div>}
+        {info && <div className="notice-ok" role="status">{info}<button className="ghost small" onClick={() => setInfo("")} aria-label="Close">×</button></div>}
 
         {tab === "sheets" && (
           <>
@@ -306,4 +310,14 @@ export default function ProjectPage() {
       </main>
     </AppShell>
   );
+}
+
+/** What to tell the estimator when an upload was a PDF the project already had. */
+function restoredNote(file: PlanFile): string {
+  if (file.restored === "restored") {
+    return `"${file.filename}" was read here before, so its earlier work came back as it was`
+      + `${file.restored_walls ? ` (${file.restored_walls} traced ${file.restored_walls === 1 ? "item" : "items"})` : ""}. Nothing was read again.`;
+  }
+  if (file.restored === "already_here") return `"${file.filename}" is already in this project, so it was not added twice.`;
+  return "";
 }

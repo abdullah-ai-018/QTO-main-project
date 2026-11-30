@@ -148,3 +148,22 @@ class ContextReference(ContextBase):
     box: Mapped[list | None] = mapped_column(JSON_VALUE, nullable=True)
     evidence: Mapped[dict | str | None] = mapped_column(JSON_VALUE, nullable=True)
     confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+
+
+class ContextChunk(ContextBase):
+    """A short run of one page's text with its meaning vector (an embedding), so the chatbot can find a page by what a
+    question means, not only by the words it shares with the drawing."""
+
+    __tablename__ = "context_chunks"
+    __table_args__ = (Index("ix_context_chunks_document", "document_id"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    document_id: Mapped[str] = mapped_column(ForeignKey("context_documents.id", ondelete="CASCADE"))
+    page_id: Mapped[str] = mapped_column(ForeignKey("context_pages.id", ondelete="CASCADE"), index=True)
+    page_number: Mapped[int] = mapped_column(Integer)
+    position: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[list] = mapped_column(JSON_VALUE)
+    model: Mapped[str] = mapped_column(String(60))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+

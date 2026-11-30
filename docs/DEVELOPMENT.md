@@ -96,3 +96,14 @@ never breaks.
 | Upload | PDF checks, replaced copies archived, per-page recovery, live sync between users |
 | Speed | Pages rendered in parallel and overlapped with saving; model calls sent four at a time |
 | Cleanup | Dead components, CSS and functions removed |
+| Sides | One-sided, same board on both faces and different boards read from the legend (`materials.legend_faces`); board counted per face; the double-sided signal only for different boards |
+| Marks | Numbered wall tags (1, 10) marked where printed alone and confirmed by Jev |
+| Safety | Replace PDF keeps the old PDF until the new one is ready; any error on one page no longer stops the analysis |
+| Chatbot | Whole-value and unit checks on every number; each answer's AI cost booked in `ai_runs` (kind `assistant`) and held to the daily budget |
+| Chatbot (2) | Hybrid search: keyword + meaning (embeddings in `context_chunks`, `context/semantic.py`); drywall word checks with negation |
+| Marks (2) | Only wall tags: the notes/title column is never marked and a callout Jev rejects is left out |
+| Tracing | The wall type is picked from the nearest tag (or the last type used); Enter saves |
+| Heights | `GET /sheets/{id}/heights` lists every height for the floor (floor to floor, deck, ceiling, named heights), no model call |
+| Revisions | Same PDF again = earlier copy restored (no re-read); revised PDF takes over heights, scale, walls by sheet number; delete is reversible |
+| Openings | Doors and windows are never cut out of the board |
+| Screens | One-column tool rail with actions, four-step guide, light/dark theme, logo loading screen |

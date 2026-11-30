@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field
 
 Kind = Literal["linear", "area", "count"]
 
@@ -102,6 +102,11 @@ class PlanFileOut(ORM):
     error: str | None
     page_count: int
     pages_done: int
+    replaces_id: str | None = None
+    # Set when this upload was a PDF read here before: "restored" (it had been deleted or replaced) or
+    # "already_here" (it is in use). Its earlier work comes back and nothing is read again.
+    restored: str | None = None
+    restored_walls: int | None = None
     created_at: datetime
 
 
@@ -220,6 +225,18 @@ class ClassificationOut(ORM):
     build: dict | None = None
     drywall_prob: float | None = None
     drywall_proof: dict | None = None
+
+    @computed_field
+    @property
+    def legend_build(self) -> dict | None:
+        """What the legend puts on each side (board and layers), so the materials form opens already filled in."""
+        if self.kind != "linear":
+            return None
+        from app.services.takeoff.materials import build_of
+
+        found = build_of(None, self)
+        return {"sides": found["sides"], "framing": {"include": found["include_framing"],
+                                                    "spacing_in": found["stud_spacing_in"]}}
 
 
 class AiRunOut(ORM):

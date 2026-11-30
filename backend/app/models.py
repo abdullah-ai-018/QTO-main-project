@@ -101,6 +101,8 @@ class PlanFile(Base):
     sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # Set when the same plan is uploaded again: the old copy stays in the database but is hidden everywhere.
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    # The PDF this upload replaces ("Replace PDF"). It stays in use until this one is ready, then it is archived.
+    replaces_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

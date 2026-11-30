@@ -1,24 +1,81 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { api } from "@/lib/api";
+import { parseFeet } from "@/lib/geometry";
 import type { WallTakeoffTag } from "@/lib/types";
 
+/** The heights the drawings print for this floor (GET /sheets/{id}/heights). */
+export interface FloorHeight {
+  group: string;
+  group_label: string;
+  label: string;
+  value: string;
+  feet: number;
+  from: string;
+  to: string;
+  room: string;
+  line: string;
+  sources: { sheet: string; page: number }[];
+  for_this_floor: boolean;
+}
+
+/** How high this wall goes: the label says what it is (floor to floor, to deck, to ceiling...). */
+export interface WallHeight {
+  feet: number;
+  label: string;
+}
+
+const GROUP_ORDER = ["floor_to_floor", "ceiling", "deck", "labeled", "ceiling_note", "other_vertical"];
+
 interface Props {
+  sheetId: string;
   palette: string[];
   tags: WallTakeoffTag[];
   lengthFt: number | null;
-  heightFt: number | null;
-  onSave: (tag: string, color: string, custom?: { description: string }) => Promise<boolean>;
+  onSave: (tag: string, color: string, custom: { description: string } | undefined, height: WallHeight) => Promise<boolean>;
   onCancel: () => void;
+  /** The wall type read from the tag printed nearest to the traced wall (or the last one used): already chosen, so
+   * the estimator only presses Enter. */
+  suggested?: { tag: string; why: string } | null;
 }
 
 /**
  * Opens right after the estimator finishes tracing a wall: pick the colour, then which legend wall type it is.
  * A wall type that already has a colour brings it back by itself, so the same wall type is always the same colour.
  */
-export default function TagPicker({ palette, tags, lengthFt, heightFt, onSave, onCancel }: Props) {
-  const [tag, setTag] = useState<string | null>(null);
-  const [color, setColor] = useState<string | null>(null);
+export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, onCancel, suggested }: Props) {
+  const [floorHeights, setFloorHeights] = useState<FloorHeight[] | null>(null);
+  const [height, setHeight] = useState<WallHeight | null>(null);
+  const [typed, setTyped] = useState("");
+  useEffect(() => {
+    let live = true;
+    api<{ heights: FloorHeight[] }>(`/sheets/${sheetId}/heights`)
+      .then((data) => {
+        if (!live) return;
+        const list = data.heights || [];
+        setFloorHeights(list);
+        // The floor-to-floor height of this floor is the usual answer: it is chosen unless the estimator picks another.
+        const usual = list.find((h) => h.group === "floor_to_floor" && h.for_this_floor) || list.find((h) => h.group === "floor_to_floor");
+        if (usual) setHeight({ feet: usual.feet, label: `Floor to floor ${usual.value}` });
+      })
+      .catch(() => { if (live) setFloorHeights([]); });
+    return () => { live = false; };
+  }, [sheetId]);
+  const heightGroups = useMemo(() => {
+    const out: { key: string; label: string; items: FloorHeight[] }[] = [];
+    const sorted = [...(floorHeights || [])].sort((a, b) => GROUP_ORDER.indexOf(a.group) - GROUP_ORDER.indexOf(b.group));
+    for (const h of sorted) {
+      const found = out.find((g) => g.key === h.group);
+      if (found) found.items.push(h); else out.push({ key: h.group, label: h.group_label, items: [h] });
+    }
+    return out;
+  }, [floorHeights]);
+  const first = suggested ? tags.find((t) => t.tag === suggested.tag) || null : null;
+  // A wall type with no colour yet gets the first colour no other wall type uses.
+  const freeColor = palette.find((c) => !tags.some((t) => t.color?.toLowerCase() === c.toLowerCase())) || palette[0] || null;
+  const [tag, setTag] = useState<string | null>(first ? first.tag : null);
+  const [color, setColor] = useState<string | null>(first ? first.color || freeColor : null);
   const [query, setQuery] = useState("");
   const [saving, setSaving] = useState(false);
   const [mine, setMine] = useState(false);
@@ -34,20 +91,20 @@ export default function TagPicker({ palette, tags, lengthFt, heightFt, onSave, o
   const usedBy = (c: string) => tags.find((t) => t.color?.toLowerCase() === c.toLowerCase() && t.tag !== tag)?.tag;
   const recolours = !!(chosen?.color && color && chosen.color.toLowerCase() !== color.toLowerCase());
   const name = mine ? mineName.trim().slice(0, 30) : tag;
-  const ready = !!name && !!color && !saving;
+  const ready = !!name && !!color && !!height && !saving;
 
   useEffect(() => search.current?.focus(), []);
 
   function pick(t: WallTakeoffTag) {
     setMine(false);
     setTag(t.tag);
-    if (t.color) setColor(t.color);
+    setColor(t.color || color || freeColor);
   }
 
   async function save() {
     if (!name || !color) return;
     setSaving(true);
-    const ok = await onSave(name, color, mine ? { description: mineNote.trim() } : undefined);
+    const ok = await onSave(name, color, mine ? { description: mineNote.trim() } : undefined, height as WallHeight);
     if (!ok) setSaving(false);
   }
 
@@ -57,9 +114,16 @@ export default function TagPicker({ palette, tags, lengthFt, heightFt, onSave, o
       <div className="tp-head">
         <strong>Which wall is this?</strong>
         <span className="xs muted">
-          {lengthFt !== null ? `${lengthFt.toFixed(1)} ft` : ""}{lengthFt !== null && heightFt ? ` × ${heightFt.toFixed(1)} ft high = ${(lengthFt * heightFt).toFixed(0)} sq ft` : ""}
+          {lengthFt !== null ? `${lengthFt.toFixed(1)} ft` : ""}{lengthFt !== null && height ? ` × ${height.feet.toFixed(1)} ft = ${(lengthFt * height.feet).toFixed(0)} sq ft` : ""}
         </span>
       </div>
+
+      {first && (
+        <p className="tp-auto">
+          <b>{first.tag}</b> was chosen for you ({suggested?.why}). Press <kbd>Enter</kbd> to save, or pick another type below.
+          {first.sides && first.sides.kind !== "unknown" ? <span className="xs"> {first.sides.label}.</span> : null}
+        </p>
+      )}
 
       <div className="tp-sec">
         <span className="xs muted">1. Colour</span>
@@ -89,12 +153,49 @@ export default function TagPicker({ palette, tags, lengthFt, heightFt, onSave, o
               <button type="button" className={`cls-btn ${tag === t.tag ? "active" : ""}`} onClick={() => pick(t)} aria-pressed={tag === t.tag}>
                 <span className="swatch" style={{ background: t.color || "transparent", border: t.color ? undefined : "1px dashed var(--rule)" }} />
                 <span><b>{t.tag}</b>{t.custom ? <span className="xs"> (yours)</span> : null}
-                  <span className="muted xs"> {(t.category || t.description || "").toString().slice(0, 60)}</span></span>
+                  <span className="muted xs"> {(t.category || t.description || "").toString().slice(0, 60)}</span>
+                  {t.sides && t.sides.kind !== "unknown" ? (
+                    <span className={`xs tp-sides ${t.sides.kind === "different" ? "tp-sides-diff" : ""}`}>{t.sides.label}</span>
+                  ) : null}</span>
               </button>
             </li>
           ))}
           {visible.length === 0 && <li className="xs muted">No wall type matches.</li>}
         </ul>
+      </div>
+
+      <div className="tp-sec">
+        <span className="xs muted">3. How high does this wall go?</span>
+        {floorHeights === null ? <p className="xs muted" style={{ margin: "4px 0 0" }}>Reading the heights of this floor…</p> : null}
+        {floorHeights !== null && heightGroups.length === 0 ? (
+          <p className="xs muted" style={{ margin: "4px 0 0" }}>No height is printed for this floor. Type it below.</p>
+        ) : null}
+        {heightGroups.map((g) => (
+          <div key={g.key} className="tp-hgroup">
+            <span className="tp-hname">{g.label}</span>
+            <div className="tp-hchips">
+              {g.items.map((h) => {
+                const what = [h.label, h.room, h.from && h.to ? `${h.from} to ${h.to}` : ""].filter(Boolean).join(" · ");
+                const where = h.sources.map((x) => x.sheet).filter(Boolean).slice(0, 3).join(", ");
+                const on = height !== null && Math.abs(height.feet - h.feet) < 0.01 && height.label.includes(h.value);
+                return (
+                  <button key={`${h.group}-${h.value}-${h.room}-${h.from}-${h.label}`} type="button" className={`tp-hchip ${on ? "on" : ""}`}
+                    title={`${what}${h.line ? ` · "${h.line}"` : ""} · sheet ${where}`}
+                    onClick={() => { setHeight({ feet: h.feet, label: `${g.label}: ${h.value}${h.room ? ` (${h.room})` : ""}` }); setTyped(""); }}>
+                    <b>{h.value}</b>{h.room || h.label ? <span className="xs"> {h.room || h.label}</span> : null}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+        <div className="tp-typed">
+          <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={`Or type it, for example 10'-0"`}
+            aria-label="Wall height typed" />
+          <button type="button" className="small" disabled={!typed.trim() || parseFeet(typed) === null}
+            onClick={() => { const feet = parseFeet(typed); if (feet) setHeight({ feet, label: `Typed: ${typed.trim()}` }); }}>Use</button>
+        </div>
+        {height ? <p className="xs" style={{ margin: "4px 0 0" }}>This wall: <b>{height.feet.toFixed(2)} ft</b> · {height.label}</p> : null}
       </div>
 
       <div className="tp-sec">

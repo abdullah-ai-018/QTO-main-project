@@ -343,3 +343,14 @@ def test_text_that_only_mentions_a_tag_is_not_read_as_its_definition_when_a_lege
     assert len(ranked) == 2 and all(source["legend_row"] for source in ranked)
     only_mention = {"tag": "9", "sources": [{"description": "SEE WALL 9", "legend_row": False, "sheet_id": "s"}]}
     assert len(ar._ranked_sources(only_mention)) == 1         # with no legend row, a mention is all there is
+
+
+def test_named_heights_are_read_with_both_ends():
+    from app.services.context.extract import LABELED_HEIGHT, height_label
+
+    cases = {'FLOOR TO DECK 12\'-6"': "floor to deck", "F.F. TO F.F.": "floor to floor", "DECK TO DECK": "deck to deck",
+             "CLG. TO CLG.": "ceiling to ceiling", "FIN. FLR. TO U/S OF SLAB": "floor to deck",
+             "FLOOR TO HIGH ROOF": "floor to high roof"}
+    for text, label in cases.items():
+        assert height_label(LABELED_HEIGHT.search(text)) == label
+    assert LABELED_HEIGHT.search("REFER TO FLOOR PLAN") is None

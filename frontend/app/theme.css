@@ -1,0 +1,175 @@
+/* Themes and the loading screen.
+   Light (default): blue #1e4d78 on white, as the rest of globals.css is written.
+   Dark: black, a dark yellow (#d4a017) and white, from the login page to the plan viewer.
+   The plan drawings themselves stay on white in both themes, so the printed lines stay readable. */
+
+/* ---------------------------------------------------------------- theme switch */
+.theme-toggle { width: 30px; height: 30px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 7px;
+  background: transparent; color: #d5e3ef; cursor: pointer; flex: none; }
+.theme-toggle:hover { background: rgba(255, 255, 255, .16); color: #fff; }
+.auth-theme { position: absolute; top: 24px; right: 24px; z-index: 5; color: #fff; background: rgba(255, 255, 255, .12); }
+.vt-theme { color: #fff; }
+
+/* ---------------------------------------------------------------- loading screen
+   0.00s  the ring draws itself around the middle
+   0.15s  the mark rises into the ring out of a blur
+   0.95s  the ring breaks into a soft pulse; the mark steps left and the name is written out beside it
+   1.55s  a light sweeps across the logo
+   2.15s  the screen lifts away (0.5s)                                                                   */
+.splash { --splash-bg: radial-gradient(120% 90% at 50% 42%, #2b679b 0%, #1e4d78 45%, #12324f 100%);
+  --splash-ink: #ffffff; --splash-soft: rgba(255, 255, 255, .55);
+  position: fixed; inset: 0; z-index: 9999; display: grid; place-items: center; background: var(--splash-bg);
+  pointer-events: none; animation: splash-out .5s cubic-bezier(.4, 0, .2, 1) 2.15s forwards; }
+:root[data-splash="seen"] .splash { display: none; }
+.splash-glow { position: absolute; width: 520px; height: 520px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 255, 255, .16), transparent 62%); animation: splash-breathe 2.2s ease-in-out both; }
+.splash-stage { position: relative; display: grid; place-items: center; width: 340px; height: 140px; }
+.splash-ring { position: absolute; left: 50%; top: 50%; width: 118px; height: 118px; margin: -59px 0 0 -59px;
+  transform: rotate(-90deg); animation: splash-ring-out .55s ease .95s forwards; }
+.splash-ring circle { fill: none; stroke: var(--splash-ink); stroke-width: 2.2; stroke-linecap: round;
+  stroke-dasharray: 1; stroke-dashoffset: 1; animation: splash-draw .8s cubic-bezier(.65, 0, .35, 1) forwards; }
+.splash-pulse { position: absolute; left: 50%; top: 50%; width: 118px; height: 118px; margin: -59px 0 0 -59px;
+  border-radius: 50%; border: 2px solid var(--splash-soft); opacity: 0; animation: splash-pulse .9s ease-out 1s forwards; }
+.splash-logo { position: relative; display: flex; align-items: center; gap: 0; overflow: hidden; padding: 6px 4px;
+  animation: splash-gap .6s cubic-bezier(.2, .8, .2, 1) .95s forwards; }
+.splash-logo::after { content: ""; position: absolute; inset: -20% auto -20% -40%; width: 40%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, .55), transparent); transform: skewX(-18deg);
+  opacity: 0; animation: splash-shine .7s ease 1.55s forwards; }
+.splash-mark { display: block; width: 58px; height: 58px; flex: none; background: var(--splash-ink);
+  -webkit-mask: url(/protake-mark.png) center / contain no-repeat; mask: url(/protake-mark.png) center / contain no-repeat;
+  opacity: 0; filter: blur(10px); transform: translateY(46px) scale(.7);
+  animation: splash-rise .8s cubic-bezier(.2, .9, .25, 1.15) .15s forwards; }
+.splash-word { display: block; width: 0; height: 22px; flex: none; background: var(--splash-ink);
+  -webkit-mask: url(/protake-word.png) left center / 150px 22px no-repeat; mask: url(/protake-word.png) left center / 150px 22px no-repeat;
+  animation: splash-write .6s cubic-bezier(.65, 0, .35, 1) 1.05s forwards; }
+.splash-line { position: absolute; bottom: 14%; margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .32em;
+  text-transform: uppercase; color: var(--splash-soft); opacity: 0; animation: splash-fade .6s ease 1.3s forwards; }
+@media (max-width: 480px) { .splash-stage { transform: scale(.72); } .splash-glow { width: 320px; height: 320px; } }
+@keyframes splash-draw { to { stroke-dashoffset: 0; } }
+@keyframes splash-rise { 60% { filter: blur(0); } to { opacity: 1; filter: blur(0); transform: none; } }
+@keyframes splash-ring-out { to { opacity: 0; transform: rotate(-90deg) scale(1.25); } }
+@keyframes splash-pulse { 0% { opacity: .9; transform: scale(1); } 100% { opacity: 0; transform: scale(2.1); } }
+@keyframes splash-gap { to { gap: 14px; } }
+@keyframes splash-write { to { width: 150px; } }
+@keyframes splash-shine { 0% { opacity: 1; left: -40%; } 100% { opacity: 1; left: 120%; } }
+@keyframes splash-fade { to { opacity: 1; } }
+@keyframes splash-breathe { 0% { transform: scale(.6); opacity: 0; } 60% { opacity: 1; } 100% { transform: scale(1); opacity: .8; } }
+@keyframes splash-out { to { opacity: 0; transform: scale(1.04); filter: blur(6px); visibility: hidden; } }
+@media (prefers-reduced-motion: reduce) {
+  .splash { animation-delay: .4s; }
+  .splash-mark, .splash-word, .splash-ring, .splash-ring circle, .splash-pulse, .splash-logo, .splash-line, .splash-glow,
+  .splash-logo::after { animation: none; }
+  .splash-mark { opacity: 1; filter: none; transform: none; }
+  .splash-word { width: 150px; }
+  .splash-logo { gap: 14px; }
+}
+
+/* ---------------------------------------------------------------- dark theme */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --vellum: #0b0b0b;
+  --surface: #151515;
+  --sunken: #1e1e1e;
+  --rule: #2c2c2c;
+  --rule-strong: #3d3d3d;
+  --ink: #f4f4f2;
+  --graphite: #b9b9b3;
+  --faint: #86867f;
+  --cyan: #d4a017;
+  --cyan-hover: #b8890c;
+  --cyan-wash: #2b230b;
+  --mark: #d4a017;
+  --mark-wash: #2b230b;
+  --danger: #f87171;
+  --danger-wash: #3a1616;
+  --ok: #4ade80;
+  --ok-wash: #0f2a1a;
+  --warn: #f2c230;
+  --warn-wash: #2b230b;
+  --shadow-pop: 0 1px 2px rgba(0, 0, 0, .5), 0 8px 24px rgba(0, 0, 0, .6);
+}
+:root[data-theme="dark"] .splash { --splash-bg: radial-gradient(120% 90% at 50% 42%, #1b1b1b 0%, #0a0a0a 55%, #000 100%);
+  --splash-ink: #d4a017; --splash-soft: rgba(212, 160, 23, .55); }
+:root[data-theme="dark"] .splash-word { background: #ffffff; }
+:root[data-theme="dark"] .splash-glow { background: radial-gradient(circle, rgba(212, 160, 23, .14), transparent 62%); }
+:root[data-theme="dark"] .splash-logo::after { background: linear-gradient(100deg, transparent, rgba(242, 194, 48, .55), transparent); }
+
+/* Bars: black with white text, the active thing in yellow. */
+:root[data-theme="dark"] .topbar,
+:root[data-theme="dark"] .viewer-toolbar,
+:root[data-theme="dark"] .qa-head { background: #000; color: #f4f4f2; }
+:root[data-theme="dark"] .viewer-shell { --vb: #000; background: #0b0b0b; }
+:root[data-theme="dark"] .ribbon { background: #111; border-bottom-color: #2c2c2c; }
+:root[data-theme="dark"] .rib-btn.on { background: #d4a017; border-color: #d4a017; color: #000; }
+:root[data-theme="dark"] .rib-btn:hover:not(:disabled) { background: #1e1e1e; }
+:root[data-theme="dark"] .topbar .avatar,
+:root[data-theme="dark"] .avatar-dot { background: #d4a017; color: #000; }
+:root[data-theme="dark"] .theme-toggle { color: #d4a017; }
+:root[data-theme="dark"] .topbar button:hover,
+:root[data-theme="dark"] .theme-toggle:hover { background: rgba(212, 160, 23, .16); color: #f2c230; }
+
+/* Buttons: yellow with black text. */
+:root[data-theme="dark"] button.primary,
+:root[data-theme="dark"] .btn.primary,
+:root[data-theme="dark"] .pj-page button.primary,
+:root[data-theme="dark"] .qa-send { background: #d4a017; border-color: #d4a017; color: #000; }
+:root[data-theme="dark"] button.primary:hover:not(:disabled) { background: #f2c230; border-color: #f2c230; }
+:root[data-theme="dark"] .seg button.active, :root[data-theme="dark"] .pj-page .seg button.active { background: #d4a017; color: #000; }
+:root[data-theme="dark"] .dl-btn { background: #d4a017; color: #000; }
+:root[data-theme="dark"] .dl-btn:hover:not(:disabled) { background: #f2c230; }
+
+/* Surfaces that were plain white. */
+:root[data-theme="dark"] input, :root[data-theme="dark"] select, :root[data-theme="dark"] textarea {
+  background: #101010; color: var(--ink); border-color: var(--rule-strong); }
+:root[data-theme="dark"] .pj-page { --pj: #d4a017; --pj-hover: #f2c230; --pj-wash: #2b230b; --pj-line: #2c2c2c; }
+:root[data-theme="dark"] .pj-card, :root[data-theme="dark"] .pj-proj .dropzone, :root[data-theme="dark"] .sheet-card,
+:root[data-theme="dark"] .gallery, :root[data-theme="dark"] .gallery-grid a, :root[data-theme="dark"] .side,
+:root[data-theme="dark"] .side-head, :root[data-theme="dark"] .statusbar, :root[data-theme="dark"] .cm,
+:root[data-theme="dark"] .po-card, :root[data-theme="dark"] .tk-pill, :root[data-theme="dark"] .panel,
+:root[data-theme="dark"] .tp, :root[data-theme="dark"] .dl-pop { background: var(--surface); color: var(--ink); border-color: var(--rule); }
+:root[data-theme="dark"] .pj-card:hover, :root[data-theme="dark"] .pj-proj .sheet-card:hover,
+:root[data-theme="dark"] .gallery-grid a:hover { border-color: #d4a017; box-shadow: 0 8px 20px rgba(0, 0, 0, .6); background: #1b1b1b; }
+:root[data-theme="dark"] .pj-proj .thumb, :root[data-theme="dark"] .strip img { background: #f4f4f2; }
+:root[data-theme="dark"] .list th, :root[data-theme="dark"] .edit-table th { background: #121212; }
+:root[data-theme="dark"] .list tr.link:hover td, :root[data-theme="dark"] .edit-table tbody tr:hover td,
+:root[data-theme="dark"] .qty-table tbody tr:hover td { background: #1b1b1b; }
+:root[data-theme="dark"] .side-head, :root[data-theme="dark"] .pj-name, :root[data-theme="dark"] .tk-folder-name,
+:root[data-theme="dark"] .tk-folder-ic, :root[data-theme="dark"] .dl-pop b { color: #f2c230; }
+:root[data-theme="dark"] .tk-folder-head { background: #1e1e1e; }
+:root[data-theme="dark"] .tk-rows { border-left-color: #2c2c2c; }
+:root[data-theme="dark"] .tk-total { background: #1e1e1e; }
+:root[data-theme="dark"] .tk-pill { color: #f2c230; border-color: #3d3d3d; }
+:root[data-theme="dark"] .side-open { background: #d4a017; color: #000; }
+:root[data-theme="dark"] .side-min:hover, :root[data-theme="dark"] .cm button:hover:not(:disabled),
+:root[data-theme="dark"] .cm button:focus-visible { background: #2b230b; color: #f2c230; }
+
+/* Notes and guides. */
+:root[data-theme="dark"] .tp-auto, :root[data-theme="dark"] .notice-ok {
+  background: #0f2a1a; color: #86efac; border-color: #14532d; }
+:root[data-theme="dark"] .tk-same, :root[data-theme="dark"] .tp-sides { color: #86efac; }
+
+/* Chatbot. */
+:root[data-theme="dark"] .qa-root {
+  --qa-bg: #0e0e0e; --qa-surface: #171717; --qa-ink: #f4f4f2; --qa-muted: #b0b0aa; --qa-line: #2c2c2c;
+  --qa-line-strong: #3d3d3d; --qa-user: #d4a017; --qa-user-ink: #000; --qa-link: #f2c230; --qa-neutral: #1e1e1e;
+  --qa-chip-hover: #2b230b; --qa-logo-bg: #000; --qa-notice-bg: #2b230b; --qa-notice-line: #5c4a12; --qa-notice-ink: #f6dc8a; }
+:root[data-theme="dark"] .qa-launcher::before { border-color: #d4a017; }
+
+/* Login page: black with a yellow drawing grid. */
+:root[data-theme="dark"] .auth { background: #000; color: #e8e8e4; }
+:root[data-theme="dark"] .auth-bg { filter: grayscale(1) brightness(.35); }
+:root[data-theme="dark"] .auth-lines .au-solid { stroke: #d4a017; }
+:root[data-theme="dark"] .auth-art .lede h2 em, :root[data-theme="dark"] .auth-chip b { color: #f2c230; }
+:root[data-theme="dark"] .auth-device { background: rgba(10, 10, 10, .85); }
+:root[data-theme="dark"] .auth-form form { color: var(--ink); border: 1px solid #2c2c2c; }
+:root[data-theme="dark"] .auth-form form h1, :root[data-theme="dark"] .auth-form form h2 { color: #fff; }
+:root[data-theme="dark"] .hp-step h3 { color: #f4f4f2; }
+:root[data-theme="dark"] .canvas-wrap { background: #1a1a1a; }
+
+/* The chatbot logo follows the theme (both images are in the page; the theme shows one). */
+.qa-logo-dark { display: none !important; }
+:root[data-theme="dark"] .qa-logo-light { display: none !important; }
+:root[data-theme="dark"] .qa-logo-dark { display: block !important; }
+:root[data-theme="dark"] .qa-launcher { border-color: rgba(212, 160, 23, .9); box-shadow: 0 6px 18px rgba(0, 0, 0, .6); }
+:root[data-theme="dark"] .qa-launcher:hover:not(:disabled) { border-color: #f2c230; box-shadow: 0 8px 22px rgba(212, 160, 23, .35); }
+:root[data-theme="dark"] .qa-head-logo { border-color: rgba(212, 160, 23, .85); }

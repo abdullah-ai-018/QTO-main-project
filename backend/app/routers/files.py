@@ -1,18 +1,17 @@
 import hashlib
 import os
-from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
 from kombu.exceptions import OperationalError as BrokerError
-from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from app.core.auth import get_current_user, require_editor
 from app.core.config import settings
 from app.core.db import get_db
 from app.core.deps import get_file, get_project
-from app.models import PlanFile, Sheet, User, uid
+from app.models import PlanFile, User, uid
 from app.schemas import PlanFileOut
+from app.services.documents import revisions
 from app.services.documents.pdf_processing import check_pdf
 from app.worker import index_document_context_task, process_file_task
 
@@ -20,23 +19,16 @@ router = APIRouter(tags=["files"])
 CHUNK = 1024 * 1024
 
 
-def archive_replaced(db: Session, new: PlanFile) -> int:
-    """The same plan uploaded again replaces the earlier copy: that copy (same content or same file name) and its pages are
-    hidden everywhere but stay in the database with their traced walls, so nothing is lost and nothing shows twice."""
-    same = [PlanFile.sha256 == new.sha256, PlanFile.filename == new.filename]
-    old = (db.query(PlanFile).filter(PlanFile.project_id == new.project_id, PlanFile.id != new.id,
-                                     PlanFile.archived_at.is_(None), or_(*same)).all())
-    now = datetime.now(timezone.utc)
-    for plan in old:
-        plan.archived_at = now
-        db.query(Sheet).filter(Sheet.file_id == plan.id).update({Sheet.archived_at: now}, synchronize_session=False)
-    return len(old)
-
-
 @router.post("/projects/{project_id}/files", response_model=PlanFileOut, status_code=201)
-async def upload_file(project_id: str, file: UploadFile, db: Session = Depends(get_db),
+async def upload_file(project_id: str, file: UploadFile, replaces: str | None = None, db: Session = Depends(get_db),
                       user: User = Depends(require_editor)):
+    """Upload a PDF. With `replaces` (the id of a PDF of this project) it takes that PDF's place, but only once it has
+    been read: until then the old PDF stays in use, and if the new one fails the old one is simply kept."""
     get_project(db, project_id, user)
+    if replaces is not None:
+        old = db.get(PlanFile, replaces)
+        if old is None or old.project_id != project_id or old.archived_at is not None:
+            raise HTTPException(404, "The PDF to replace was not found in this project")
     name = os.path.basename(file.filename or "plans.pdf")
     if not name.lower().endswith(".pdf"):
         raise HTTPException(400, "Only PDF files are supported")
@@ -71,10 +63,28 @@ async def upload_file(project_id: str, file: UploadFile, db: Session = Depends(g
         os.remove(path)
         raise HTTPException(400, problem)
 
+    # This exact PDF was read here before (still in use, or deleted / replaced since): bring that copy back with all
+    # its work instead of reading it again, so the estimator carries on where the work stopped.
+    seen = revisions.earlier_copy(db, project_id, digest.hexdigest())
+    if seen is not None:
+        os.remove(path)
+        was_hidden = seen.archived_at is not None
+        walls = revisions.restore(db, seen)
+        if replaces and replaces != seen.id:
+            old = db.get(PlanFile, replaces)
+            if old is not None and old.archived_at is None:
+                revisions.archive(db, old)
+        db.commit()
+        db.refresh(seen)
+        seen.restored = "restored" if was_hidden else "already_here"
+        seen.restored_walls = walls
+        return seen
+
+    # The copy this upload replaces (same content, same name, or the PDF picked for "Replace PDF") is archived by the
+    # worker once this one is ready (pdf_processing.archive_replaced), never before: a failed upload loses nothing.
     f = PlanFile(id=fid, project_id=project_id, filename=name, path=path, size_bytes=size, page_count=pages,
-                 sha256=digest.hexdigest())
+                 sha256=digest.hexdigest(), replaces_id=replaces)
     db.add(f)
-    archive_replaced(db, f)
     db.commit()
     process_file_task.delay(fid, user.id)
     return f
@@ -103,19 +113,9 @@ def retry_document_context(file_id: str, db: Session = Depends(get_db), user: Us
 
 @router.delete("/files/{file_id}", status_code=204)
 def delete_file(file_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)):
-    from app.services.context.indexing import remember_context_deletion, request_context_cleanup
-
+    """Remove a PDF from the project. It is archived, not erased: uploading the same PDF again brings it back with its
+    analysis, scales, heights and traced walls, so work is never lost by a wrong click."""
     f = get_file(db, file_id, user)
-    paths = [f.path]
-    for s in db.query(Sheet).filter(Sheet.file_id == f.id):
-        paths += [s.image_path, s.thumb_path]
-    remember_context_deletion(db, "document", file_id)
-    db.delete(f)
+    revisions.archive(db, f)
     db.commit()
-    request_context_cleanup()
-    for p in paths:
-        try:
-            os.remove(p)
-        except OSError:
-            pass
     return Response(status_code=204)

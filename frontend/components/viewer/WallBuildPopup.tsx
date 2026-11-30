@@ -30,6 +30,10 @@ const MATERIALS = [
 /** What goes on each side when the estimator has not chosen: the wall type's layers and sides. */
 function startingBuild(item: TakeoffItem, c: Classification): WallBuild {
   const own = (item.evidence as { build?: WallBuild } | null | undefined)?.build;
+  if (own?.sides?.some((s) => s.material)) return own;
+  if (c.build?.sides?.some((s) => s.material)) return c.build;
+  // Nothing chosen yet: start from what the legend prints for each side (board, layers, one or two faces).
+  if (c.legend_build?.sides?.length) return c.legend_build;
   if (own?.sides?.length) return own;
   if (c.build?.sides?.length) return c.build;
   return {
@@ -91,6 +95,13 @@ export default function WallBuildPopup({ item, condition, lengthFt, heightFt, ac
         </p>
       )}
 
+      {condition.notes ? (
+        <details className="bp-legend">
+          <summary className="xs">What the legend prints for {condition.tag}</summary>
+          <p className="xs">{condition.notes}</p>
+        </details>
+      ) : null}
+
       <div className="bp-sides" style={only !== null ? { gridTemplateColumns: "1fr" } : undefined}>
         {([0, 1] as const).filter((n) => only === null || n === only).map((n) => (
           <div key={n} className={`bp-side ${activeSide === n ? "on" : ""}`} style={{ borderColor: activeSide === n ? SIDE_COLORS[n] : undefined }}
@@ -102,6 +113,17 @@ export default function WallBuildPopup({ item, condition, lengthFt, heightFt, ac
             <label className="xs muted" htmlFor={`mat-${n}`}>Material</label>
             <input id={`mat-${n}`} list="wall-materials" value={sides[n].material ?? ""} placeholder="for example 5/8&quot; Type X GWB"
               disabled={sides[n].layers === 0} onChange={(e) => set(n, { material: e.target.value })} />
+            {sides[n].layers > 0 && (
+              <div className="bp-chips" role="group" aria-label={`Common boards for side ${"AB"[n]}`}>
+                {MATERIALS.slice(0, 6).map((m) => (
+                  <button key={m} type="button" className={`small ${sides[n].material === m ? "on" : ""}`}
+                    onClick={(e) => { e.stopPropagation(); set(n, { material: m }); }}>{m}</button>
+                ))}
+              </div>
+            )}
+            {sides[n].layers > 0 && !sides[n].material?.trim() && (
+              <p className="xs warn" style={{ margin: "4px 0 0" }}>Pick the board for this side.</p>
+            )}
             <div className="bp-layers" role="group" aria-label={`Layers on side ${"AB"[n]}`}>
               <span className="xs muted">Layers</span>
               <button type="button" className="small" disabled={sides[n].layers === 0} onClick={() => set(n, { layers: sides[n].layers - 1 })} aria-label="Fewer layers">−</button>

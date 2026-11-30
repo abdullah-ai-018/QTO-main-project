@@ -172,7 +172,7 @@ export default function ConditionsTable({ projectId }: { projectId: string }) {
                     ) : sec.kind === "area" ? (
                       <tr><th>Name</th><th>Layers</th><th>Board</th><th>Waste</th><th /></tr>
                     ) : (
-                      <tr><th>Name</th><th>Opening size</th><th>Schedule qty</th><th>Deduct from wall type</th><th /></tr>
+                      <tr><th>Name</th><th>Opening size</th><th>Schedule qty</th><th /></tr>
                     )}
                   </thead>
                   <tbody>
@@ -203,15 +203,6 @@ export default function ConditionsTable({ projectId }: { projectId: string }) {
                         {sec.kind === "count" && (<>
                           <td><span className="row" style={{ gap: 4 }}>{num(c, "opening_width_ft", "", "any", 52)}×{num(c, "opening_height_ft", "ft", "any", 52)}</span></td>
                           <td>{num(c, "schedule_qty", "", "1", 56)}</td>
-                          <td>
-                            <select value={c.deduct_from_id || ""} style={{ maxWidth: 240 }} aria-label="Deduct from"
-                              onChange={(e) => save(c.id, { deduct_from_id: e.target.value || null })}>
-                              <option value="">Don&apos;t deduct</option>
-                              {rows.filter((w) => w.kind === "linear").map((w) => (
-                                <option key={w.id} value={w.id}>{w.name.slice(0, 50)}</option>
-                              ))}
-                            </select>
-                          </td>
                         </>)}
                         {del(c)}
                       </tr>

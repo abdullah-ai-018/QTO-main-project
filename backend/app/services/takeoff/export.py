@@ -26,14 +26,14 @@ def build_workbook(project, summary: dict, item_rows: list[list]) -> bytes:
     ws = wb.active
     ws.title = "Summary"
     rows = [[
-        r["name"], r["kind"], r["quantity"], r["unit"], r["wall_sqft"], r["openings_deducted_sqft"],
+        r["name"], r["kind"], r["quantity"], r["unit"], r["wall_sqft"],
         r["board_sqft"], r["board_size"], r["board_sheets"], r["studs"], r["track_lf"], r["screws"],
         r["tape_lf"], r["mud_buckets"], "Missing scale" if r["missing_scale"] else "",
     ] for r in summary["rows"]]
     t = summary["totals"]
-    rows.append(["TOTAL", "", "", "", "", "", t["board_sqft"], "", t["board_sheets"], t["studs"],
+    rows.append(["TOTAL", "", "", "", "", t["board_sqft"], "", t["board_sheets"], t["studs"],
                  t["track_lf"], t["screws"], t["tape_lf"], t["mud_buckets"], ""])
-    _sheet(ws, ["Condition", "Type", "Quantity", "Unit", "Wall SF", "Openings SF off", "Board SF",
+    _sheet(ws, ["Condition", "Type", "Quantity", "Unit", "Wall SF", "Board SF",
                 "Board size", "Board sheets", "Studs", "Track LF", "Screws", "Tape LF", "Mud buckets",
                 "Warning"], rows)
     for cell in ws[ws.max_row]:

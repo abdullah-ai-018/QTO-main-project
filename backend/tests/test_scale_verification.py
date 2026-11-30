@@ -41,3 +41,14 @@ def test_detail_scale_without_a_floor_plan_scale_does_not_verify_the_sheet():
         page.insert_text((200, 120), "DETAIL 4")
         page.insert_text((200, 134), '1/2"=1\'-0"')
         assert printed_plan_scale(page, 150)["method"] == "unresolved"
+
+
+def test_a_detail_size_scale_or_misread_text_does_not_block_the_plan_scale():
+    document = fitz.open()
+    page = document.new_page(width=1000, height=700)
+    page.insert_text((80, 120), 'SCALE: 1/4" = 1\'-0"')
+    page.insert_text((500, 120), '11" = 1\'-0"')          # misread text, not a floor plan scale
+    page.insert_text((500, 220), 'SCALE: 3" = 1\'-0"')    # a detail drawn at a large scale
+    result = printed_plan_scale(page, 72)
+    assert result["method"] == "automatic" and result["label"] == '1/4" = 1\'-0"'
+    assert result["pixels_per_foot"] == 0.25 * 72

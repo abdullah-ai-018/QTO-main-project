@@ -1,9 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
-import { askAssistant, describeFailure } from "@/lib/assistant";
-import { parseFeet } from "@/lib/geometry";
-import type { AssistantReply, Sheet, WallTakeoff, WallWorkflow, WorkflowWall } from "@/lib/types";
+import type { Sheet, WallTakeoff, WallWorkflow, WorkflowWall } from "@/lib/types";
 import TakeoffPanel from "./TakeoffPanel";
 
 interface Props {
@@ -22,80 +19,17 @@ interface Props {
   onShowMaterials: (id: string) => void;
 }
 
-/** "14'-10 3/4\"", "10'-0\"", "12'6", "9.5" -> feet. Null when the text is not a length. */
-export function parseHeight(raw: string): number | null {
-  const m = /^\s*(\d{1,3})\s*['′]\s*-?\s*(?:(\d{1,2})(?:\s+(\d{1,2})\s*\/\s*(\d{1,2}))?\s*["″]?)?\s*$/.exec(raw);
-  if (m) {
-    const inches = (m[2] ? Number(m[2]) : 0) + (m[3] && m[4] && Number(m[4]) ? Number(m[3]) / Number(m[4]) : 0);
-    return Number(m[1]) + inches / 12;
-  }
-  return parseFeet(raw);
-}
-
-/** The assistant writes light Markdown; the panel shows plain text, so drop the ** marks and turn * bullets into dots. */
-export function plain(text: string): string {
-  return text.replace(/\*\*/g, "").replace(/^[ \t]*[*-][ \t]+/gm, "• ").replace(/\n{3,}/g, "\n\n");
-}
-
-/** Every plausible storey height the assistant printed, as chips the estimator can pick (6 to 40 ft). */
-export function heightChips(answer: string): { label: string; feet: number }[] {
-  const seen = new Set<string>();
-  const chips: { label: string; feet: number }[] = [];
-  for (const m of answer.matchAll(/\d{1,3}\s*['′]\s*-?\s*\d{0,2}(?:\s+\d{1,2}\s*\/\s*\d{1,2})?\s*["″]?/g)) {
-    const label = m[0].trim();
-    const feet = parseHeight(label);
-    if (feet !== null && feet >= 6 && feet <= 40 && !seen.has(label)) {
-      seen.add(label);
-      chips.push({ label, feet });
-    }
-  }
-  return chips.slice(0, 8);
-}
-
-const formatFeet = (feet: number) => {
-  const whole = Math.floor(feet);
-  const inches = Math.round((feet - whole) * 12);
-  return inches === 12 ? `${whole + 1}'-0"` : `${whole}'-${inches}"`;
-};
-
-export default function HeightPanel({ projectId, sheet, workflow, busy, onVerifyScale, onSaveHeight, takeoff, onRemoveRun, floorName, selectedId, onSelectRun, onShowMaterials }: Props) {
-  const [reply, setReply] = useState<AssistantReply | null>(null);
-  const [asking, setAsking] = useState(false);
-  const [problem, setProblem] = useState("");
-  const [entry, setEntry] = useState(sheet.wall_height_ft ? formatFeet(sheet.wall_height_ft) : "");
-  const [saving, setSaving] = useState(false);
-
+/**
+ * The right panel: the scale of this floor and the walls traced on it with their materials. There is no floor height
+ * to type here: each wall gets its own height when it is traced (ceiling, deck or floor to floor), chosen from the
+ * heights the drawings print for the floor.
+ */
+export default function HeightPanel({ sheet, busy, onVerifyScale, takeoff, onRemoveRun, floorName, selectedId, onSelectRun, onShowMaterials }: Props) {
   const scaleOk = sheet.scale_verified && !!sheet.pixels_per_foot;
-  const chips = useMemo(() => (reply ? heightChips(reply.answer) : []), [reply]);
-  const parsed = parseHeight(entry);
-  const saved = sheet.wall_height_ft;
-
-  async function ask() {
-    setAsking(true);
-    setProblem("");
-    try {
-      const what = sheet.title?.trim() || `sheet ${sheet.number}`;
-      setReply(await askAssistant(projectId, `What is the wall height of the ${what}?`, sheet.id, []));
-    } catch (error) {
-      setProblem(describeFailure(error).message);
-    } finally {
-      setAsking(false);
-    }
-  }
-
-  async function save() {
-    if (parsed === null) return;
-    setSaving(true);
-    const picked = chips.find((c) => Math.abs(c.feet - parsed) < 0.01);
-    const note = picked ? `Chosen from the QTO Assistant answer (${picked.label})` : "Entered by the estimator";
-    if (await onSaveHeight(parsed, note)) setEntry(formatFeet(parsed));
-    setSaving(false);
-  }
-
   return (
     <div className="hp">
       <section className="hp-step">
-        <h3>1. Scale</h3>
+        <h3>Scale</h3>
         {sheet.pixels_per_foot ? (
           <p className="xs" style={{ margin: "0 0 8px" }}>
             <b>{sheet.scale_text || "Custom scale"}</b>{" "}
@@ -103,7 +37,7 @@ export default function HeightPanel({ projectId, sheet, workflow, busy, onVerify
           </p>
         ) : (
           <p className="xs muted" style={{ margin: "0 0 8px" }}>
-            No scale was found on this plan. Pick one from the Scale list in the toolbar, or use Calibrate.
+            No scale was found on this plan. Set it with Set scale in the ribbon, or verify it with the Verify scale button.
           </p>
         )}
         {!scaleOk && sheet.pixels_per_foot ? (
@@ -111,49 +45,7 @@ export default function HeightPanel({ projectId, sheet, workflow, busy, onVerify
         ) : null}
       </section>
 
-      <section className={`hp-step ${scaleOk ? "" : "hp-off"}`}>
-        <h3>2. Wall height</h3>
-        {!scaleOk ? <p className="xs muted" style={{ margin: 0 }}>Verify the scale first.</p> : (<>
-          <button className="small" disabled={asking} onClick={ask}>
-            {asking ? "Asking the assistant…" : reply ? "Ask again" : "Ask the assistant for the height"}
-          </button>
-          {problem && <p className="xs warn" role="alert" style={{ margin: "8px 0 0" }}>{problem}</p>}
-          {reply && (
-            <div className="hp-reply">
-              <p style={{ whiteSpace: "pre-wrap", margin: "0 0 8px" }}>{plain(reply.answer)}</p>
-              {reply.citations.length > 0 && (
-                <p className="xs muted" style={{ margin: "0 0 8px" }}>
-                  Source: {[...new Set(reply.citations.map((c) => c.label))].slice(0, 4).join(" · ")}
-                </p>
-              )}
-              {chips.length > 0 && (
-                <div className="hp-chips" aria-label="Heights found by the assistant">
-                  {chips.map((chip) => (
-                    <button key={chip.label} className="small" onClick={() => setEntry(chip.label)}>{chip.label}</button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-          <label className="xs muted" htmlFor="wall-height" style={{ display: "block", marginTop: 10 }}>
-            Wall height for this floor (feet, for example 10'-0" or 9.5)
-          </label>
-          <div className="hp-row">
-            <input id="wall-height" value={entry} onChange={(e) => setEntry(e.target.value)} placeholder={`10'-0"`}
-              onKeyDown={(e) => { if (e.key === "Enter") void save(); }} aria-invalid={entry !== "" && parsed === null} />
-            <button className="small primary" disabled={parsed === null || saving} onClick={save}>Save height</button>
-          </div>
-          {entry !== "" && parsed === null && <p className="xs warn" style={{ margin: "6px 0 0" }}>That is not a length I can read.</p>}
-          {saved ? (
-            <p className="xs" style={{ margin: "8px 0 0" }}>
-              Saved: <b>{formatFeet(saved)}</b>
-              <button className="ghost small" style={{ marginLeft: 8 }} disabled={saving} onClick={() => onSaveHeight(null, null).then(() => setEntry(""))}>Clear</button>
-            </p>
-          ) : null}
-        </>)}
-      </section>
-
-      <TakeoffPanel takeoff={takeoff} hasHeight={!!saved} floorName={floorName} selectedId={selectedId}
+      <TakeoffPanel takeoff={takeoff} hasHeight={true} floorName={floorName} selectedId={selectedId}
         onRemoveRun={onRemoveRun} onSelectRun={onSelectRun} onShowMaterials={onShowMaterials} />
     </div>
   );

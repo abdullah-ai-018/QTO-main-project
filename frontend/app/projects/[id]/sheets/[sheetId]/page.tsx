@@ -6,11 +6,14 @@ import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Tool, WallOverlay } from "@/components/viewer/Viewer";
 import Icon from "@/components/layout/Icon";
+import ThemeToggle from "@/components/layout/ThemeToggle";
 import DownloadMenu from "@/components/viewer/DownloadMenu";
 import ContextMenu, { type MenuEntry } from "@/components/viewer/ContextMenu";
 import ToolRail, { ALL_TOOLS } from "@/components/viewer/ToolRail";
+import TopRibbon from "@/components/viewer/TopRibbon";
+import ValuePrompt from "@/components/viewer/ValuePrompt";
 import HeightPanel from "@/components/viewer/HeightPanel";
-import TagPicker from "@/components/viewer/TagPicker";
+import TagPicker, { type WallHeight } from "@/components/viewer/TagPicker";
 import MaterialsPopup from "@/components/viewer/MaterialsPopup";
 import WallBuildPopup, { type BuildSave } from "@/components/viewer/WallBuildPopup";
 import { needsWallReview } from "@/components/viewer/WallReview";
@@ -55,6 +58,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const [busy, setBusy] = useState(false);
   const [takeoff, setTakeoff] = useState<WallTakeoff | null>(null);
   const [pendingRun, setPendingRun] = useState<Point[] | null>(null);
+  const lastTag = useRef<string | null>(null);
   const [buildFor, setBuildFor] = useState<string | null>(null); // a wall whose materials should be asked now
   const [buildClosed, setBuildClosed] = useState<string | null>(null);
   const [buildSide, setBuildSide] = useState<0 | 1>(0);
@@ -67,6 +71,8 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const [fillAt, setFillAt] = useState<{ n: number; at: Point; near?: boolean } | null>(null);
   const [notice, setNotice] = useState("");
   const [showSide, setShowSide] = useState(true);
+  const [ask, setAsk] = useState<{ kind: "calibrate"; pixels: number } | { kind: "resize" } | null>(null);
+  const [ortho, setOrtho] = useState(false);
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [selectedWallId, setSelectedWallId] = useState<string | null>(null);
@@ -216,9 +222,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     await updateItem(target.id, { points: grow(target.points), ...(target.holes?.length ? { holes: target.holes.map(grow) } : {}) });
   }
   function resizeTo() {
-    const answer = window.prompt("Resize the selected wall or area to what percent of its size? (for example 120 = 20% bigger, 80 = 20% smaller)", "110");
-    const percent = answer === null ? NaN : Number(answer.replace("%", "").trim());
-    if (isFinite(percent)) void resizeSelected(percent / 100);
+    setAsk({ kind: "resize" });
   }
 
   /** Fill floor: an area of its own "Floor" condition, light-coloured, made from the outline of a closed room. */
@@ -439,6 +443,11 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       if (e.key === "]") void resizeSelected(1.1);
       if (e.key === "[") void resizeSelected(1 / 1.1);
       if (e.key === "?") setHelpOpen(true);
+      if (e.key.toLowerCase() === "o") setOrtho((v) => !v);
+      if (e.key === "+" || e.key === "=") setZoomSignal({ n: Date.now(), factor: 1.25 });
+      if (e.key === "-") setZoomSignal({ n: Date.now(), factor: 0.8 });
+      if (e.key.toLowerCase() === "p") setShowSide((v) => !v);
+      if (e.key.toLowerCase() === "d" && canDouble) void doubleTrace(selectedId as string);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -455,17 +464,20 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   // The totals follow every change: a wall traced, removed or undone, a new height, a new scale.
   useEffect(() => {
     if (ready) void fetchTakeoff();
-  }, [ready, fetchTakeoff, items, sheet?.wall_height_ft, sheet?.pixels_per_foot]);
+  }, [ready, fetchTakeoff, items, sheet?.pixels_per_foot]);
 
-  async function saveWallRun(tag: string, color: string, custom?: { description: string }) {
+  async function saveWallRun(tag: string, color: string, custom: { description: string } | undefined, height: WallHeight) {
     if (!pendingRun) return false;
     setError("");
     try {
-      const reply = await api<WallRunReply>(`/sheets/${sheetId}/wall-runs`, { method: "POST", body: { tag, color, points: pendingRun, custom } });
+      const reply = await api<WallRunReply>(`/sheets/${sheetId}/wall-runs`, {
+        method: "POST", body: { tag, color, points: pendingRun, custom, height_ft: height.feet, height_label: height.label },
+      });
       setItems((xs) => [...xs, reply.item]);
       setClasses((cs) => (cs.some((c) => c.id === reply.classification.id)
         ? cs.map((c) => (c.id === reply.classification.id ? reply.classification : c)) : [...cs, reply.classification]));
       recordCreate("wall run", [reply.item]);
+      lastTag.current = tag;
       setPendingRun(null);
       // A wall type with no construction in the legend (or one the estimator added) asks what goes on it, right on the wall.
       const run = reply.takeoff.rows.flatMap((r) => r.runs).find((r) => r.id === reply.item.id);
@@ -512,15 +524,38 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     }
   }
 
-  async function saveBuild(body: BuildSave) {
-    if (!buildItem) return false;
+  /** Right-click: make a traced wall one-sided (board on one face only) or two-sided (the same board on both faces). */
+  async function setWallSides(id: string, mode: "one" | "two") {
+    setWallMenu(null);
+    setError("");
+    const item = items.find((x) => x.id === id);
+    const cls = item ? classes.find((c) => c.id === item.classification_id) : undefined;
+    const run = takeoff?.rows.flatMap((r) => r.runs).find((r) => r.id === id);
+    if (!item || !cls || !run) {
+      setError("This wall is still being counted. Try again in a moment.");
+      return;
+    }
+    const a = run.sides_detail.find((d) => d.side === "Side A") || run.sides_detail[0];
+    const b = run.sides_detail.find((d) => d.side === "Side B");
+    const material = a?.material || null;
+    const layers = a?.layers || 1;
+    const sides = mode === "one"
+      ? [{ name: "Side A", material, layers }, { name: "Side B", material: null, layers: 0 }]
+      : [{ name: "Side A", material, layers }, { name: "Side B", material: b?.material || material, layers: b?.layers || layers }];
+    await saveBuild({ sides, include_framing: cls.include_framing, stud_spacing_in: cls.stud_spacing_in, scope: "run" }, id);
+  }
+
+  async function saveBuild(body: BuildSave, itemId?: string) {
+    const id = itemId || buildItem?.id;
+    if (!id) return false;
     setError("");
     try {
-      const reply = await api<WallBuildReply>(`/items/${buildItem.id}/wall-build`, { method: "PUT", body });
+      const reply = await api<WallBuildReply>(`/items/${id}/wall-build`, { method: "PUT", body });
       setItems((xs) => xs.map((x) => (x.id === reply.item.id ? reply.item : x)));
       setClasses((cs) => cs.map((c) => (c.id === reply.classification.id ? reply.classification : c)));
       setBuildFor(null);
-      setBuildClosed(buildItem.id);
+      setBuildClosed(id);
+      void fetchTakeoff();
       return true;
     } catch (e) {
       setError((e as Error).message);
@@ -534,10 +569,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       // A traced wall is always a legend wall type: the estimator names it (and its colour) right after tracing.
       if (!sheet.scale_verified || !sheet.pixels_per_foot) {
         setError("Verify this floor plan's scale first (Height panel, step 1).");
-        return;
-      }
-      if (!sheet.wall_height_ft) {
-        setError("Save this floor's wall height first (Height panel, step 2).");
         return;
       }
       if (!takeoff || takeoff.tags.length === 0) {
@@ -603,17 +634,16 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     }
   }
 
-  async function calibrate(pixelLength: number) {
-    const answer = prompt("What is the real length of the line you drew?\nExamples: 10'  or  12'6\"  or  24.5");
-    if (answer === null) return;
+  /** Set scale: the line the estimator drew is asked for its real length in the app's own box, not the browser's. */
+  function calibrate(pixelLength: number) {
+    setAsk({ kind: "calibrate", pixels: pixelLength });
+  }
+  async function applyCalibration(pixelLength: number, answer: string): Promise<string | null> {
     const feet = parseFeet(answer);
-    if (!feet) {
-      setError(`Could not read "${answer}" as a length.`);
-      return;
-    }
-    if (await updateScale({ pixels_per_foot: pixelLength / feet, scale_text: `Calibrated (${answer.trim()})`, scale_source: "calibrated" })) {
-      setTool("select");
-    }
+    if (!feet) return `"${answer}" is not a length. Type it like 10'  or  12'6"  or  24.5.`;
+    const ok = await updateScale({ pixels_per_foot: pixelLength / feet, scale_text: `Calibrated (${answer})`, scale_source: "calibrated" });
+    if (ok) setTool("select");
+    return ok ? null : "The scale could not be saved. Try again.";
   }
 
   const totals = useMemo(() => {
@@ -637,6 +667,10 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const sel = items.find((it) => it.id === selectedId) || null;
   // The wall whose materials are open: one the estimator selected, or one that was just traced and needs them.
   const buildId = buildFor || (tool === "select" && selectedId && buildClosed !== selectedId ? selectedId : "");
+  // The selected wall can be double traced: a traced legend wall that is not already two traces.
+  const selectedWall = items.find((it) => it.id === selectedId && it.kind === "linear");
+  const canDouble = !!(selectedWall && (selectedWall.evidence as { kind?: string; face?: string } | null)?.kind === "wall_run"
+    && !(selectedWall.evidence as { face?: string } | null)?.face);
   const buildItem = !pendingRun ? items.find((it) => it.id === buildId && it.kind === "linear") : undefined;
   const buildCond = buildItem ? classes.find((c) => c.id === buildItem.classification_id) : undefined;
   const showBuild = !!(buildItem && buildCond?.tag);
@@ -645,7 +679,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     ? takeoff?.rows.find((r) => r.runs.some((run) => run.id === showFor || run.twin_id === showFor)) : undefined;
   const shownRun = shownRow?.runs.find((run) => run.id === showFor || run.twin_id === showFor);
   // Tag marks are shown once the scale is verified and the estimator has entered this floor's wall height.
-  const canShowWalls = !!(workflow?.scale_verified && workflow.red_ready && sheet?.wall_height_ft);
+  const canShowWalls = !!(workflow?.scale_verified && workflow.red_ready);
   const overlays = useMemo<WallOverlay[]>(() => {
     if (!workflow) return [];
     const colors = new Map(workflow.wall_types.map((type) => [type.tag, type.color]));
@@ -684,14 +718,86 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
           <button className="tool" disabled={!undoStack.current.length} onClick={() => step("undo")} title="Undo (Ctrl+Z)" aria-label="Undo"><Icon name="undo" size={17} /></button>
           <button className="tool" disabled={!redoStack.current.length} onClick={() => step("redo")} title="Redo (Ctrl+Shift+Z)" aria-label="Redo"><Icon name="redo" size={17} /></button>
         </div>
+        <ThemeToggle className="vt-theme" />
         <DownloadMenu
           onPdf={() => void download(`/projects/${projectId}/export.pdf`, "annotated-plans.pdf")}
           onExcel={() => void download(`/projects/${projectId}/export.xlsx`, "takeoff.xlsx")} />
       </div>
 
+      <TopRibbon groups={[
+        { name: "Navigate", actions: [
+          { id: "prev", label: "Previous", icon: "back", disabled: !prev, run: () => { if (prev) window.location.assign(`/projects/${projectId}/sheets/${prev.id}`); },
+            hint: "Open the previous plan" },
+          { id: "next", label: "Next", icon: "next", disabled: !next, run: () => { if (next) window.location.assign(`/projects/${projectId}/sheets/${next.id}`); },
+            hint: "Open the next plan" },
+          { id: "fit-page", label: "Fit page", key: "0", icon: "fit", run: () => setFitSignal((n) => n + 1), hint: "Show the whole sheet" },
+          { id: "zoom-in", label: "Zoom in", key: "+", icon: "plus", run: () => setZoomSignal({ n: Date.now(), factor: 1.25 }), hint: "Zoom in on the sheet" },
+          { id: "zoom-out", label: "Zoom out", key: "-", icon: "minus", run: () => setZoomSignal({ n: Date.now(), factor: 0.8 }), hint: "Zoom out" },
+          { id: "pan", label: "Pan", key: "H", icon: "pan", on: tool === "pan", run: () => chooseTool("pan"), hint: "Drag to move around the sheet" },
+        ] },
+        { name: "Edit", actions: [
+          { id: "undo", label: "Undo", key: "Ctrl+Z", icon: "undo", disabled: !undoStack.current.length, run: () => void step("undo"), hint: "Undo the last change" },
+          { id: "redo", label: "Redo", key: "Ctrl+Shift+Z", icon: "redo", disabled: !redoStack.current.length, run: () => void step("redo"), hint: "Redo what was undone" },
+        ] },
+        { name: "Scale", actions: [
+          { id: "set-scale", label: "Set scale", key: "K", icon: "calibrate", on: tool === "calibrate", disabled: busy || processing,
+            run: () => chooseTool("calibrate"), hint: "Click two ends of a known length to set the scale" },
+          { id: "verify-scale", label: "Verify scale", icon: "check", disabled: busy || processing || !sheet?.pixels_per_foot,
+            run: () => updateScale(), hint: "Confirm the scale printed on this plan (or the one you set) for this floor" },
+        ] },
+        { name: "Measure", actions: [
+          { id: "ruler", label: "Ruler", key: "M", icon: "measure", on: tool === "measure", run: () => chooseTool("measure"),
+            hint: "Click two points to see the distance; nothing is saved" },
+          { id: "area", label: "Area", key: "A", icon: "area", on: tool === "area", run: () => chooseTool("area"),
+            hint: "Click the corners of an area; double-click to close" },
+          { id: "rect", label: "Rectangle", key: "R", icon: "rect", on: tool === "rect", run: () => chooseTool("rect"),
+            hint: "Two opposite corners measure a rectangular area" },
+          { id: "count", label: "Count", key: "C", icon: "count", on: tool === "count", run: () => chooseTool("count"),
+            hint: "Click each item to count it" },
+        ] },
+        { name: "Takeoff", actions: [
+          { id: "wall", label: "Wall", key: "L", icon: "wall", on: tool === "linear", run: () => chooseTool("linear"),
+            hint: "Trace a wall corner to corner; double-click to finish" },
+          { id: "fill", label: "Fill floor", key: "F", icon: "fill", on: tool === "fill", run: () => chooseTool("fill"),
+            hint: "Click inside a closed room to fill and measure its floor" },
+          { id: "double", label: "Double trace", key: "D", icon: "double", disabled: !canDouble,
+            run: () => { if (selectedId) void doubleTrace(selectedId); }, hint: "Make the selected wall two traces, one per face" },
+        ] },
+        { name: "View", actions: [
+          { id: "ortho", label: "Straight", key: "O", icon: "ortho", on: ortho, run: () => setOrtho((v) => !v),
+            hint: "Every new line is drawn straight (horizontal or vertical)" },
+          { id: "panel", label: "Panel", key: "P", icon: "panel", on: showSide, run: () => setShowSide((v) => !v),
+            hint: "Show or hide the right panel" },
+          { id: "help", label: "Shortcuts", key: "?", icon: "help", run: () => setHelpOpen(true), hint: "Every tool and its key" },
+        ] },
+      ]} />
       <div className="viewer-body">
         <ToolRail tool={tool} onChoose={chooseTool} disabled={{ calibrate: busy || processing }}
-          galleryOpen={galleryOpen} onGallery={() => setGalleryOpen((v) => !v)} />
+          galleryOpen={galleryOpen} onGallery={() => setGalleryOpen((v) => !v)}
+ />
+        {ask?.kind === "calibrate" && (
+          <ValuePrompt title="Set the scale" message="You drew a line. What is its real length on the drawing?"
+            placeholder={`10'-0"`} examples={[`10'`, `12'6"`, `24.5`]} submitLabel="Set scale"
+            onCancel={() => setAsk(null)}
+            onSubmit={(value) => {
+              if (!parseFeet(value)) return `"${value}" is not a length. Type it like 10'  or  12'6"  or  24.5.`;
+              const pixels = ask.pixels;
+              void applyCalibration(pixels, value).then((error) => { if (!error) setAsk(null); else setError(error); });
+              return null;
+            }} />
+        )}
+        {ask?.kind === "resize" && (
+          <ValuePrompt title="Resize the selected wall or area" message="What percent of its current size should it be? 120 is 20% bigger, 80 is 20% smaller."
+            placeholder="110" examples={["110", "80", "150"]} initial="110" submitLabel="Resize"
+            onCancel={() => setAsk(null)}
+            onSubmit={(value) => {
+              const percent = Number(value.replace("%", "").trim());
+              if (!isFinite(percent) || percent <= 0) return "Type a percent, for example 120.";
+              void resizeSelected(percent / 100);
+              setAsk(null);
+              return null;
+            }} />
+        )}
         {galleryOpen && (
           <Gallery sheets={sheets} currentId={sheetId} projectId={projectId} onClose={() => setGalleryOpen(false)} />
         )}
@@ -713,6 +819,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             onDelete={deleteItem}
             onCalibrate={calibrate}
             fitSignal={fitSignal}
+            ortho={ortho}
             wallOverlays={overlays}
             onWallMenu={(id, x, y, at) => { setStageMenu(null); setWallMenu({ id, x, y, at }); }}
             onStageMenu={(x, y, at) => { setWallMenu(null); setStageMenu({ x, y, at }); }}
@@ -737,12 +844,13 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         {pendingRun && sheet && takeoff && (
           <TagPicker palette={takeoff.palette} tags={takeoff.tags}
             lengthFt={sheet.pixels_per_foot ? polylineLength(pendingRun) / sheet.pixels_per_foot : null}
-            heightFt={sheet.wall_height_ft ?? null} onSave={saveWallRun} onCancel={() => setPendingRun(null)} />
+            sheetId={sheetId} onSave={saveWallRun} onCancel={() => setPendingRun(null)}
+            suggested={suggestTag(pendingRun, overlays, takeoff.tags.map((t) => t.tag), sheet.pixels_per_foot, lastTag.current)} />
         )}
 
         {showBuild && buildItem && buildCond && (
           <WallBuildPopup key={buildItem.id} item={buildItem} condition={buildCond}
-            lengthFt={buildItem.quantity} heightFt={sheet?.wall_height_ft ?? null}
+            lengthFt={buildItem.quantity} heightFt={(buildItem.evidence as { height_ft?: number } | null)?.height_ft ?? sheet?.wall_height_ft ?? null}
             activeSide={buildSide} onActiveSide={setBuildSide} onSave={saveBuild}
             onClose={() => { setBuildFor(null); setBuildClosed(buildItem.id); }} />
         )}
@@ -765,6 +873,13 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
               doubled
                 ? { label: "Back to one trace", icon: "wall" as const, onClick: () => void singleTrace(id) }
                 : { label: "Double trace (two sides)", icon: "wall" as const, onClick: () => void doubleTrace(id) },
+              ...(!doubled ? [(() => {
+                const run = takeoff?.rows.flatMap((r) => r.runs).find((r) => r.id === id);
+                const oneSided = !!run && run.sides_detail.length === 1;
+                return oneSided
+                  ? { label: "Make it two-sided (board on both sides)", icon: "wall" as const, onClick: () => void setWallSides(id, "two") }
+                  : { label: "Make it one-sided (board on one side only)", icon: "wall" as const, onClick: () => void setWallSides(id, "one") };
+              })()] : []),
               { divider: true as const },
             ] : []),
             { label: "Copy", icon: "copy" as const, shortcut: "Ctrl+C", onClick: copySelected },
@@ -810,6 +925,9 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
                 <li><kbd>[</kbd> <kbd>]</kbd> <b>Smaller / bigger</b> <span className="muted">by 10%, about the middle of the selected wall or area</span></li>
                 <li><kbd>Del</kbd> <b>Delete</b> <kbd>Ctrl+Z</kbd> <b>Undo</b> <kbd>Ctrl+Shift+Z</kbd> <b>Redo</b></li>
                 <li><kbd>0</kbd> <b>Fit the sheet</b> <kbd>Space</kbd>+drag <b>move around</b> <kbd>Shift</kbd> <b>straight lines</b></li>
+                <li><kbd>+</kbd> <kbd>-</kbd> <b>Zoom in / out</b></li>
+                <li><kbd>O</kbd> <b>Straight lines on/off</b> <kbd>D</kbd> <b>Double trace the selected wall</b> <kbd>P</kbd> <b>Show or hide the panel</b></li>
+                <li><kbd>Enter</kbd> <b>After tracing a wall</b> <span className="muted">saves it as the wall type of the nearest tag, already chosen for you</span></li>
                 <li><b>Right-click</b> <span className="muted">a wall for materials, double trace, copy, resize; the empty sheet for fill floor and paste</span></li>
               </ul>
               <button className="primary" onClick={() => setHelpOpen(false)}>Close</button>
@@ -916,4 +1034,30 @@ function GalleryThumb({ sheet, on, href }: { sheet: Sheet; on: boolean; href: st
       <span className="lbl">{sheet.number}</span>
     </a>
   );
+}
+
+/** Distance from a point to a segment, in sheet pixels. */
+function toSegment(p: Point, a: Point, b: Point): number {
+  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const len = dx * dx + dy * dy;
+  const t = len ? Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len)) : 0;
+  return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+}
+
+/** The wall type of a traced wall, read from the wall-tag mark printed nearest to it (within 15 ft), else the wall
+ * type traced last. The estimator then only confirms it. */
+function suggestTag(run: Point[], marks: WallOverlay[], known: string[], ppf: number | null | undefined,
+  last: string | null): { tag: string; why: string } | null {
+  const reach = (ppf || 20) * 15;
+  let best: { tag: string; d: number } | null = null;
+  for (const mark of marks) {
+    if (!mark.tag || mark.removed || !mark.box || !known.includes(mark.tag)) continue;
+    const c: Point = [(mark.box[0] + mark.box[2]) / 2, (mark.box[1] + mark.box[3]) / 2];
+    let d = Infinity;
+    for (let i = 1; i < run.length; i++) d = Math.min(d, toSegment(c, run[i - 1], run[i]));
+    if (d < reach && (!best || d < best.d)) best = { tag: mark.tag, d };
+  }
+  if (best) return { tag: best.tag, why: `the ${best.tag} tag printed ${ppf ? `${(best.d / ppf).toFixed(0)} ft` : "next to"} from this wall` };
+  if (last && known.includes(last)) return { tag: last, why: "the wall type you traced last" };
+  return null;
 }

@@ -85,3 +85,17 @@ def assistant_chat(
     except (ContextUnavailable, SQLAlchemyError) as exc:
         log.warning("Assistant could not read project context (%s)", type(exc).__name__)
         return unavailable
+
+
+@router.get("/sheets/{sheet_id}/heights")
+def sheet_heights(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Every height the drawings print for the floor this plan shows (sections, named heights, ceiling notes), read
+    from the saved page text with no model call. The wall height is picked from this list after each trace."""
+    sheet = get_sheet(db, sheet_id, user)
+    from app.services.ai.assistant_retrieval import floor_height_list
+
+    try:
+        with _context_session() as context:
+            return floor_height_list(db, context, sheet.project_id, sheet)
+    except (ContextUnavailable, SQLAlchemyError):
+        return {"floor": [], "heights": [], "note": "The saved drawing text is not available right now."}

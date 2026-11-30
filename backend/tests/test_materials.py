@@ -2,8 +2,6 @@
 import math
 from types import SimpleNamespace
 
-import pytest
-
 from app.services.takeoff.materials import summarize
 
 
@@ -37,66 +35,10 @@ def test_board_sheets_studs_track():
     assert r["track_lf"] == 200  # top + bottom
 
 
-def test_counted_doors_deduct_from_their_wall_type():
-    s = summarize([wall_type(), door_type()], [item("w", 100.0)] + [item("d", 1)] * 4, {})
-    r = row(s, "w")
-    assert r["openings_deducted_sqft"] == pytest.approx(4 * 3 * 7 * 2)  # both sides
-    assert r["board_sqft"] == pytest.approx(2000 - 168)
-    assert row(s, "d")["quantity"] == 4
-
-
-def test_schedule_quantity_used_when_nothing_counted():
-    s = summarize([wall_type(), door_type(qty_schedule=5)], [item("w", 100.0)], {})
-    assert row(s, "w")["openings_deducted_sqft"] == pytest.approx(5 * 21 * 2)
-    assert row(s, "d")["quantity"] == 5
-
-
-def test_deduction_never_goes_negative():
-    s = summarize([wall_type(), door_type(qty_schedule=500)], [item("w", 10.0)], {})
-    assert row(s, "w")["board_sqft"] == 0 and row(s, "w")["board_sheets"] == 0
-
-
-# ---- doors on walls that already stop at them (no double deduction) -----------------------------
-PPF = 10.0  # px per foot; 100 ft wall along y = 0, one 3'-0" door at x = 50 ft
-FACES = 2  # wall_type(): 2 sides x 1 layer
-
-
-def door_summary(wall_items, door_at=(500, 0), ppf=PPF):
-    return row(summarize([wall_type(), door_type()], wall_items + [item("d", 1, [list(door_at)])], {},
-                         {"s1": ppf}), "w")
-
-
-def test_wall_drawn_through_the_door_is_deducted():
-    r = door_summary([item("w", 100.0, [[0, 0], [1000, 0]])])
-    assert r["openings_deducted_sqft"] == pytest.approx(3 * 7 * FACES)
-    assert r["headers_added_sqft"] == 0 and r["openings_in_wall_gaps"] == 0
-
-
-def test_wall_stopping_at_the_door_is_not_deducted_again_and_gets_its_header():
-    r = door_summary([item("w", 48.5, [[0, 0], [485, 0]]), item("w", 48.5, [[515, 0], [1000, 0]])])
-    assert r["openings_deducted_sqft"] == 0 and r["openings_in_wall_gaps"] == 1
-    assert r["headers_added_sqft"] == pytest.approx(3 * (10 - 7) * FACES)  # the 3 ft strip above the door
-    # Same board as the wall drawn through the door: 97 LF of wall + header == 100 LF minus the opening.
-    through = door_summary([item("w", 100.0, [[0, 0], [1000, 0]])])
-    assert r["board_sqft"] == pytest.approx(through["board_sqft"])
-
-
-def test_door_with_no_wall_near_is_still_deducted():
-    r = door_summary([item("w", 100.0, [[0, 0], [1000, 0]])], door_at=(500, 400))
-    assert r["openings_deducted_sqft"] == pytest.approx(3 * 7 * FACES)
-
-
-def test_door_on_another_sheet_does_not_see_these_walls():
-    walls = [item("w", 48.5, [[0, 0], [485, 0]], sheet="s2"), item("w", 48.5, [[515, 0], [1000, 0]], sheet="s2")]
-    assert door_summary(walls)["openings_deducted_sqft"] == pytest.approx(3 * 7 * FACES)
-
-
-def test_demo_plan_doors_all_sit_in_wall_gaps():
-    """Manually counted openings in gaps are deducted once."""
-    from app.seed import DEMO_DOORS
-    from evals.fixtures import DPI, ORIGIN_PT, PPF as DEMO_PPF, demo_walls_px
-    walls = [item("w", 1.0, w["points"]) for w in demo_walls_px()]
-    origin = ORIGIN_PT * DPI / 72
-    doors = [item("d", 1, [[origin + x * DEMO_PPF, origin + y * DEMO_PPF]]) for x, y in DEMO_DOORS]
-    r = row(summarize([wall_type(), door_type()], walls + doors, {}, {"s1": DEMO_PPF}), "w")
-    assert r["openings_in_wall_gaps"] == 12 and r["openings_deducted_sqft"] == 0
+def test_doors_and_windows_are_counted_but_never_cut_out_of_the_board():
+    """The estimator's rule: the wall area is taken whole, whatever doors are counted or scheduled."""
+    for doors in ([item("d", 1)] * 4, []):
+        s = summarize([wall_type(), door_type(qty_schedule=5)], [item("w", 100.0)] + doors, {})
+        r = row(s, "w")
+        assert r["board_sqft"] == 2000 and r["openings_deducted_sqft"] == 0 and r["headers_added_sqft"] == 0
+        assert row(s, "d")["quantity"] == (4 if doors else 5)       # still counted (or taken from the schedule)

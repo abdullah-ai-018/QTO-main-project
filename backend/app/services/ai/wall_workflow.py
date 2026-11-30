@@ -1,5 +1,6 @@
 """Persist the AI wall pipeline independently of manual takeoff items."""
 
+import logging
 import re
 from colorsys import hsv_to_rgb
 from concurrent.futures import ThreadPoolExecutor
@@ -23,6 +24,8 @@ from app.services.documents.scale_verification import describe as scale_descript
 from app.services.documents.scale_verification import is_verified as scale_verified
 from app.services.documents.scale_verification import verify_sheet_from_pdf
 from app.services.documents.search import page_lines
+
+log = logging.getLogger(__name__)
 
 CATALOG = "wall_catalog"
 WORKFLOW = "wall_workflow"
@@ -257,6 +260,9 @@ def _call_many(db: Session, run: AiRun, provider: str, func, jobs: list[tuple]) 
             return func(*job)
         except llm.AIError as exc:
             return exc
+        except Exception as exc:  # noqa: BLE001 - an unreadable page image must not stop the other pages
+            log.exception("A page could not be read during the analysis")
+            return llm.AIError(f"This page could not be read ({type(exc).__name__}). Re-upload or rescan this page.")
 
     with ThreadPoolExecutor(max(1, min(settings.ai_parallel, len(jobs)))) as pool:
         results = list(pool.map(one, jobs))
@@ -379,20 +385,33 @@ def _mark_all_floor_plans(run: AiRun, db: Session, planned: list[tuple[Sheet, Wa
     """
     plans = [(sheet, page) for sheet, page in planned
              if (page.classification or {}).get("kind") == FLOOR_PLAN and page.detected_at is None]
+    def warn(sheet: Sheet, problem: str) -> None:
+        db.rollback()
+        page = db.get(WallPage, sheet.id)
+        page.catalog_warning = f"Wall tags could not be marked on this floor plan: {problem[:300]}"
+        db.commit()
+
     step = max(1, settings.ai_parallel)
     for k in range(0, len(plans), step):
         chunk = plans[k:k + step]
         _stage(db, run, "wall_identification", progress={"completed": k, "total": len(plans)})
-        inputs = [_detect_inputs(db, sheet) for sheet, _ in chunk]
+        ready, inputs = [], []
+        for sheet, page in chunk:
+            try:  # reads the PDF page and its text; a damaged page is warned about, the others go on
+                inputs.append(_detect_inputs(db, sheet))
+                ready.append((sheet, page))
+            except Exception as exc:  # noqa: BLE001
+                log.exception("Floor plan %s could not be prepared for tag marking", sheet.id)
+                warn(sheet, f"this page could not be read ({type(exc).__name__})")
         results = _call_many(db, run, "jev", _locate, inputs)
-        for (sheet, page), result in zip(chunk, results):
+        for (sheet, page), result in zip(ready, results):
             if isinstance(result, llm.AIError):
-                db.rollback()
-                page = db.get(WallPage, sheet.id)
-                page.catalog_warning = f"Wall tags could not be marked on this floor plan: {str(result)[:300]}"
-                db.commit()
+                warn(sheet, str(result))
                 continue
-            _apply_detections(run, db, sheet, page, *result)
+            try:
+                _apply_detections(run, db, sheet, page, *result)
+            except llm.AIError as exc:  # for example more tags than the configured limit: this plan only
+                warn(sheet, str(exc))
 
 
 def _load_floor_plan(run: AiRun, db: Session) -> tuple[Sheet, WallPage]:
@@ -427,11 +446,10 @@ def _detect_inputs(db: Session, sheet: Sheet) -> tuple:
     plan = db.get(PlanFile, sheet.file_id)
     with fitz.open(plan.path) as document:
         lines, source = _text_source(sheet, document)
-    # Marks land on the printed tag callouts of every extracted wall tag, not on guessed wall runs.
-    # A bare number ("1", "10") is a wall type in the catalog, but printed on a plan it is also a room number, a grid
-    # bubble or a detail mark. Searching for it would flood the plan with false marks, so only lettered tags are marked.
-    searchable = [entry for entry in types if not str(entry["tag"]).strip().isdigit()]
-    return sheet.image_path, lines, searchable, source, _definition_regions(types, sheet)
+    # Marks land on the printed tag callouts of every extracted wall tag, not on guessed wall runs. Every catalog tag
+    # is searched, numbered ones ("1", "10") too: tag_locator keeps a bare number only where it is printed alone and
+    # Jev confirms it is a wall-type callout, not a room number, grid bubble or detail mark.
+    return sheet.image_path, lines, types, source, _definition_regions(types, sheet)
 
 
 def _locate(path: str, lines, searchable, source, regions):
@@ -496,7 +514,10 @@ def _verified_scale(db: Session, run: AiRun, sheet: Sheet) -> bool:
 
 
 def check_saved_pdf_scale(db: Session, sheet: Sheet) -> None:
-    if scale_verified(sheet) or sheet.scale_verification is not None:
+    earlier = sheet.scale_verification if isinstance(sheet.scale_verification, dict) else None
+    if scale_verified(sheet) or (sheet.scale_verification is not None and (earlier or {}).get("method") != "unresolved"):
+        return
+    if earlier and earlier.get("reason") == "The original PDF page is unavailable.":
         return
     plan = db.get(PlanFile, sheet.file_id)
     if not plan:

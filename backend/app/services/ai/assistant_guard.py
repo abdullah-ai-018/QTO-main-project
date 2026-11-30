@@ -100,24 +100,98 @@ def _digit_tokens(text: str) -> list[str]:
     return tokens
 
 
+def _printed(token: str, text: str) -> bool:
+    """The token is printed in the text as a whole value, not as part of a longer one: "2" is not in "12 ft",
+    "2.5" or "1/2", and "5/8" is not in "3-5/8"."""
+    if not token:
+        return False
+    pattern = rf"(?<![0-9a-z./\-]){re.escape(token)}(?:\.0+)?(?![0-9a-z])(?![./\-]\d)"  # "20" is printed as "20.0"
+    return re.search(pattern, text) is not None
+
+
+# A number with a unit in the answer ("2 ft", "12'-0\"", "450 sq ft", "16 in") must be printed with a unit of the
+# same kind in the evidence, so a length cannot borrow a number that the evidence uses for something else.
+_UNIT_KINDS = (
+    ("sqft", r"(?:sq\.?\s*(?:ft|feet)|square\s+(?:feet|foot)|sf\b|ft2|ft²)"),
+    ("ft", r"(?:ft\b|feet\b|foot\b|lf\b|linear\s+(?:feet|ft)\b|'(?!')|’)"),
+    ("in", r"(?:in\.|inch(?:es)?\b|\"|”|'')"),  # not a bare "in": "2 in the legend" is not 2 inches
+)
+_VALUE = r"(?<![0-9a-z./\-])(\d+(?:[.,]\d+)?)"
+
+
+def _unit_values(text: str) -> set[tuple[str, str]]:
+    found = set()
+    for kind, unit in _UNIT_KINDS:
+        for match in re.finditer(_VALUE + r"\s*-?\s*" + unit, text):
+            value = match.group(1).replace(",", "")
+            found.add((kind, value.rstrip("0").rstrip(".") if "." in value else value))  # "12.0 ft" is "12 ft"
+    return found
+
+
 def unsupported_tokens(answer: str, evidence_texts, allowed_text: str = "") -> list[str]:
     """Number-bearing tokens (5/8", 2A, A-401, 12) that appear in the answer but in none of the evidence.
 
-    List markers ("1.", "- ") and the spelled-out words one to ten are ignored. Tokens the user typed themselves
-    (`allowed_text`) may be repeated back, since echoing a question is not a claim about the project.
+    A token must be printed in the evidence as the same whole value ("2" is not supported by "12"), and a value with a
+    unit ("2 ft") must be printed with a unit of the same kind. List markers ("1.", "- ") and the spelled-out words one
+    to ten are ignored. Tokens the user typed themselves (`allowed_text`) may be repeated back, since echoing a
+    question is not a claim about the project.
     """
     haystack = normalize(" ".join(evidence_texts))
     own = normalize(allowed_text)
     missing: list[str] = []
     for token in _digit_tokens(answer):
-        if token in _NUMBER_WORDS or token in haystack or token in own:
+        if token in _NUMBER_WORDS or _printed(token, haystack) or _printed(token, own):
             continue
         # A plural or possessive of a supported token ("2A's", "3As") is the same claim.
-        if token.rstrip("s").rstrip("'") in haystack:
+        bare = token.rstrip("s").rstrip("'")
+        if bare != token and _printed(bare, haystack):
             continue
+        if re.fullmatch(r"\d+\.\d+", token) and _printed(token.rstrip("0").rstrip("."), haystack):
+            continue  # "45.50" is the same value as the printed "45.5"
         if token not in missing:
             missing.append(token)
+    supported = _unit_values(haystack) | _unit_values(own)
+    for kind, value in sorted(_unit_values(normalize(answer))):
+        if (kind, value) not in supported:
+            label = f"{value} {kind}"
+            if label not in missing:
+                missing.append(label)
     return missing
+
+
+# Drywall words an answer may only use when the evidence says the same (with the same meaning). Each group lists
+# the ways the drawings and the app write one fact; the answer's word must have one of them in the evidence.
+CLAIM_WORDS = (
+    ("one-sided", r"one[\s-]sided|one side only|on one (?:side|face)|single[\s-]sided",
+     r"one[\s-]sided|one side|one face|single side|interior side|exterior side|other side"),
+    ("double sided", r"double[\s-]sided|different boards?(?: on each side)?",
+     r"double[\s-]sided|different boards?|side a .{0,80} side b"),
+    ("same board on both sides", r"(?:same|identical) board (?:on|each)|two[\s-]sided",
+     r"same board|two[\s-]sided|each (?:side|face)|both (?:sides|faces)|ea\.? side"),
+    ("Type X", r"type\s*['\"]?x['\"]?", r"type\s*['\"‘’“”]?\s*x"),
+    ("cement board", r"cement(?:itious)? (?:board|backer)", r"cement(?:itious)? (?:board|backer|bd)"),
+    ("shaftliner", r"shaft\s*liner", r"shaft\s*liner|shaft wall|1\" x 24\""),
+    ("CMU / masonry", r"\bcmu\b|masonry", r"\bcmu\b|masonry|block"),
+    ("concrete", r"\bconcrete\b", r"\bconcrete\b"),
+    ("fire rating", r"\b\d\s*(?:hr|hour)s?\b(?:[\s-]+(?:fire[\s-]+)?rated)?", r"\b\d\s*-?\s*(?:hr|hour)s?\b"),
+    ("insulation", r"insulation|batt", r"insulation|batt"),
+)
+
+
+def unsupported_claims(answer: str, evidence_texts) -> list[str]:
+    """Drywall facts stated in words (one-sided, Type X, cement board, 2 hour rated...) that the evidence does not
+    say. A plain chatbot can call a wall "double sided" or "Type X" from habit; here the evidence must say it."""
+    text, haystack = normalize(answer), normalize(" ".join(evidence_texts))
+    missing = []
+    for label, said, backed in CLAIM_WORDS:
+        # "2A is not double sided" denies the fact; only a statement that asserts it needs the evidence.
+        asserted = [m for m in re.finditer(said, text, re.I) if not _NEGATED.search(text[max(0, m.start() - 24):m.start()])]
+        if asserted and not re.search(backed, haystack, re.I):
+            missing.append(label)
+    return missing
+
+
+_NEGATED = re.compile(r"\b(?:not|no|isn'?t|is not|never|neither|nor|without)\b[^.;:]*$", re.I)
 
 
 def clean_answer(answer: str) -> str:

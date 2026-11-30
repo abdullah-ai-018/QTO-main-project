@@ -11,15 +11,17 @@ def line(text, x, y, w=40, h=12):
     return {"text": text, "box": [x, y, x + w, y + h]}
 
 
-def jev(probability=.95, calls=None):
-    """Stub for Jev: every yes/no answer is `probability`; box questions return a fixed region."""
+def jev(probability=.95, calls=None, presence=0.0):
+    """Stub for Jev: every yes/no answer is `probability`; box questions return a fixed region. The presence questions
+    (keys "p0", "p1"... asked when the text layer found nothing) answer `presence`: 0 by default, so tags the text
+    already found are not searched for again on the image."""
     def ask(state, questions, png):
         if calls is not None:
             calls.append(list(questions))
         answers = {}
         for key, question in questions.items():
             if question["type"] == "noul":
-                answers[key] = {"noul": probability}
+                answers[key] = {"noul": presence if key.startswith("p") else probability}
             else:
                 answers[key] = {"box": {"left": .2, "top": .4, "right": .3, "bottom": .45}, "confidence": .9}
         return answers, {"model": "jev-test", "calls": 1}
@@ -69,11 +71,11 @@ def test_callout_inside_a_block_of_long_notes_is_excluded(monkeypatch):
     assert usage["coverage"]["excluded"]["notes_or_legend_block"] == 1
 
 
-def test_right_column_is_kept_for_review_when_it_is_the_only_match(monkeypatch):
+def test_the_right_hand_notes_and_title_column_is_never_marked(monkeypatch):
     monkeypatch.setattr(vp, "ask_jev", jev())
-    found, _ = tl.locate_tags(IMAGE, [line("1C", 900, 400, 20)], CATALOG, "text")
-    assert len(found) == 1 and found[0]["requires_review"]
-    assert "right-hand" in found[0]["evidence"]["note"]
+    found, usage = tl.locate_tags(IMAGE, [line("1C", 900, 400, 20)], CATALOG, "text")
+    assert usage["coverage"]["excluded"]["right_column"] == 1
+    assert all(item["evidence"]["source"] == "jev" for item in found)  # only what Jev boxes on the drawing itself
 
 
 def test_ocr_lines_are_the_second_tier(monkeypatch):
@@ -84,7 +86,7 @@ def test_ocr_lines_are_the_second_tier(monkeypatch):
 
 def test_jev_boxes_tag_symbols_when_the_page_has_no_readable_text(monkeypatch):
     calls = []
-    monkeypatch.setattr(vp, "ask_jev", jev(calls=calls))
+    monkeypatch.setattr(vp, "ask_jev", jev(calls=calls, presence=.95))
     image = Image.new("RGB", (800, 600), "white")
     found, usage = tl.locate_tags(image, [], [{"tag": "1C"}], None)
     assert len(found) == 1
@@ -98,16 +100,21 @@ def test_jev_boxes_tag_symbols_when_the_page_has_no_readable_text(monkeypatch):
 
 
 def test_jev_fallback_runs_when_the_text_layer_has_no_catalog_tag(monkeypatch):
-    monkeypatch.setattr(vp, "ask_jev", jev())
+    monkeypatch.setattr(vp, "ask_jev", jev(presence=.95))
     found, usage = tl.locate_tags(Image.new("RGB", (800, 600)), [line("SALON", 10, 10)], [{"tag": "1C"}], "text")
     assert found and usage["coverage"]["tier"] == "jev"
 
 
-def test_a_low_probability_never_drops_a_located_tag(monkeypatch):
+def test_a_callout_jev_says_is_not_a_wall_tag_is_not_marked(monkeypatch):
     monkeypatch.setattr(vp, "ask_jev", jev(probability=.04))
-    found, _ = tl.locate_tags(IMAGE, [line("1C", 400, 400, 20), line("WT-8", 100, 200)], CATALOG, "text")
-    assert len(found) == 2
-    assert all(item["requires_review"] and item["confidence"] == .04 for item in found)
+    found, usage = tl.locate_tags(IMAGE, [line("1C", 400, 400, 20), line("WT-8", 100, 200)], CATALOG, "text")
+    assert found == [] and usage["coverage"]["excluded"]["not_wall_tags"] == 2
+
+
+def test_an_unsure_wall_tag_is_kept_for_review(monkeypatch):
+    monkeypatch.setattr(vp, "ask_jev", jev(probability=.6))
+    found, _ = tl.locate_tags(IMAGE, [line("1C", 400, 400, 20)], CATALOG, "text")
+    assert len(found) == 1 and found[0]["requires_review"] and found[0]["confidence"] == .6
 
 
 def test_high_probability_confirms_without_review(monkeypatch):
@@ -143,3 +150,46 @@ def test_no_catalog_tags_reports_a_coverage_gap(monkeypatch):
                                            ("1C", "01C", False)])
 def test_tag_boundaries(tag, text, hit):
     assert bool(tl._tag_pattern(tag).search(text)) is hit
+
+
+def test_numbered_wall_tags_are_marked_only_where_jev_confirms_a_wall_tag(monkeypatch):
+    """A bare number is also a room number, grid bubble or dimension: it is searched only where it is printed
+    alone, and kept only when Jev says it is a wall-type callout."""
+    catalog = [{"tag": "3"}, {"tag": "WT-8"}]
+    lines = [line("3", 200, 200, 10), line("(3)", 400, 300, 20), line("TYPE 3", 600, 400, 40),
+             line("103", 300, 500, 20), line("13'-3\"", 100, 600, 40), line("SEE 3/A-501", 500, 600, 60),
+             line("WT-8", 100, 100)]
+    monkeypatch.setattr(vp, "ask_jev", jev(.9))
+    found, usage = tl.locate_tags(IMAGE, lines, catalog, "text")
+    marks = sorted((item["tag"], item["evidence"]["line_box"][0]) for item in found)
+    assert marks == [("3", 200), ("3", 400), ("3", 600), ("WT-8", 100)]   # never 103, 13'-3" or a detail reference
+
+    monkeypatch.setattr(vp, "ask_jev", jev(.2))                            # Jev: not a wall tag (a grid bubble)
+    found, usage = tl.locate_tags(IMAGE, lines, catalog, "text")
+    assert found == []
+    assert usage["coverage"]["excluded"]["numbers_not_wall_tags"] == 3
+    assert usage["coverage"]["excluded"]["not_wall_tags"] == 1
+
+    def down(state, questions, png):
+        raise llm.AIError("Jev is down")
+
+    monkeypatch.setattr(vp, "ask_jev", down)                                # unverified numbers are not marked
+    found, usage = tl.locate_tags(IMAGE, lines, catalog, "text")
+    assert [item["tag"] for item in found] == ["WT-8"] and found[0]["requires_review"] is True
+
+
+def test_a_lettered_tag_the_text_missed_is_searched_on_the_image(monkeypatch):
+    """The text layer finds 2A but not WT-8 on this plan: WT-8 is still looked for on the image, so no tag is left
+    unmarked (the cause of the 2A that was not marked on one floor)."""
+    monkeypatch.setattr(vp, "ask_jev", jev(presence=.95))
+    found, usage = tl.locate_tags(IMAGE, [line("1C", 400, 400, 20)], CATALOG, "text")
+    assert {item["tag"] for item in found} == {"1C", "WT-8", "LTB. 1"}
+    assert usage["coverage"]["missing_on_text"] == ["WT-8", "LTB. 1"]
+    assert [item["evidence"]["source"] for item in found if item["tag"] == "1C"] == ["text"]
+
+
+def test_a_bare_number_needs_a_sure_answer_to_be_marked(monkeypatch):
+    """A section number is not a wall tag unless Jev is sure: 0.6 is not enough."""
+    monkeypatch.setattr(vp, "ask_jev", jev(probability=.6))
+    found, usage = tl.locate_tags(IMAGE, [line("3", 200, 200, 10)], [{"tag": "3"}], "text")
+    assert found == [] and usage["coverage"]["excluded"]["numbers_not_wall_tags"] == 1

@@ -10,8 +10,11 @@ from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
 from fractions import Fraction
 
+from datetime import datetime, timezone
+
 import fitz  # PyMuPDF
 from PIL import Image
+from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.db import SessionLocal
@@ -312,6 +315,24 @@ def _add_page(db, f: PlanFile, page: "fitz.Page", i: int, out_dir: str, start_or
     return _save_rendered_context(db, page, sheet, words) if capture_context else False
 
 
+def archive_replaced(db: Session, new: PlanFile) -> int:
+    """A PDF that has just been read takes the place of the copy it replaces: the PDF picked for "Replace PDF", or an
+    earlier upload with the same content or the same file name. Its sheets first take over the work done on the
+    earlier sheets with the same number (heights, scales, traced walls), then the earlier copy is hidden everywhere but
+    kept in the database, so nothing is lost and nothing shows twice.
+
+    Called only once the new PDF is ready, so a failed upload never hides the PDF that was working."""
+    from app.services.documents import revisions
+
+    old = revisions.replaced_by(db, new)
+    if old:
+        revisions.carry_over(db, old, new)
+    now = datetime.now(timezone.utc)
+    for plan in old:
+        revisions.archive(db, plan, now)
+    return len(old)
+
+
 def process_file(file_id: str) -> None:
     db = SessionLocal()
     try:
@@ -371,6 +392,8 @@ def process_file(file_id: str) -> None:
             if unreadable:
                 shown = ", ".join(map(str, unreadable[:12])) + (" and more" if len(unreadable) > 12 else "")
                 f.error = f"{len(unreadable)} page(s) could not be read and were left out: {shown}."
+            if f.status == "ready":
+                archive_replaced(db, f)  # only now: until this PDF is ready, the copy it replaces stays in use
             db.commit()
     except Exception as e:  # noqa: BLE001 - surface any failure to the user
         db.rollback()

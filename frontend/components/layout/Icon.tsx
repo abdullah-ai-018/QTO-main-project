@@ -14,6 +14,8 @@ const PATHS: Record<string, string> = {
   undo: "M9 14L4 9l5-5M4 9h10a6 6 0 010 12h-3",
   redo: "M15 14l5-5-5-5M20 9H10a6 6 0 000 12h3",
   fit: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
+  ortho: "M5 4v15h15M5 13h6v6",
+  double: "M4 6h16M4 12h16M4 18h16M8 4v4M16 10v4M8 16v4",
   plus: "M12 5v14M5 12h14",
   minus: "M5 12h14",
   back: "M15 18l-6-6 6-6",

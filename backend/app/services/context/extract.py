@@ -50,7 +50,7 @@ SECTION_WIDTH_PX = 2200        # the drawn building of a section reaches this fa
 TITLE_BLOCK_SHARE = 0.75      # a sheet number printed in the bottom-right corner is the drawing's own title block
 LEVEL_REACH_PX = 600           # a floor-to-floor dimension string stands this close to its level marks
 MIN_LEVELS = 3
-EXTRACTOR_VERSION = 7          # bump when extraction gains new information: older saved pages are indexed again
+EXTRACTOR_VERSION = 8          # bump when extraction gains new information: older saved pages are indexed again
 SPARSE_LINES = 25              # fewer text lines than this on a big drawing page means the text may be outlines
 SPARSE_DRAWING_BYTES = 20_000
 UNREADABLE_TITLE_LINES = 60
@@ -60,6 +60,26 @@ TABLE_KINDS = {"wall_schedule", "door_schedule", "window_schedule", "finish_sche
                "specifications"}
 MAX_TABLES, MAX_TABLE_ROWS = 12, 300
 MAX_TABLE_STREAM_BYTES = 4_000_000  # find_tables walks every path of a page; skip the biggest CAD pages
+# A height a drawing names by its two ends: "FLOOR TO DECK 12'-6\"", "F.F. TO F.F.", "DECK TO DECK", "CLG. TO CLG.",
+# "FIN. FLR. TO U/S OF SLAB", "FLOOR TO HIGH ROOF". Each end is turned into one plain word for the estimator.
+_END = (r"(?:(?P<{0}floor>F\.?\s?F\.?|FIN(?:ISH(?:ED)?)?\.?\s*FL(?:OOR|R)?\.?|FL(?:OOR|R)?\.?)|"
+        r"(?P<{0}deck>(?:U/?S\.?\s*(?:OF\s*)?)?(?:DECK|SLAB|STRUCTURE)|T\.?O\.?\s*(?:DECK|SLAB|STEEL))|"
+        r"(?P<{0}ceiling>CEILING|CLG\.?)|(?P<{0}roof>(?:HIGH|LOW|MAIN)?\s*ROOF))")
+LABELED_HEIGHT = re.compile(r"(?<![A-Za-z])" + _END.format("a_") + r"\s*(?:TO|-|/|–)\s*" + _END.format("b_")
+                            + r"(?![A-Za-z])", re.I)
+
+
+def height_label(match: re.Match) -> str:
+    """ "F.F. TO U/S OF SLAB" -> "floor to deck"; "HIGH ROOF" keeps its word."""
+    def end(prefix: str) -> str:
+        for name in ("floor", "deck", "ceiling", "roof"):
+            value = match.group(prefix + name)
+            if value:
+                return " ".join(value.split()).lower() if name == "roof" else name
+        return ""
+    return f"{end('a_')} to {end('b_')}"
+
+
 HEIGHT_WORDS = re.compile(
     r"(?<![A-Za-z])(?:HT\.?|HGT\.?|HEIGHT|HIGH|TALL|CLG\.?|CEILING|A\.?F\.?F\.?|"
     r"T\.?O\.?\s*(?:WALL|PARAPET|SLAB|STEEL|DECK|PLATE))(?![A-Za-z])", re.I)
@@ -195,6 +215,15 @@ def _entities_and_references(sheet_number: str, lines: list[dict], categories: l
             line = f"{lines[index - 1]['text'].strip()} {text}" if index and AFF_WORDS.search(text) else text
             entities.extend({**base, "kind": "ceiling_height", "value": match.group().strip(), "metadata": {"line": line}}
                             for match in DIMENSION.finditer(text) if "'" in match.group())
+        labeled = LABELED_HEIGHT.search(text)
+        if labeled:
+            # The value is on the same line, or on the line printed right under the label.
+            near = text if any("'" in m.group() for m in DIMENSION.finditer(text)) else (
+                lines[index + 1]["text"] if index + 1 < len(lines) else "")
+            entities.extend({**base, "kind": "labeled_height", "value": match.group().strip(),
+                             "metadata": {"line": f"{text} {near}".strip() if near != text else text,
+                                          "label": height_label(labeled)}}
+                            for match in DIMENSION.finditer(near) if "'" in match.group())
         if HEIGHT_WORDS.search(text):
             # A dimension printed on a line that talks about height is a height. The whole line travels with it.
             entities.extend({**base, "kind": "height", "value": match.group().strip(), "metadata": {"line": text}}

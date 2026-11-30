@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Classification, Sheet, TakeoffItem
 from app.services.ai.wall_pipeline_providers import STUDS, tag_key, wall_category
-from app.services.takeoff.materials import second_face, side_status, summarize
+from app.services.takeoff.materials import item_height, legend_faces, second_face, side_status, summarize
 
 # Twelve colours the estimator chooses from. Green first: it is the colour of the tag marks on the plans.
 PALETTE = ("#16a34a", "#2563eb", "#e11d48", "#ea580c", "#9333ea", "#0891b2",
@@ -38,8 +38,37 @@ def condition_defaults(entry: dict) -> dict:
         drywall, framing = None, True
     else:
         drywall, framing = None, True  # a rated partition whose construction is not printed: counted, flagged by None
-    return {"layers": LAYER_WORDS[layers.group(1).lower()] if layers else 1, "sides": 1 if ONE_SIDE.search(text) else 2,
-            "include_framing": framing, "is_drywall": drywall, "category": category}
+    # The faces the legend gives board to decide one-sided or two-sided; only a legend that names no side at all
+    # falls back to the usual partition (board on both faces).
+    faces = legend_faces(entry.get("description")) or legend_faces(text)
+    if faces:
+        sides, layer_count = len(faces), max(face["layers"] for face in faces)
+        if drywall is False:
+            drywall = True  # a concrete or CMU wall the legend furs out with board on a named face
+    else:
+        if category and category.startswith("mixed"):
+            # Concrete or CMU whose legend places no board on any face: a board named nearby ("5/8" TYPE X GWB"
+            # printed as a hatch label beside the row) is not part of this wall. The estimator can still add board.
+            drywall = False
+        sides = 1 if ONE_SIDE.search(text) else 2
+        layer_count = LAYER_WORDS[layers.group(1).lower()] if layers else 1
+    return {"layers": layer_count, "sides": sides, "include_framing": framing, "is_drywall": drywall,
+            "category": category}
+
+
+def describe_faces(text: str | None) -> dict:
+    """The legend's sides in words for the screen and the chatbot: one-sided, the same board on both faces, or a
+    different board on each face (only then is the wall flagged "double sided")."""
+    faces = legend_faces(text)
+    if not faces:
+        return {"kind": "unknown", "faces": [], "label": "Sides not printed in the legend (counted as both faces)"}
+    words = [f"{face['layers']} layer{'s' if face['layers'] != 1 else ''} of {face['material']}" for face in faces]
+    if len(faces) == 1:
+        return {"kind": "one_side", "faces": faces, "label": f"One-sided: {words[0]} on one face"}
+    if (faces[0]["material"], faces[0]["layers"]) == (faces[1]["material"], faces[1]["layers"]):
+        return {"kind": "same_both", "faces": faces, "label": f"Two-sided, same board: {words[0]} on each face"}
+    return {"kind": "different", "faces": faces,
+            "label": f"Double sided, different boards: side A {words[0]}, side B {words[1]}"}
 
 
 def find_condition(db: Session, project_id: str, tag: str) -> Classification | None:
@@ -103,11 +132,14 @@ def ensure_condition(db: Session, project_id: str, entry: dict, color: str | Non
 NUMBERS = ("board_sqft", "board_sheets", "board_size", "studs", "track_lf", "screws", "tape_lf", "mud_buckets")
 
 
-def _run(item, condition, here, project_settings, ppf, heights, height) -> dict:
+def _run(item, condition, here, project_settings, ppf, heights, height=None) -> dict:
     """One traced wall: its length, area, the materials counted for it alone, and (when it was double-traced) each face."""
     twin = next((x for x in here if (x.evidence or {}).get("twin_of") == item.id), None)
     own = summarize([condition], [item, *([twin] if twin else [])], project_settings, ppf, heights)["rows"][0]
+    height = item_height(item, heights, condition)
+    evidence = item.evidence or {}
     run = {"id": item.id, "length_ft": round(item.quantity, 2), "wall_sqft": round(item.quantity * height, 2),
+           "height_ft": round(height, 2), "height_label": evidence.get("height_label") or "",
            "own_build": bool((item.evidence or {}).get("build")), "double": (item.evidence or {}).get("face") == "A",
            "board_applies": own["board_applies"], "sides_detail": own["sides_detail"], **{key: own[key] for key in NUMBERS}}
     if own["board_applies"]:
@@ -118,7 +150,37 @@ def _run(item, condition, here, project_settings, ppf, heights, height) -> dict:
         run["needs_material"] = run["needs_double"] = False
     if run["double"] and twin is not None:
         run["twin_id"] = twin.id
+    run["calc"] = _calc(run, condition, project_settings)
     return run
+
+
+def _calc(run: dict, condition, project_settings: dict) -> list[dict]:
+    """How each quantity of this wall is counted, in the words an estimator uses: the formula with the numbers."""
+    from app.services.takeoff.materials import _setting
+
+    length, height = run["length_ft"], run["height_ft"]
+    layers = [f"{d['side']}: {d['material'] or 'board'} × {d['layers']} {'layer' if d['layers'] == 1 else 'layers'}"
+              for d in run["sides_detail"]]
+    sheet_area = (condition.board_width_ft or 4) * (condition.board_length_ft or 12)
+    rows = [{"item": "Wall area", "formula": f"{length:g} ft long × {height:g} ft high = {run['wall_sqft']:g} sq ft"
+             + (f" ({run['height_label']})" if run.get("height_label") else "")}]
+    if run["board_applies"] and run["board_sqft"]:
+        rows.append({"item": "Board", "formula": "; ".join(layers) + f" → {run['board_sqft']:g} sq ft (wall area × layers, "
+                     "per face; openings are not cut out)"})
+        rows.append({"item": "Sheets", "formula": f"{run['board_sqft']:g} × (1 + {condition.waste_pct:g}% waste) ÷ "
+                     f"{sheet_area:g} sq ft per sheet ({run['board_size']} ft) = {run['board_sheets']} sheets, rounded up"})
+    if run["studs"]:
+        rows.append({"item": "Studs", "formula": f"{length:g} ft × 12 ÷ {condition.stud_spacing_in:g} in spacing, "
+                     f"rounded up, + 1 closing stud = {run['studs']}"})
+        rows.append({"item": "Track", "formula": f"2 × {length:g} ft (top and bottom) = {run['track_lf']:g} ft"})
+    if run["board_applies"] and run["board_sqft"]:
+        screws = _setting(project_settings, "screws_per_sqft")
+        tape = _setting(project_settings, "tape_ft_per_1000_sqft")
+        mud = _setting(project_settings, "mud_buckets_per_1000_sqft")
+        rows.append({"item": "Screws", "formula": f"{run['board_sqft']:g} sq ft × {screws:g} per sq ft = {run['screws']}, rounded up"})
+        rows.append({"item": "Tape", "formula": f"{run['board_sqft']:g} ÷ 1000 × {tape:g} ft = {run['tape_lf']:g} ft"})
+        rows.append({"item": "Mud", "formula": f"{run['board_sqft']:g} ÷ 1000 × {mud:g} buckets = {run['mud_buckets']:g} buckets"})
+    return rows
 
 
 def sheet_takeoff(db: Session, sheet: Sheet, project_settings: dict) -> dict:
@@ -146,6 +208,7 @@ def sheet_takeoff(db: Session, sheet: Sheet, project_settings: dict) -> dict:
         rows.append({
             "classification_id": condition.id, "tag": condition.tag, "name": condition.name, "color": condition.color,
             "layers": condition.layers, "sides": condition.sides, "framing": condition.include_framing,
+            "legend_sides": describe_faces(condition.notes)["label"],
             **{key: row[key] for key in keep},
             "runs": [_run(item, condition, here, project_settings, ppf, heights, height)
                      for item in here if item.classification_id == condition.id and item.quantity is not None

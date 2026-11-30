@@ -141,8 +141,14 @@ def test_a_concrete_wall_type_adds_length_and_area_but_no_board(api):
 
 def test_the_floor_height_and_a_legend_tag_are_required(api):
     client, sessions = api
-    assert _post(client, "s1", "2A", [[0, 0], [10, 0]]).status_code == 409      # no height saved on this floor
-    assert "wall height" in _post(client, "s1", "2A", [[0, 0], [10, 0]]).json()["detail"]
+    # no height on this floor and none chosen for the wall: the estimator is asked to choose one
+    assert _post(client, "s1", "2A", [[0, 0], [10, 0]]).status_code == 409
+    assert "how high" in _post(client, "s1", "2A", [[0, 0], [10, 0]]).json()["detail"]
+    # a height chosen for this wall is enough, even on a floor with no saved height
+    chosen = client.post("/sheets/s1/wall-runs", json={"tag": "2A", "points": [[0, 0], [10, 0]], "height_ft": 8.0,
+                                                       "height_label": "Floor to ceiling"})
+    assert chosen.status_code == 201 and chosen.json()["item"]["evidence"]["height_ft"] == 8.0
+    assert chosen.json()["takeoff"]["rows"][0]["runs"][0]["height_label"] == "Floor to ceiling"
     assert _post(client, "s0", "ZZ", [[0, 0], [10, 0]]).status_code == 400      # not in the legend
     assert _post(client, "s0", "2A", [[0, 0], [10, 0]], "green").status_code == 400
     assert _post(client, "s0", "2A", [[0, 0]]).status_code == 422               # one point is not a wall
@@ -305,9 +311,11 @@ def test_the_assistant_is_given_the_traced_walls_with_every_number_already_count
         block = traced_evidence(db, "p", "length of 2A walls")
     text = block["text"]
     assert block["kind"] == "traced_walls" and block["front"] is True and block["sheet_id"] == "s0"
-    assert "Wall type 2A: 1 traced run, 10 ft in all, 100 sq ft of wall at a wall height of 10 ft." in text
+    assert "Wall type 2A: 1 traced run, 10 ft in all, 100 sq ft of wall" in text and "Wall heights: 10 ft on 1 run." in text
     assert "A-100: 1 run, 10 ft" in text
-    assert '5/8" Type X GWB, 2 layers, 200 sq ft of board' in text and "board (material not chosen), 1 layer, 100 sq ft of board" in text
+    # Side B was saved with no material: it takes the board the 2A legend prints, it is never "not chosen".
+    assert '5/8" Type X GWB, 2 layers, 200 sq ft of board' in text and '5/8" Type X GWB, 1 layer, 100 sq ft of board' in text
+    assert "material not chosen" not in text
     assert "double-traced" in text and "Doors and windows are not deducted" in text
 
 
@@ -335,3 +343,119 @@ def test_a_side_with_no_chosen_material_shows_the_board_the_legend_prints():
     assert legend_material("3 HOUR RATED REINFORCED CONCRETE WALL") is None
     row = summarize([_condition(notes=TWO_LAYER)], [_run("f1", 10)], {}, None, {"f1": 10})["rows"][0]
     assert {d["material"] for d in row["sides_detail"]} == {'5/8" Type X GWB'}
+
+
+# ---------------------------------------------------------------- one-sided, two-sided, double sided
+
+ONE_SIDED = '5/8" TYPE X GWB ON EXTERIOR SIDE ONLY OF 3 5/8" METAL STUDS @ 16" O.C.'
+SAME_BOTH = '1 HOUR RATED PARTITION: 5/8" TYPE X GYP. BD. EA. SIDE OF 3 5/8" METAL STUDS @ 16" O.C.'
+DIFFERENT = '5/8" TYPE X GWB ON ONE SIDE, 1/2" CEMENT BOARD ON OTHER SIDE OF 3 5/8" METAL STUDS'
+
+
+def _add_legend_rows(sessions):
+    with sessions() as db:
+        page = db.get(WallPage, "s0")
+        extra = [{"tag": tag, "file_id": "f", "sheet_id": "s0", "page_number": 1, "description": text,
+                  "category": "steel-stud drywall partition", "material": "GWB, METAL STUDS", "confidence": .8,
+                  "requires_review": False, "legend_row": True}
+                 for tag, text in (("1S", ONE_SIDED), ("3B", SAME_BOTH), ("4D", DIFFERENT))]
+        page.wall_types = [*page.wall_types, *extra]
+        db.commit()
+
+
+def test_the_legend_decides_one_sided_two_sided_and_double_sided():
+    one, same, different = (wall_runs.describe_faces(t) for t in (ONE_SIDED, SAME_BOTH, DIFFERENT))
+    assert one["kind"] == "one_side" and wall_runs.condition_defaults({"description": ONE_SIDED})["sides"] == 1
+    assert same["kind"] == "same_both" and wall_runs.condition_defaults({"description": SAME_BOTH})["sides"] == 2
+    assert different["kind"] == "different" and [f["material"] for f in different["faces"]] == [
+        '5/8" Type X GWB', '1/2" cement board']
+    # A legend that names no side keeps the usual partition: board on both faces.
+    assert wall_runs.describe_faces('5/8" GWB, 3 5/8" STUDS @ 16" O.C.')["kind"] == "unknown"
+    assert wall_runs.condition_defaults({"description": '5/8" GWB, 3 5/8" STUDS'})["sides"] == 2
+
+
+def test_a_one_sided_wall_counts_one_face_and_is_never_flagged_double_sided(api):
+    client, sessions = api
+    _add_legend_rows(sessions)
+    body = _post(client, "s0", "1S", [[0, 0], [100, 0]]).json()      # 10 ft x 10 ft floor height
+    row = body["takeoff"]["rows"][0]
+    assert body["classification"]["sides"] == 1
+    assert row["wall_sqft"] == 100 and row["board_sqft"] == 100       # one face only, not 200
+    assert [d["side"] for d in row["sides_detail"]] == ["Side A"] and row["sides_detail"][0]["material"] == '5/8" Type X GWB'
+    run = row["runs"][0]
+    assert run["needs_double"] is False and run["needs_material"] is False
+    assert row["legend_sides"].startswith("One-sided")
+
+
+def test_the_same_board_on_both_faces_counts_two_faces_with_no_double_sided_signal(api):
+    client, sessions = api
+    _add_legend_rows(sessions)
+    row = _post(client, "s0", "3B", [[0, 0], [100, 0]]).json()["takeoff"]["rows"][0]
+    assert row["board_sqft"] == 200 and row["runs"][0]["needs_double"] is False
+    assert {d["material"] for d in row["sides_detail"]} == {'5/8" Type X GWB'} and len(row["sides_detail"]) == 2
+
+
+def test_different_boards_raise_the_signal_and_double_trace_counts_the_same_board(api):
+    client, sessions = api
+    _add_legend_rows(sessions)
+    body = _post(client, "s0", "4D", [[0, 0], [100, 0]]).json()
+    row = body["takeoff"]["rows"][0]
+    single = row["board_sqft"]
+    assert single == 200 and row["runs"][0]["needs_double"] is True and row["runs"][0]["needs_material"] is False
+    assert {d["material"] for d in row["sides_detail"]} == {'5/8" Type X GWB', '1/2" cement board'}
+
+    doubled = client.post(f"/items/{body['item']['id']}/double-trace").json()["takeoff"]["rows"][0]
+    # One trace or two: the same wall gives exactly the same board, length, area and studs.
+    assert (doubled["board_sqft"], doubled["quantity"], doubled["wall_sqft"], doubled["studs"]) == (
+        single, row["quantity"], row["wall_sqft"], row["studs"])
+    assert doubled["runs"][0]["needs_double"] is False and doubled["runs"][0]["double"] is True
+    assert {(d["side"], d["material"]) for d in doubled["sides_detail"]} == {
+        ("Side A", '5/8" Type X GWB'), ("Side B", '1/2" cement board')}
+
+
+def test_the_tag_list_says_what_each_legend_puts_on_each_side(api):
+    client, sessions = api
+    _add_legend_rows(sessions)
+    tags = {t["tag"]: t["sides"]["kind"] for t in client.get("/sheets/s0/wall-takeoff").json()["tags"]}
+    assert tags["1S"] == "one_side" and tags["3B"] == "same_both" and tags["4D"] == "different"
+    assert tags["2A"] == "same_both"
+
+
+def test_real_legend_wording_alternatives_base_layers_and_sides_in_other_sentences():
+    """Wording seen on a real plan set: bathroom alternatives, "base layer" pointers, a side named before the board,
+    a side that belongs to the sheathing sentence, and a hatch label beside a concrete row."""
+    chase = ('PLUMBING CHASE WALL. ONE LAYER OF 5/8" TYPE \'X\' GWB ON EACH SIDE OF A DOUBLE ROW OF 1 5/8" METAL STUDS '
+             'SPACED 24" O.C. ANOTHER ONE LAYER OF 5/8" TYPE \'X\' GWB ON TOP OF THE BASE LAYER OF 5/8" GWB ON DRY SIDE '
+             'OF THE DOUBLE ROW METAL STUDS. ONE LAYER OF 1/2" CEMENT BOARD ON TOP OF THE BASE LAYER OF 5/8" GWB ON WET SIDE.')
+    exterior = ('STEEL FRAMED EXTERIOR WALL w/ 6" METAL STUDS @ 16" O.C. TWO LAYERS OF 5/8" TYPE \'X\' GWB ON INTERIOR SIDE '
+                'FOR DRY WALL OR ONE LAYER OF 1/2" CEMENT BOARD ON TOP OF THE BASE LAYER OF 5/8" TYPE \'X\' GWB FOR WET WALL. '
+                '1/2" SHEATHING w/ WATERPROOFING MEMBRANE ON TOP ON EXTERIOR SIDE.')
+    furred = ('3 HOUR RATED REINFORCED CONCRETE WALL. 7/8" FURRING CHANNEL @ MAX. 24" O.C. ON KITCHENETTE SIDE OF '
+              'CONCRETE WALL w/ ONE LAYER OF 5/8" TYPE \'X\' GWB.')
+    partition = ('PARTITION w/ TWO LAYERS OF 5/8" TYPE \'X\' GWB ON EACH SIDE OF 3 5/8" METAL STUDS FOR DRY WALL OR ONE '
+                 'LAYER OF 1/2" CEMENT BOARD ON TOP OF THE BASE LAYER OF 5/8" GWB FOR WET WALL IN BATHROOM.')
+    labelled_cmu = '5/8" TYPE "X" GWB 3 HOUR RATED CMU WALL. 8" CMU BLOCKS WALL.'
+
+    faces = wall_runs.describe_faces(chase)
+    assert faces["kind"] == "different" and [(f["material"], f["layers"]) for f in faces["faces"]] == [
+        ('5/8" Type X GWB', 2), ('5/8" Type X GWB + 1/2" cement board', 2)]
+    assert wall_runs.describe_faces(exterior)["kind"] == "one_side"            # the exterior side is sheathing
+    assert wall_runs.describe_faces(exterior)["faces"] == [{"material": '5/8" Type X GWB', "layers": 2}]
+    assert wall_runs.describe_faces(furred)["kind"] == "one_side"              # the side is named before the board
+    assert wall_runs.condition_defaults({"description": furred})["is_drywall"] is True
+    assert wall_runs.describe_faces(partition)["faces"] == [{"material": '5/8" Type X GWB', "layers": 2}] * 2
+    cmu = wall_runs.condition_defaults({"description": labelled_cmu})
+    assert cmu["is_drywall"] is False                                          # the label is not board on the CMU wall
+
+
+def test_a_chase_wall_with_one_board_is_one_sided_and_a_blank_save_never_hides_the_legend_material():
+    chase = ('PLUMBING CHASE BY 2 HOUR RATED PARTITION. REFER TO WALL TYPE #2a FOR DETAILS. 1 5/8" METAL STUDS SPACED '
+             '24" O.C. WITHIN 6" OF PIPE SPACE FROM 2 HOUR RATED PARTITION w/ ONE LAYER OF 1/2" CEMENT BOARD ON TOP.')
+    assert wall_runs.describe_faces(chase)["faces"] == [{"material": '1/2" cement board', "layers": 1}]
+    from app.services.takeoff.materials import build_of
+
+    blank = {"sides": [{"name": "Side A", "material": None, "layers": 1}, {"name": "Side B", "material": None, "layers": 1}],
+             "framing": {"include": True, "spacing_in": 16}}
+    c = _condition(notes=chase, sides=1, build=blank)
+    sides = build_of(None, c)["sides"]
+    assert sides[0] == {"name": "Side A", "material": '1/2" cement board', "layers": 1} and len(sides) == 1
