@@ -72,3 +72,9 @@ docker compose exec backend python scripts/check_page_rules.py /data/storage/...
 It prints each page's sheet number and title, what the text rules decide (a floor plan, a wall-information page,
 "other", or `Jev` when the model has to look at the page) and the wall types read from the legend pages. Check that the
 floor plans are the plans, and that the wall tags are the tags the legend prints.
+
+## Added stages (OCR fallback, section heights, wall parts)
+
+- **OCR fallback (worker):** pages with fewer than 8 text lines that are drawings and matter (floor plans, wall information, legends, pages with no sheet number) are read with OCR on a shrunk image, within `OCR_MAX_PAGES_PER_PDF`, `OCR_MAX_SIDE_PX` and `OCR_PAGE_TIMEOUT_S`. Results are cached in `*_ocr.json`; a skipped page keeps a warning. The title block corner of a text-less page is read the same way (`services/documents/ocr_fallback.py`).
+- **Section heights:** `services/ai/section_heights.py` finds the height variants of a wall type from the sections (printed, computed from level marks, or measured by one cheap Gemini crop only when no printed number exists). Cached in `section_height_results`, booked as `ai_runs` kind `section_heights`. API: `POST /sheets/{id}/section-heights {tag, refresh}`, `GET /sheets/{id}/section-heights?tag=`.
+- **Wall parts:** a traced wall's `evidence.parts` (share, height_ft, height_label, source) gives each part its own height; `materials.item_height` is area-weighted and `wall_runs.height_hint` reads deck/ceiling/partial from the legend. `PUT/DELETE /items/{id}/wall-heights`.
