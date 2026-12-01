@@ -12,7 +12,8 @@ from sqlalchemy.orm import Session
 
 from app.models import Classification, Sheet, TakeoffItem
 from app.services.ai.wall_pipeline_providers import STUDS, tag_key, wall_category
-from app.services.takeoff.materials import item_height, legend_faces, second_face, side_status, summarize
+from app.services.takeoff.materials import (item_height, legend_faces, second_face, side_status, summarize,
+                                            valid_parts)
 
 # Twelve colours the estimator chooses from. Green first: it is the colour of the tag marks on the plans.
 PALETTE = ("#16a34a", "#2563eb", "#e11d48", "#ea580c", "#9333ea", "#0891b2",
@@ -22,6 +23,31 @@ LAYERS = re.compile(r"\(?\b(one|two|three|[123])\)?\s+layers?\b", re.I)
 ONE_SIDE = re.compile(r"\b(?:one|1)\s+side\b|\bone-sided\b", re.I)
 LAYER_WORDS = {"one": 1, "two": 2, "three": 3, "1": 1, "2": 2, "3": 3}
 NO_BOARD = ("masonry (CMU) wall", "concrete wall")
+
+
+# What a legend says about how high a wall type goes. Read only from the printed words; no phrase, no hint.
+_DECK = re.compile(r"\b(?:to|up\s+to|extend(?:s|ed|ing)?(?:\s+wall)?\s+to|through\s+to)\s+(?:the\s+)?"
+                   r"(?:(?:underside|bottom|u/s)\s+of\s+)?(?:(?:roof|floor|structural|structure)\s+)?(?:deck|structure)\b"
+                   r"|\bunderside\s+of\s+(?:roof\s+|floor\s+)?(?:deck|structure)\b|\bto\s+structure\s+above\b"
+                   r"|\bfull[\s-]+height\b|\bdeck\s+to\s+deck\b", re.I)
+_PARTIAL = re.compile(r"\b\d{1,2}\s*(?:'|ft|feet)\s*-?\s*(?:\d{1,2}\s*(?:\"|in)?)?\s*(?:high|tall|ht)\b"
+                      r"|\bhalf[\s-]+(?:height\s+)?wall\b|\bknee[\s-]+wall\b|\bpony\s+wall\b", re.I)
+_CEILING = re.compile(r"\b(?:to|up\s+to|extend(?:s|ed|ing)?(?:\s+wall)?\s+to)\s+(?:the\s+)?(?:finished\s+|suspended\s+)?ceiling\b"
+                      r"|\babove\s+(?:the\s+)?(?:finished\s+|suspended\s+|acoustic(?:al)?\s+)?ceiling\b", re.I)
+
+
+def height_hint(text: str | None) -> str | None:
+    """What a wall type's legend says about its height: "deck" (to the deck or structure above, full height),
+    "partial" (a stated low height such as 4'-0" high, a half or knee wall), "ceiling" (only when it says to the
+    ceiling), or None when it says nothing. It only pre-selects a chip; the estimator still confirms."""
+    text = " ".join(str(text or "").split())
+    if _DECK.search(text):
+        return "deck"
+    if _PARTIAL.search(text):
+        return "partial"
+    if _CEILING.search(text):
+        return "ceiling"
+    return None
 
 
 def condition_defaults(entry: dict) -> dict:
@@ -156,8 +182,10 @@ def _run(item, condition, here, project_settings, ppf, heights, height=None) -> 
     own = summarize([condition], [item, *([twin] if twin else [])], project_settings, ppf, heights)["rows"][0]
     height = item_height(item, heights, condition)
     evidence = item.evidence or {}
+    parts = [{**p, "length_ft": round(item.quantity * p["share"], 2)} for p in valid_parts(evidence)]
+    label = f"{len(parts)} heights" if len({round(p["height_ft"], 2) for p in parts}) > 1 else evidence.get("height_label") or ""
     run = {"id": item.id, "length_ft": round(item.quantity, 2), "wall_sqft": round(item.quantity * height, 2),
-           "height_ft": round(height, 2), "height_label": evidence.get("height_label") or "",
+           "height_ft": round(height, 2), "height_label": label, "parts": parts,
            "own_build": bool((item.evidence or {}).get("build")), "double": (item.evidence or {}).get("face") == "A",
            "board_applies": own["board_applies"], "sides_detail": own["sides_detail"], **{key: own[key] for key in NUMBERS}}
     if own["board_applies"]:
@@ -180,8 +208,14 @@ def _calc(run: dict, condition, project_settings: dict) -> list[dict]:
     layers = [f"{d['side']}: {d['material'] or 'board'} × {d['layers']} {'layer' if d['layers'] == 1 else 'layers'}"
               for d in run["sides_detail"]]
     sheet_area = (condition.board_width_ft or 4) * (condition.board_length_ft or 12)
-    rows = [{"item": "Wall area", "formula": f"{length:g} ft long × {height:g} ft high = {run['wall_sqft']:g} sq ft"
-             + (f" ({run['height_label']})" if run.get("height_label") else "")}]
+    if run.get("parts"):
+        rows = [{"item": f"Wall area, part {n}", "formula": f"part {n}: {p['length_ft']:g} ft x {p['height_ft']:g} ft = "
+                 f"{p['length_ft'] * p['height_ft']:g} sq ft" + (f" ({p['height_label']})" if p.get("height_label") else "")}
+                for n, p in enumerate(run["parts"], 1)]
+        rows.append({"item": "Wall area", "formula": f"{length:g} ft long in {len(run['parts'])} parts = {run['wall_sqft']:g} sq ft"})
+    else:
+        rows = [{"item": "Wall area", "formula": f"{length:g} ft long × {height:g} ft high = {run['wall_sqft']:g} sq ft"
+                 + (f" ({run['height_label']})" if run.get("height_label") else "")}]
     if run["board_applies"] and run["board_sqft"]:
         rows.append({"item": "Board", "formula": "; ".join(layers) + f" → {run['board_sqft']:g} sq ft (wall area × layers, "
                      "per face; openings are not cut out)"})

@@ -114,6 +114,17 @@ Pick one or type a height, then press **Enter** to save. Each wall keeps its own
 from the legend of that wall type (layers, sides, framing, no board for concrete or masonry). Anything you change
 updates the totals at once.
 
+**A wall with more than one height.** One wall type often runs to the deck in one place, to the ceiling in another and
+is only 4'-0" high in a third. Right-click the traced wall and choose **Split into heights...** (or press the resize
+button on the wall's row in the right panel). Give each part its length in feet (the last part takes the rest, so the
+parts always add up to the wall) and pick its height from the same chips, or type it (`4'`, `10'-6"`). Save. The panel
+then shows "3 heights" for that wall and "How this wall is counted" lists each part (for example "part 1: 12 ft x 4 ft =
+48 sq ft"); board, sheets, studs, track, screws, tape and mud follow the parts. The parts are kept as shares of the
+wall's length, so correcting the scale keeps them in proportion. **Back to one height** removes the split; Undo and
+Redo restore it. When a wall type's legend says where it goes ("to underside of deck", "full height"), the picker
+selects that height for you with the note "The legend says this wall goes to the deck": this is worked out by the
+system from the legend text, so check it.
+
 ### Materials of a wall
 
 The materials form (right-click a wall, **Change materials**) opens already filled in from the legend: the board and

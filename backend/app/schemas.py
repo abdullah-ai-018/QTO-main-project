@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, computed_field, model_validator
 
 Kind = Literal["linear", "area", "count"]
 
@@ -370,3 +370,21 @@ class MarkupOut(ORM):
     text: str | None = None
     data: str | None = None
     created_at: datetime
+
+class WallPartIn(BaseModel):
+    """One part of a traced wall: the fraction of its length that goes to one height."""
+    share: float = Field(gt=0, le=1, allow_inf_nan=False)
+    height_ft: float = Field(ge=3, le=60, allow_inf_nan=False)
+    height_label: str = Field(default="", max_length=120)
+    # "estimator" typed or chose it; "legend", "room" and "section" are filled in by the system and flagged to check.
+    source: Literal["estimator", "legend", "room", "section"] = "estimator"
+
+
+class WallHeightsIn(BaseModel):
+    parts: list[WallPartIn] = Field(min_length=1, max_length=12)
+
+    @model_validator(mode="after")
+    def shares_make_the_whole_wall(self):
+        if abs(sum(part.share for part in self.parts) - 1) > 0.001:
+            raise ValueError("The parts must add up to the whole wall (shares sum to 1)")
+        return self

@@ -14,13 +14,15 @@ import ValuePrompt from "@/components/viewer/ValuePrompt";
 import SheetTabs, { addTab, readTabs, writeTabs, type OpenTab } from "@/components/viewer/SheetTabs";
 import HeightPanel from "@/components/viewer/HeightPanel";
 import TagPicker, { type WallHeight } from "@/components/viewer/TagPicker";
+import WallHeightsPopup from "@/components/viewer/WallHeightsPopup";
+import { SplitHeightsContext } from "@/components/viewer/TakeoffPanel";
 import MaterialsPopup from "@/components/viewer/MaterialsPopup";
 import WallBuildPopup, { type BuildSave } from "@/components/viewer/WallBuildPopup";
 import { needsWallReview } from "@/components/viewer/WallReview";
 import { api, API_URL, useAuthedImage, useRequireAuth } from "@/lib/api";
 import { formatQty, parseFeet, polylineLength, SCALE_PRESETS } from "@/lib/geometry";
 import { THEME_KEY } from "@/lib/theme";
-import type { Classification, Kind, Point, Sheet, SheetMarkup, TakeoffItem, WallBuildReply, WallReviewAction, WallRunReply, WallTakeoff, WallWorkflow, WorkflowWall } from "@/lib/types";
+import type { Classification, Kind, Point, Sheet, SheetMarkup, TakeoffItem, WallBuildReply, WallPart, WallReviewAction, WallRunReply, WallTakeoff, WallWorkflow, WorkflowWall } from "@/lib/types";
 
 const Viewer = dynamic(() => import("@/components/viewer/Viewer"), { ssr: false });
 
@@ -92,6 +94,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const [buildClosed, setBuildClosed] = useState<string | null>(null);
   const [buildSide, setBuildSide] = useState<0 | 1>(0);
   const [showFor, setShowFor] = useState<string | null>(null); // a wall whose counted materials are shown (read only)
+  const [heightsFor, setHeightsFor] = useState<string | null>(null); // a wall being split into heights
   const [wallMenu, setWallMenu] = useState<{ id: string; x: number; y: number; at: Point } | null>(null);
   const [stageMenu, setStageMenu] = useState<{ x: number; y: number; at: Point } | null>(null);
   const [clipboard, setClipboard] = useState<string | null>(null);
@@ -725,6 +728,29 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     await saveBuild({ sides, include_framing: cls.include_framing, stud_spacing_in: cls.stud_spacing_in, scope: "run" }, id);
   }
 
+  /** Save (or, with null, remove) the parts of a wall and refresh everything that counts them. */
+  async function putHeights(id: string, parts: WallPart[] | null) {
+    const reply = await api<WallBuildReply>(`/items/${id}/wall-heights`, parts ? { method: "PUT", body: { parts } } : { method: "DELETE" });
+    setItems(await api<TakeoffItem[]>(`/sheets/${sheetId}/items`)); // a double-traced wall's second face changes too
+    setClasses((cs) => cs.map((c) => (c.id === reply.classification.id ? reply.classification : c)));
+    void fetchTakeoff();
+  }
+
+  /** The dialog's Save / Back to one height: a wall's parts are restored on undo and set again on redo. */
+  async function saveHeights(id: string, parts: WallPart[] | null) {
+    setError("");
+    const before = ((items.find((x) => x.id === id)?.evidence as { parts?: WallPart[] } | null)?.parts || null);
+    try {
+      await putHeights(id, parts);
+      record({ label: parts ? "split into heights" : "one height", undo: () => putHeights(id, before), redo: () => putHeights(id, parts) });
+      setHeightsFor(null);
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
+    }
+  }
+
   async function saveBuild(body: BuildSave, itemId?: string) {
     const id = itemId || buildItem?.id;
     if (!id) return false;
@@ -1231,6 +1257,19 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             onEdit={() => { setShowFor(null); setBuildClosed(null); setBuildFor(shownRun.id); }} />
         )}
 
+        {heightsFor && sheet && (() => {
+          const item = items.find((x) => x.id === heightsFor);
+          const cls = item ? classes.find((c) => c.id === item.classification_id) : undefined;
+          const ev = (item?.evidence || {}) as { parts?: WallPart[]; height_ft?: number; height_label?: string };
+          if (!item || !cls) return null;
+          const current = ev.height_ft ? { feet: ev.height_ft, label: ev.height_label || "" } : null;
+          return (
+            <WallHeightsPopup key={item.id} sheetId={sheetId} tag={cls.tag || cls.name} color={cls.color} lengthFt={item.quantity || 0}
+              parts={ev.parts || []} current={current}
+              onSave={(parts) => saveHeights(item.id, parts)} onClear={() => saveHeights(item.id, null)} onCancel={() => setHeightsFor(null)} />
+          );
+        })()}
+
         {wallMenu && (() => {
           const target = items.find((x) => x.id === wallMenu.id);
           const isWall = target?.kind === "linear" && (target.evidence as { kind?: string } | null)?.kind === "wall_run";
@@ -1240,6 +1279,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             ...(isWall ? [
               { label: "Show materials", icon: "layers" as const, onClick: () => { setShowFor(id); setBuildFor(null); setBuildClosed(id); } },
               { label: "Change materials…", icon: "resize" as const, onClick: () => { setShowFor(null); setBuildClosed(null); setBuildFor(id); } },
+              { label: "Split into heights…", icon: "resize" as const, onClick: () => { setHeightsFor(id); setShowFor(null); setBuildFor(null); setBuildClosed(id); } },
               doubled
                 ? { label: "Back to one trace", icon: "wall" as const, onClick: () => void singleTrace(id) }
                 : { label: "Double trace (two sides)", icon: "wall" as const, onClick: () => void doubleTrace(id) },
@@ -1331,6 +1371,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
               </div>
             )}
             {sheet && (
+              <SplitHeightsContext.Provider value={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildFor(null); setBuildClosed(id); setHeightsFor(id); }}>
               <HeightPanel projectId={projectId} sheet={sheet} workflow={workflow} busy={busy}
                 onVerifyScale={() => updateScale()} onSaveHeight={saveHeight} onLocate={locateWall}
                 onPresetScale={(p) => void updateScale({ pixels_per_foot: sheet.dpi * p.inchesPerFoot, scale_text: p.label, scale_source: "preset" })}
@@ -1339,6 +1380,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
                 floorName={sheet.title || sheet.number} selectedId={selectedId}
                 onSelectRun={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildClosed(null); }}
                 onShowMaterials={(id) => { setTool("select"); setSelectedId(id); setBuildFor(null); setBuildClosed(id); setShowFor(id); }} />
+              </SplitHeightsContext.Provider>
             )}
           </div>
         </aside> : (
