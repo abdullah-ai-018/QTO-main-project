@@ -8,12 +8,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.core.auth import get_current_user
+from app.core.auth import get_current_user, require_editor
 from app.core.context_db import ContextSessionLocal, init_context_database
 from app.core.db import get_db
 from app.core.deps import get_project, get_sheet
-from app.models import User
-from app.schemas import AssistantChatIn, AssistantChatOut, AssistantStartOut
+from app.models import SectionHeightResult, User
+from app.schemas import AssistantChatIn, AssistantChatOut, AssistantStartOut, SectionHeightsIn, SectionHeightsOut
 from app.services.ai import assistant_guard as guard
 from app.services.ai import llm, qto_assistant
 
@@ -99,3 +99,53 @@ def sheet_heights(sheet_id: str, db: Session = Depends(get_db), user: User = Dep
             return floor_height_list(db, context, sheet.project_id, sheet)
     except (ContextUnavailable, SQLAlchemyError):
         return {"floor": [], "heights": [], "note": "The saved drawing text is not available right now."}
+
+
+def _cached_section_heights(db: Session, sheet_id: str, tag: str) -> SectionHeightResult | None:
+    return db.query(SectionHeightResult).filter_by(sheet_id=sheet_id, tag=tag.strip().upper()).first()
+
+
+@router.get("/sheets/{sheet_id}/section-heights", response_model=SectionHeightsOut)
+def get_section_heights(sheet_id: str, tag: Annotated[str, Query(min_length=1, max_length=30)],
+                        db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """The last saved answer for this wall type (no model call; any role that can see the project). Empty, with
+    cached false, when nobody has asked yet."""
+    sheet = get_sheet(db, sheet_id, user)
+    row = _cached_section_heights(db, sheet.id, tag)
+    if row is None:
+        return SectionHeightsOut(tag=tag.strip().upper())
+    return SectionHeightsOut(**{**row.result, "cached": True})
+
+
+@router.post("/sheets/{sheet_id}/section-heights", response_model=SectionHeightsOut)
+def find_section_heights(sheet_id: str, body: SectionHeightsIn, db: Session = Depends(get_db),
+                         user: User = Depends(require_editor)):
+    """Heights of one wall type as the sections show them: printed and computed ones from the saved page text, and a
+    measured one (one cheap Gemini call on an image crop) only when a page shows the wall without printing its
+    top. Saved per sheet and tag, and returned from the save unless refresh is true or the saved pages changed."""
+    from app.services.ai import qto_assistant
+    from app.services.ai import section_heights as sh
+
+    sheet = get_sheet(db, sheet_id, user)
+    tag = body.tag.strip().upper()
+    try:
+        with _context_session() as context:
+            stamp = sh.context_stamp(context, db, sheet.project_id)
+            row = _cached_section_heights(db, sheet.id, tag)
+            if row and not body.refresh and (row.extractor_version, row.page_count) == stamp:
+                return SectionHeightsOut(**{**row.result, "cached": True})
+            over_budget = qto_assistant._budget_used(db, user)
+            result = sh.find_section_heights(db, context, sheet.project_id, sheet, tag,
+                                             ask=None if over_budget else sh.default_ask)
+            if over_budget:
+                result["warnings"].append("The company's daily AI budget is used up, so nothing was measured.")
+    except (ContextUnavailable, SQLAlchemyError) as exc:
+        log.warning("Section heights could not read the context database (%s)", type(exc).__name__)
+        raise HTTPException(503, "The saved drawing text is not available right now.") from exc
+    sh.record_usage(db, sheet.project_id, sheet.id, user, result["usage"])
+    if row is None:
+        row = SectionHeightResult(sheet_id=sheet.id, tag=tag)
+        db.add(row)
+    row.result, row.extractor_version, row.page_count, row.created_by = result, stamp[0], stamp[1], user.id
+    db.commit()
+    return SectionHeightsOut(**result)

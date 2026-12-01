@@ -345,6 +345,39 @@ class AssistantChatOut(BaseModel):
     suggestions: list[str] = Field(default_factory=list)
 
 
+class SectionHeightsIn(BaseModel):
+    tag: str = Field(min_length=1, max_length=30)
+    refresh: bool = False
+
+
+class SectionHeightSource(BaseModel):
+    sheet: str = ""
+    page: int | None = None
+    method: str
+    note: str = ""
+
+
+class SectionHeightVariant(BaseModel):
+    top: Literal["deck", "ceiling", "partial", "unknown"]
+    height_ft: float
+    label: str
+    method: Literal["printed", "computed", "measured"]
+    confidence: float
+    sheet: str = ""
+    page: int | None = None
+    note: str = ""
+    sources: list[SectionHeightSource] = Field(default_factory=list)
+
+
+class SectionHeightsOut(BaseModel):
+    tag: str
+    variants: list[SectionHeightVariant] = Field(default_factory=list)
+    usage: dict = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
+    pages: list[dict] = Field(default_factory=list)
+    cached: bool = False
+
+
 class AssistantStartOut(BaseModel):
     greeting: str
     suggestions: list[str] = Field(default_factory=list)

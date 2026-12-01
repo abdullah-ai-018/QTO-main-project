@@ -276,6 +276,22 @@ class WallLabel(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class SectionHeightResult(Base):
+    """The wall heights the sections show for one wall type on one floor plan, kept so the model is not asked twice."""
+
+    __tablename__ = "section_height_results"
+    __table_args__ = (UniqueConstraint("sheet_id", "tag", name="uq_section_height_sheet_tag"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    sheet_id: Mapped[str] = mapped_column(ForeignKey("sheets.id", ondelete="CASCADE"), index=True)
+    tag: Mapped[str] = mapped_column(String(30))  # upper case
+    result: Mapped[dict] = mapped_column(JSON)
+    extractor_version: Mapped[int] = mapped_column(Integer)  # stale when the page text was read again
+    page_count: Mapped[int] = mapped_column(Integer)  # ...or when pages were added to or removed from the set
+    created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
 class TakeoffItem(Base):
     __tablename__ = "takeoff_items"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
