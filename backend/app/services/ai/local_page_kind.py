@@ -1,22 +1,31 @@
 """Classify a drawing page from its saved text, so Jev is only asked about pages the text cannot settle.
 
 The same page text is stored in the document context, so no model call is needed for the common pages: floor
-plans carry a printed drawing title, wall information pages carry wall or partition type headings, and elevations,
-sections, details and schedules name themselves. A page this module cannot settle returns None and Jev decides.
+plans carry a printed drawing title with its scale beside it, wall information pages carry wall or partition type
+headings, and finish schedules name themselves. The rules decide only on strong evidence. A page whose evidence is weak
+(a "PLAN" mentioned in a note, a roof or mechanical plan, a sheet whose title says it is notes or details) returns None
+and Jev decides by looking at the page.
 """
 
 import re
 
 from app.services.ai import wall_pipeline_providers as wp
+from app.services.documents.pdf_processing import printed_scales
 
 # "SECOND FLOOR CONSTRUCTION PLAN", "CELLAR PLAN", "1ST FLOOR PLAN", "ENLARGED PARTITION PLAN", "6TH FLOOR PLAN".
+# Roof plans are not here: they show no interior walls.
 PLAN_TITLE = re.compile(
     r"\b(?:\d+(?:ST|ND|RD|TH)|FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|GROUND|CELLAR|BASEMENT|"
-    r"MEZZANINE|ROOF|LEVEL\s+\w+|TYPICAL|ENLARGED|PARTITION|CONSTRUCTION|DEMOLITION|FLOOR|FINISH)"
+    r"MEZZANINE|LEVEL\s+\w+|TYPICAL|ENLARGED|PARTITION|CONSTRUCTION|DEMOLITION|FLOOR|FINISH|PROPOSED|NEW|EXISTING)"
     r"(?:\s+[A-Z0-9&/.-]+){0,3}\s+PLANS?\b")
-# A line that merely mentions a plan but is not a plan drawing title.
+# A line that merely mentions a plan, or a plan of another trade, is not a wall plan title.
 NOT_A_PLAN = re.compile(r"\b(?:LIGHTING|REFLECTED|CEILING|SITE|AREA|ZONING|KEY\s+PLAN|KEY NOTES|LEGEND|SCHEDULE|"
-                        r"ROOF\s+DRAINAGE|PLUMBING|ELECTRICAL|MECHANICAL|POWER|FIRE\s+ALARM|DIAGRAMS?|PHOTOS?)\b")
+                        r"ROOF|FRAMING|STRUCTURAL|FOUNDATION|SLAB|SPRINKLER|SECURITY|CONDUIT|CABLING|HVAC|PIPING|"
+                        r"AIR\s+DISTRIBUTION|GRADING|LANDSCAP\w*|EROSION|UTILIT\w*|DRAINAGE|PLUMBING|ELECTRICAL|"
+                        r"MECHANICAL|POWER|FIRE\s+ALARM|FIRE\s+PROTECTION|DIAGRAMS?|PHOTOS?)\b")
+# Words that make a line a sentence ("SHOWN IN ROOF PLAN", "SEE FLOOR PLAN"), not the title of a drawing.
+SENTENCE_WORDS = re.compile(r"\b(?:SEE|REFER|SHOWN|SHOWING|PER|IN|ON|TO|AT|FOR|FROM|ABOVE|BELOW|ALL|ANY|SHALL|WILL|"
+                            r"BE|ARE|IS|BY)\b")
 WALL_INFORMATION = re.compile(r"\b(?:WALL|PARTITION)(?:\s*&\s*PARTITION)?\s+(?:TYPES?|LEGEND|SCHEDULE|ASSEMBLIES)\b"
                               r"|\bPARTITION\s+TYPE\b|\bWALL\s+TYPES?\b", re.I)
 # A wall or partition TYPES table or legend (plural); "NEW PARTITION TYPE TAG" in a plan legend does not count.
@@ -27,26 +36,75 @@ PARTITION_TITLE = re.compile(r"\bPARTITIONS?\b", re.I)
 FINISH_PAGE = re.compile(r"\bFINISH(?:ES)?\s+(?:SCHEDULE|LEGEND|KEY|NOTES)\b|\bMATERIAL\s+(?:LEGEND|SCHEDULE)\b"
                          r"|\bROOM\s+FINISH\b")
 # Index rows ("A-101 CELLAR PLAN") and references ("REFER TO CONSTRUCTION PLANS") are not drawing titles.
-NOT_A_TITLE = re.compile(r"^[A-Z]{1,2}-\d{3}|\b(?:REFER|SEE|NOTES?)\b|[():;]")
+NOT_A_TITLE = re.compile(r"^[A-Z]{1,2}-\d{3}|\b(?:REFER|SEE|NOTES?)\b|[():;,]")
+# A drawing title has its scale printed beside it: 1/8" = 1'-0", SCALE: ..., N.T.S., 1:100.
+SCALE_TEXT = re.compile(r"\bSCALE\b|\d\s*\"?\s*=\s*\d+\s*['’]|\bN\.?T\.?S\b|\bNOT\s+TO\s+SCALE\b|\b1\s*:\s*\d{2,4}\b", re.I)
+# Sheets of other trades: a plan on them is a mechanical, electrical, plumbing, structural or site plan.
+OTHER_TRADE_SHEET = re.compile(r"^(?:E|M|P|S|F|FA|FP|C|L|G|T|LP|EL|ME|PL|MP)[-.\s]?\d", re.I)
+# The title block says the sheet is notes, details, sections, schedules ...: a "plan" named on it is a mention.
+NOT_A_PLAN_SHEET = re.compile(r"\b(?:NOTES?|DETAILS?|SECTIONS?|ELEVATIONS?|SCHEDULES?|SPECIFICATIONS?|ANALYSIS|DIAGRAMS?|"
+                              r"LEGEND|INDEX|COVER|MATRIX|SYMBOLS|ABBREVIATIONS)\b", re.I)
+PLAN_MAX_INCHES_PER_FOOT = 1.0  # 1" = 1'-0": a larger scale belongs to a detail, not to a floor plan
+MAX_TITLE_CHARS = 60
+MAX_TITLE_WORDS = 7
 
 
-def classify_page_from_text(lines: list[dict]) -> dict | None:
-    """Return a classification shaped like Jev's, or None when the text alone cannot settle the page."""
+def has_printed_plan_scale(lines: list[dict]) -> bool:
+    """Is a scale a floor plan can be drawn at (1/4" = 1'-0", 1:100 ...) printed anywhere on the page? A plan with no
+    printed scale cannot be measured, so it is not treated as a floor plan."""
+    return any(ratio <= PLAN_MAX_INCHES_PER_FOOT for line in lines for _, ratio in printed_scales(line["text"]))
+
+
+def plan_title(text: str) -> bool:
+    """A line that is the title of a floor plan drawing, not a sentence that names one."""
+    upper = text.strip().upper()
+    upper = re.sub(r"^\(?\d{1,2}[A-Z]?\)?[.\s]+", "", upper)  # the detail number printed before a title
+    return (len(upper) <= MAX_TITLE_CHARS and len(upper.split()) <= MAX_TITLE_WORDS
+            and upper.endswith(("PLAN", "PLANS")) and bool(PLAN_TITLE.search(upper))
+            and not NOT_A_PLAN.search(upper) and not NOT_A_TITLE.search(upper) and not SENTENCE_WORDS.search(upper))
+
+
+def scale_beside(line: dict, lines: list[dict]) -> bool:
+    """Is a scale printed under or next to this title?"""
+    x0, y0, x1, y1 = line["box"]
+    height = max(y1 - y0, 1)
+    return any(other is not line and SCALE_TEXT.search(other["text"]) and x0 - 2 * height <= other["box"][0] <= x1 + 40 * height
+               and y0 - height <= other["box"][1] <= y1 + 5 * height for other in lines)
+
+
+def heading(text: str) -> bool:
+    """A short heading line (not a sentence of notes)."""
+    return len(text) <= MAX_TITLE_CHARS and not SENTENCE_WORDS.search(text.upper()) and not NOT_A_TITLE.search(text.upper())
+
+
+def classify_page_from_text(lines: list[dict], number: str | None = None, title: str | None = None) -> dict | None:
+    """Return a classification shaped like Jev's, or None when the text alone cannot settle the page.
+
+    `number` and `title` are the sheet number and title read from the title block, when known.
+    """
     if len(lines) < 5:
         return None
     texts = [line["text"].strip() for line in lines if line["text"].strip()]
     upper = [text.upper() for text in texts]
-    plan_titles = [text for text in upper if len(text) <= 60 and text.endswith(("PLAN", "PLANS"))
-                   and PLAN_TITLE.search(text) and not NOT_A_PLAN.search(text) and not NOT_A_TITLE.search(text)]
-    wall_headings = [text for text in texts if len(text) <= 80 and WALL_INFORMATION.search(text)]
-    partition_titles = [text for text in texts if len(text) <= 80 and PARTITION_TITLE.search(text)]
+    titles = [line for line in lines if len(line["text"].strip()) <= MAX_TITLE_CHARS and plan_title(line["text"])]
+    strong = [line for line in titles if scale_beside(line, lines)]
+    other_trade = bool(number and OTHER_TRADE_SHEET.match(number.strip()))
+    plan_sheet = bool(title and re.search(r"\bPLANS?\b", title, re.I) and not NOT_A_PLAN_SHEET.search(title))
+    # A plan title with its scale beside it is a drawing. A title alone counts only when the sheet itself is named a plan.
+    plan_line = strong[0] if strong else (titles[0] if titles and plan_sheet else None)
+    if plan_line and not has_printed_plan_scale(lines):
+        plan_line = None  # no scale is printed on the page: it cannot be a measurable floor plan
+    if other_trade:
+        plan_line = None  # a plan on an electrical, mechanical, plumbing or structural sheet: Jev looks at it
+    wall_headings = [text for text in texts if len(text) <= 80 and WALL_INFORMATION.search(text) and heading(text.upper())]
+    partition_titles = [text for text in texts if len(text) <= 80 and PARTITION_TITLE.search(text) and heading(text.upper())]
     finish_page = any(len(text) <= 80 and FINISH_PAGE.search(text) for text in upper)
     candidates = wp._legend_candidates(lines)
     specified = [item for item in candidates if wp.MATERIAL.search(item["text"])]
-    if plan_titles:
+    if plan_line:
         # A plan that also prints a legend or notes stays a floor plan, as in Jev's page categories. Only a printed
         # wall or partition type heading makes it a wall information page too; a finish key is not one.
-        kind, reason = "floor_plan", f"Printed drawing title: {plan_titles[0]}"
+        kind, reason = "floor_plan", f"Printed drawing title: {plan_line['text'].strip()}"
         has_wall_types = any(len(text) <= 80 and WALL_TABLE.search(text) for text in texts)
     elif wall_headings or ((partition_titles or len(specified) >= 3) and not finish_page):
         kind, reason, has_wall_types = "wall_schedule", "Printed wall or partition type information", True
@@ -55,5 +113,5 @@ def classify_page_from_text(lines: list[dict]) -> dict | None:
     else:
         return None
     return {"kind": kind, "has_wall_types": has_wall_types, "confidence": 0.9, "reason": reason,
-            "evidence": {"source": "page_text", "plan_title": plan_titles[:1], "wall_headings": wall_headings[:2],
-                         "specified_rows": len(specified)}}
+            "evidence": {"source": "page_text", "plan_title": [plan_line["text"].strip()] if plan_line else [],
+                         "wall_headings": wall_headings[:2], "specified_rows": len(specified)}}

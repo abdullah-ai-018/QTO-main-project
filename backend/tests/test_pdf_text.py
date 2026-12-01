@@ -58,3 +58,15 @@ def test_image_only_page_is_scanned():
     pix.clear_with(128)
     page.insert_image(page.rect, pixmap=pix)
     assert is_scanned(page)
+
+
+def test_a_sheet_number_printed_in_pieces_is_joined_in_reading_order():
+    """Real title block: "A" above "1.0" in the same large type, with smaller title text around it."""
+    from app.services.documents.pdf_processing import joined_sheet_number
+
+    spans = [(37.7, "A", 2490.0, 1570.0), (37.7, "1.0", 2490.0, 1605.0), (19.1, "PLAN KEY NOTES", 2200.0, 1500.0)]
+    assert joined_sheet_number(spans) == "A1.0"
+    assert joined_sheet_number([(37.7, "1.0", 2490.0, 1605.0), (37.7, "A", 2490.0, 1570.0)]) == "A1.0"  # order of the PDF does not matter
+    assert joined_sheet_number([(30.0, "A-", 100.0, 50.0), (30.0, "2.0", 150.0, 52.0)]) == "A-2.0"        # beside each other
+    assert joined_sheet_number([(40.0, "MKA", 10.0, 10.0), (12.0, "ARCHITECT", 10.0, 80.0)]) == ""        # a logo is not a number
+    assert joined_sheet_number([]) == ""

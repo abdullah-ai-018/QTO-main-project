@@ -38,6 +38,10 @@ def recalculate_quantities(db: Session, sheet: Sheet) -> None:
 
 
 def _caption_kind(text: str) -> str | None:
+    from app.services.ai.local_page_kind import plan_title
+
+    if plan_title(text):  # "ENLARGED RESTROOM PLAN", "PROPOSED FLOOR PLAN": a plan, whatever its size
+        return "plan"
     if DETAIL_LABEL.search(text):
         return "detail"
     return "plan" if PLAN_LABEL.search(text) else None

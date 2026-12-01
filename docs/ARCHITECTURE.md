@@ -33,7 +33,8 @@ whose materials the server counts. A chatbot answers from the saved evidence onl
 | `services/documents/` | PDF checks, parallel rendering, sheet number, title and scale, scanned-page OCR, scale verification, search, sheet compare |
 | `services/context/` | Page text, entities and references per page (`extract.py`), saving and cleaning (`store.py`, `indexing.py`) |
 | `services/ai/wall_workflow.py` | The analysis job: classify pages, read legends, mark tags on floor plans; progress and audit trail |
-| `services/ai/local_page_kind.py` | Classifies a page from its printed title without a model call |
+| `services/ai/local_page_kind.py` | Classifies a page from a drawing title with its scale beside it, without a model call; weak evidence is left to the model |
+| `services/ai/page_analysis.py` | A small, cheap Gemini model reads what each unsettled page is from its saved text (its drawings, their titles and scales, wall types). Jev keeps the walls and their tags |
 | `services/ai/wall_pipeline_providers.py` | Jev, Gemini and Claude inputs and outputs, and the catalog extraction |
 | `services/ai/tag_locator.py` | Finds each catalog tag callout on a floor plan: PDF text layer, then cached OCR, then Jev on the image |
 | `services/ai/qto_assistant.py`, `assistant_retrieval.py`, `assistant_traced.py`, `assistant_guard.py` | The chatbot: analysis of the question, evidence, verified answers |

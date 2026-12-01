@@ -2,13 +2,20 @@
 
 import type Konva from "konva";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Circle, Group, Image as KImage, Layer, Line, Rect, Shape, Stage, Text } from "react-konva";
+import { Circle, Group, Image as KImage, Label, Layer, Line, Rect, Shape, Stage, Tag, Text } from "react-konva";
 import Icon from "@/components/layout/Icon";
 import { dist, formatQty, offsetPolyline, polygonArea, polylineLength, SIDE_COLORS } from "@/lib/geometry";
 import { floodRoom } from "@/lib/floorfill";
-import type { Classification, Point, TakeoffItem } from "@/lib/types";
+import type { Classification, Point, SheetMarkup, TakeoffItem } from "@/lib/types";
 
-export type Tool = "select" | "pan" | "zoom" | "linear" | "area" | "rect" | "count" | "calibrate" | "cutout" | "fill" | "measure";
+/** segment: lines that are measured but are not walls. pen, highlight, note: markups on the plan (no quantity). */
+export type Tool = "select" | "pan" | "zoom" | "linear" | "area" | "rect" | "count" | "calibrate" | "cutout" | "fill" | "measure"
+  | "segment" | "pen" | "highlight" | "note";
+
+/** The markup kinds the markup tools make. */
+export type MarkupKind = "pen" | "highlight" | "note";
+
+export const SEGMENT_COLOR = "#f97316";
 
 export interface WallOverlay {
   id: string;
@@ -80,6 +87,17 @@ interface Props {
   onUpdate?: (id: string, patch: { points?: Point[]; holes?: Point[][] }) => void;
   /** Cutout tool: a polygon to cut out of the selected area. */
   onCutout?: (points: Point[]) => void;
+  /** Markups on the plan, and the one selected (Select tool). */
+  markups?: SheetMarkup[];
+  selectedMarkupId?: string | null;
+  onMarkupSelect?: (id: string) => void;
+  /** A markup is drawn: its kind and its points in sheet pixels. */
+  onMarkup?: (kind: MarkupKind, points: Point[]) => void;
+  onDeleteMarkup?: (id: string) => void;
+  /** Colour for new markups (pen, highlight, note). */
+  markColor?: string;
+  /** Another plan drawn under this one, from its top left corner, at its own size, with its strength (0 to 1). */
+  overlay?: { url: string; width: number; height: number; opacity: number } | null;
 }
 
 /** Outer ring + holes in one path. Holes are wound the other way so the non-zero fill leaves them empty. */
@@ -140,6 +158,16 @@ export default function Viewer(props: Props) {
     return () => { i.onload = null; };
   }, [imageUrl]);
 
+  const [overlayImg, setOverlayImg] = useState<HTMLImageElement | null>(null);
+  const overlayUrl = props.overlay?.url;
+  useEffect(() => {
+    if (!overlayUrl) { setOverlayImg(null); return; }
+    const i = new window.Image();
+    i.onload = () => setOverlayImg(i);
+    i.src = overlayUrl;
+    return () => { i.onload = null; };
+  }, [overlayUrl]);
+
   const fit = useCallback(() => {
     if (!width || !height || !size.w) return;
     const s = Math.min(size.w / width, size.h / height) * 0.96;
@@ -176,8 +204,10 @@ export default function Viewer(props: Props) {
   // Drop the unfinished shape when the tool changes.
   useEffect(() => { setDraft([]); setRuler(null); }, [tool, active?.id]);
 
-  const drawing = tool === "linear" || tool === "area" || tool === "rect" || tool === "calibrate" || tool === "cutout" || tool === "measure";
+  const drawing = tool === "linear" || tool === "area" || tool === "rect" || tool === "calibrate" || tool === "cutout" || tool === "measure"
+    || tool === "segment" || tool === "pen" || tool === "highlight";
   const polyTool = tool === "area" || tool === "cutout";
+  const lineTool = tool === "linear" || tool === "segment" || tool === "pen"; // a polyline, finished by double-click or Enter
 
   // Read the latest draft even from handlers created before the last render.
   const draftRef = useRef<Point[]>([]);
@@ -188,6 +218,8 @@ export default function Viewer(props: Props) {
     const d = draftRef.current;
     const pts = d.filter((p, i) => i === 0 || dist(p, d[i - 1]) > 0.5);
     if (tool === "linear" && pts.length >= 2) props.onCreate(pts);
+    if (tool === "segment" && pts.length >= 2) props.onCreate(pts);
+    if (tool === "pen" && pts.length >= 2) props.onMarkup?.("pen", pts);
     if (tool === "area" && pts.length >= 3) props.onCreate(pts);
     if (tool === "cutout" && pts.length >= 3) props.onCutout?.(pts);
     draftRef.current = [];
@@ -214,6 +246,7 @@ export default function Viewer(props: Props) {
       if (e.key === "Backspace" || e.key === "Delete") {
         if (draft.length) setDraft((d) => d.slice(0, -1));
         else if (selectedId) props.onDelete(selectedId);
+        else if (props.selectedMarkupId && props.onDeleteMarkup) props.onDeleteMarkup(props.selectedMarkupId);
         e.preventDefault();
       }
     };
@@ -358,6 +391,19 @@ export default function Viewer(props: Props) {
       }
       return;
     }
+    if (tool === "highlight") {
+      if (draft.length === 0) setDraft([pt]);
+      else {
+        const [a] = draft;
+        setDraft([]);
+        if (Math.abs(pt[0] - a[0]) > 2 && Math.abs(pt[1] - a[1]) > 2) props.onMarkup?.("highlight", [a, pt]);
+      }
+      return;
+    }
+    if (tool === "note") {
+      props.onMarkup?.("note", [pt]);
+      return;
+    }
     if (tool === "measure") {
       if (draft.length === 0) { setRuler(null); setDraft([pt]); }
       else {
@@ -373,7 +419,7 @@ export default function Viewer(props: Props) {
     const lc = lastClick.current;
     const isDouble = now - lc.t < 350 && Math.hypot(screen.x - lc.x, screen.y - lc.y) < 6;
     lastClick.current = { t: isDouble ? 0 : now, x: screen.x, y: screen.y };
-    if (isDouble && (tool === "linear" || polyTool)) {
+    if (isDouble && (lineTool || polyTool)) {
       finish();
       return;
     }
@@ -407,7 +453,8 @@ export default function Viewer(props: Props) {
 
   // ---------- HUD text ----------
   let hud = "";
-  const preview: Point[] = tool === "rect" && cursor && draft.length === 1
+  const rectTool = tool === "rect" || tool === "highlight";
+  const preview: Point[] = rectTool && cursor && draft.length === 1
     ? [draft[0], [cursor[0], draft[0][1]], cursor, [draft[0][0], cursor[1]]]
     : cursor && draft.length ? [...draft, cursor] : draft;
   if (tool === "calibrate") {
@@ -416,6 +463,16 @@ export default function Viewer(props: Props) {
     hud = draft.length
       ? `Length: ${ppf ? formatQty("linear", polylineLength(preview) / ppf) : "set scale first"}  ·  Double-click or Enter to finish · Shift = straight`
       : "Click to start a wall run";
+  } else if (tool === "segment") {
+    hud = draft.length
+      ? `Segment: ${ppf ? formatQty("linear", polylineLength(preview) / ppf) : "set scale first"}  ·  Double-click or Enter to finish · Shift = straight`
+      : "Segment: click to start a line you want measured (not a wall)";
+  } else if (tool === "pen") {
+    hud = draft.length ? "Pen: double-click or Enter to finish the line · Escape cancels" : "Pen markup: click the points of a line to draw on the plan";
+  } else if (tool === "highlight") {
+    hud = draft.length ? "Highlight: click the opposite corner" : "Highlight: click one corner, then the opposite corner";
+  } else if (tool === "note") {
+    hud = "Note: click where the note should go, then type it";
   } else if (tool === "area") {
     hud = draft.length >= 2
       ? `Area: ${ppf ? formatQty("area", polygonArea(preview) / ppf ** 2) : "set scale first"}  ·  Click first point, double-click or Enter to close`
@@ -437,7 +494,9 @@ export default function Viewer(props: Props) {
 
   const selected = items.find((i) => i.id === selectedId);
   const cursorStyle = space || tool === "pan" ? "grab" : tool === "select" ? "default" : tool === "zoom" ? "zoom-in" : "crosshair";
-  const color = tool === "calibrate" || tool === "measure" ? "#ef4444" : tool === "cutout" ? "#111827" : active?.color || "#2563eb";
+  const markTool = tool === "pen" || tool === "highlight" || tool === "note";
+  const color = tool === "calibrate" || tool === "measure" ? "#ef4444" : tool === "cutout" ? "#111827"
+    : markTool ? props.markColor || "#dc2626" : tool === "segment" ? SEGMENT_COLOR : active?.color || "#2563eb";
   const selectOverlay = (id: string) => (e: Konva.KonvaEventObject<MouseEvent>) => {
     if (!props.selectWall || tool !== "select" || space || e.evt.button !== 0) return;
     e.cancelBubble = true;
@@ -464,6 +523,9 @@ export default function Viewer(props: Props) {
       >
         <Layer listening={false}>
           {img && <KImage image={img} width={width} height={height} />}
+          {overlayImg && props.overlay && (
+            <KImage image={overlayImg} width={props.overlay.width} height={props.overlay.height} opacity={props.overlay.opacity} />
+          )}
         </Layer>
 
         <Layer>
@@ -532,6 +594,13 @@ export default function Viewer(props: Props) {
               </Group>
             );
           })}
+        </Layer>
+
+        <Layer listening={tool === "select"}>
+          {(props.markups || []).map((m) => (
+            <MarkupShape key={m.id} m={m} sw={sw} selected={props.selectedMarkupId === m.id}
+              onPick={() => props.onMarkupSelect?.(m.id)} />
+          ))}
         </Layer>
 
         {tool === "select" && selected && selected.kind !== "count" && props.onUpdate && (
@@ -693,8 +762,8 @@ export default function Viewer(props: Props) {
           )}
           {preview.length > 0 && (
             <Line points={preview.flat()} stroke={color} strokeWidth={sw(3)}
-              closed={(polyTool || tool === "rect") && preview.length >= 3}
-              fill={tool === "area" || tool === "rect" ? `${color}30` : tool === "cutout" ? "#ffffffaa" : undefined}
+              closed={(polyTool || rectTool) && preview.length >= 3}
+              fill={tool === "area" || rectTool ? `${color}30` : tool === "cutout" ? "#ffffffaa" : undefined}
               dash={[sw(8), sw(5)]} lineCap="round" lineJoin="round" />
           )}
           {ruler && (
@@ -724,5 +793,66 @@ export default function Viewer(props: Props) {
       {/* Zoom in, zoom out and fit are in the tool sidebar; the sheet only shows how far it is zoomed. */}
       <div className="zoompct" aria-live="polite" title="Zoom (scroll, + and - keys, or the sidebar)">{Math.round(view.scale * 100)}%</div>
     </div>
+  );
+}
+
+/** One markup on the plan: a pen line, a highlight, a note or a picture. Clicking it selects it (Select tool). */
+function MarkupShape({ m, sw, selected, onPick }: { m: SheetMarkup; sw: (px: number) => number; selected: boolean; onPick: () => void }) {
+  const pick = (e: Konva.KonvaEventObject<MouseEvent>) => { e.cancelBubble = true; onPick(); };
+  const xs = m.points.map((p) => p[0]);
+  const ys = m.points.map((p) => p[1]);
+  const x0 = Math.min(...xs), y0 = Math.min(...ys);
+  const box = { x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0 };
+  const outline = selected ? (
+    <Rect x={box.x - sw(5)} y={box.y - sw(5)} width={box.w + sw(10)} height={box.h + sw(10)} stroke="#2563eb"
+      dash={[sw(6), sw(4)]} strokeWidth={sw(1.5)} listening={false} />
+  ) : null;
+  if (m.kind === "pen") {
+    return (
+      <Group>
+        <Line points={m.points.flat()} stroke={m.color} strokeWidth={sw(4)} lineCap="round" lineJoin="round"
+          hitStrokeWidth={sw(14)} onClick={pick} />
+        {outline}
+      </Group>
+    );
+  }
+  if (m.kind === "highlight") {
+    return (
+      <Group>
+        <Rect x={box.x} y={box.y} width={box.w} height={box.h} fill={`${m.color}55`} onClick={pick} />
+        {outline}
+      </Group>
+    );
+  }
+  if (m.kind === "note") {
+    const [x, y] = m.points[0];
+    return (
+      <Label x={x} y={y} onClick={pick}>
+        <Tag fill="#fef9c3" stroke={m.color} strokeWidth={sw(1.5)} cornerRadius={sw(3)} />
+        <Text text={m.text || ""} fontSize={sw(14)} padding={sw(5)} fill="#1f2937" />
+      </Label>
+    );
+  }
+  return <MarkupPicture m={m} box={box} sw={sw} selected={selected} onPick={onPick} />;
+}
+
+/** A picture markup: its data URL is loaded once, then drawn in its box. */
+function MarkupPicture({ m, box, sw, selected, onPick }: {
+  m: SheetMarkup; box: { x: number; y: number; w: number; h: number }; sw: (px: number) => number; selected: boolean; onPick: () => void;
+}) {
+  const [img, setImg] = useState<HTMLImageElement | null>(null);
+  useEffect(() => {
+    if (!m.data) return;
+    const i = new window.Image();
+    i.onload = () => setImg(i);
+    i.src = m.data;
+    return () => { i.onload = null; };
+  }, [m.data]);
+  return (
+    <Group>
+      {img && <KImage image={img} x={box.x} y={box.y} width={box.w} height={box.h} onClick={(e) => { e.cancelBubble = true; onPick(); }} />}
+      {selected && <Rect x={box.x - sw(5)} y={box.y - sw(5)} width={box.w + sw(10)} height={box.h + sw(10)} stroke="#2563eb"
+        dash={[sw(6), sw(4)]} strokeWidth={sw(1.5)} listening={false} />}
+    </Group>
   );
 }

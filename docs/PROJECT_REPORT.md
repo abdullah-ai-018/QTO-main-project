@@ -489,3 +489,56 @@ finish date is set once the trade list and its order are agreed.
 - Type check: `docker compose exec frontend npx tsc --noEmit`.
 - Branches: `abdullah` (work); `dev` and `main` kept at the same commit, moved by fast-forward.
 - Full steps: `docs/SETUP.md`.
+
+---
+
+## 14. API status: endpoints the screens do not use
+
+The backend has 71 routes (66 API endpoints plus health, the API docs and the schema). The list below was made by
+comparing every route with the paths the frontend calls, then calling the read-only ones on the demo project
+(2026-11-30). Nothing was changed by these checks.
+
+### 14.1 Called and working (tested, HTTP 200)
+
+| Endpoint | What it returns | Used by the screens |
+|---|---|---|
+| GET /health | Service is up | No (for monitoring) |
+| GET /projects/{id}/ai/cost | Total AI spend: $0.32 across 27 runs on the demo project | No (no screen shows it yet) |
+| GET /projects/{id}/ai/runs | AI run history | No |
+| GET /projects/{id}/assistant/start | Chatbot greeting and suggestions | Yes (chatbot) |
+| GET /projects/{id}/document-context/search?q= | Search in the saved page text | No (the search box uses /projects/{id}/search) |
+| GET /projects/{id}/export.csv | CSV of the takeoff | No (the screen offers Excel and PDF only) |
+| GET /sheets/{id}/document-context | Saved context of one sheet | No |
+| GET /files/{id}/document-context | Saved context of one PDF | No |
+| GET /projects/{id}/document-context | Saved context of all PDFs (processing overlay) | Yes |
+| GET /projects/{id}/training/stats | Counts for training data | Yes (training panel) |
+| GET /projects/{id}/summary | Totals per wall type | Yes (summary table) |
+| GET /sheets/{id}/items | Items on one sheet | Yes |
+
+### 14.2 Exists in the code, no screen calls it (not tested with a call)
+
+| Endpoint | What it would do | Status and note |
+|---|---|---|
+| GET /ai/runs/{run_id} | Read one AI run | Unused |
+| PATCH /projects/{id}/wall-tags/{tag}/color | Change the colour of a wall type | Unused: colours are now picked in the wall picker |
+| POST /sheets/{id}/wall-workflow/rescan | Search a floor plan for tags again | Unused: the screen has no rescan button |
+| POST /sheets/{id}/walls/{wall_id}/review | Accept or reject one marked tag | Unused: the review panel only displays marks |
+| POST /files/{id}/document-context/retry | Index the saved text of a PDF again | Unused: the retry button in the chatbot is for chat errors |
+| POST /sheets/{id}/detect-rooms | Find rooms on a sheet | Unused; room detection is not part of the current workflow |
+| POST /ai/runs/{run_id}/apply-rooms | Apply the rooms found | Unused, with the room detection above |
+| GET /docs, /redoc, /openapi.json | API documentation for developers | Developer tools |
+
+### 14.3 Older pipeline steps that still exist
+
+- `wall_choice.py` and `wall_judge.py` call Gemini for wall annotation and judging. They belong to the older wall
+  pipeline. The current analysis (Jev for pages and tags, code for legends and marks) does not need them for the
+  Queens result. They run only where the older path is still switched on.
+- Gemini annotation in `wall_pipeline_providers.py` is part of the same older path.
+
+### 14.4 What to decide
+
+1. Keep the unused endpoints for later, or remove them to keep the code smaller. Recommendation: keep the read-only
+   ones (they are cheap and useful for an admin view) and remove or hide the room detection and the old annotation path
+   after the other trades are planned.
+2. Show the AI cost on the project page (the endpoint already works).
+3. Offer CSV next to Excel and PDF, if the estimating software needs it.

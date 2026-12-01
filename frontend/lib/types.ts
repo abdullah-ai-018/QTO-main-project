@@ -226,6 +226,18 @@ export interface WallTrace {
   length_ft: number;
 }
 
+/** A markup drawn on a plan: a pen line, a highlight, a note or a picture. It has no quantity. */
+export interface SheetMarkup {
+  id: string;
+  sheet_id: string;
+  kind: "pen" | "highlight" | "note" | "image";
+  points: Point[];
+  color: string;
+  text?: string | null;
+  data?: string | null;
+  created_at: string;
+}
+
 export interface TakeoffItem {
   id: string;
   sheet_id: string;

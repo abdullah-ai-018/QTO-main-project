@@ -883,7 +883,7 @@ button.primary:active:not(:disabled) { transform: translateY(1px); }
 
 /* The tool ribbon: every tool in one line under the top bar. Groups are labelled; on a narrow screen the ribbon scrolls
    sideways so the sheet keeps its room. */
-.viewer-shell { grid-template-rows: auto auto 1fr auto; }
+.viewer-shell { grid-template-rows: auto auto auto 1fr auto; }
 .ribbon { display: flex; align-items: stretch; gap: 0; padding: 4px 8px; background: var(--surface);
   border-bottom: 1px solid var(--rule); overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; min-width: 0; }
 .rib-group { display: flex; flex-direction: column; align-items: center; justify-content: space-between; flex: none;
@@ -944,3 +944,59 @@ button.primary:active:not(:disabled) { transform: translateY(1px); }
 .vp-card { text-align: left; justify-items: stretch; width: min(420px, 100%); }
 .vp-input { height: 40px; font-size: 15px; }
 .vp-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* Open plans as tabs under the top bar: one line, scrolls sideways when there are many. */
+.sheet-tabs { display: flex; align-items: flex-start; gap: 4px; padding: 0 8px; background: var(--sunken); border-bottom: 1px solid var(--rule); overflow-x: auto; scrollbar-width: thin; min-height: 32px; }
+.sheet-tab { display: flex; align-items: center; flex: none; max-width: 220px; height: 26px; border: 1px solid var(--rule); border-top: 0; border-radius: 0 0 6px 6px; background: var(--surface); }
+.sheet-tab a { display: block; padding: 0 8px 0 10px; font-size: 12px; font-weight: 600; color: var(--graphite); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 180px; line-height: 28px; text-decoration: none; }
+.sheet-tab a:hover { color: var(--ink); text-decoration: none; }
+.sheet-tab.on { background: var(--mark-wash); border-color: #d9a91c; }
+.sheet-tab.on a { color: var(--ink); }
+.sheet-tab-x { width: 22px; height: 22px; margin-right: 3px; flex: none; display: grid; place-items: center; border: 0; border-radius: 5px; background: transparent; color: var(--graphite); cursor: pointer; padding: 0; }
+.sheet-tab-x:hover { background: var(--danger-wash); color: var(--danger); }
+:root[data-theme="dark"] .sheet-tab { background: #151515; }
+:root[data-theme="dark"] .sheet-tab.on { background: #2b230b; border-color: #d4a017; }
+
+/* The menu row of the viewer: one tab per menu (Protake, Home, Page, Tools, View, Estimating, Lists, Templates,
+   Settings, Reports, Help, Plugins). The ribbon of the open menu sits under it. Scrolls sideways when narrow. */
+.vt-tabs { display: flex; align-items: flex-end; gap: 2px; flex: 1 1 auto; min-width: 0; height: 100%; overflow-x: auto; scrollbar-width: none; }
+.vt-tabs::-webkit-scrollbar { display: none; }
+.vt-tab { flex: none; height: 30px; padding: 0 10px; border: 0; border-radius: 6px 6px 0 0; background: transparent; color: #e9f1f8;
+  font: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.vt-tab:hover { background: rgba(255,255,255,.16); }
+.vt-tab[aria-selected="true"] { background: var(--surface); color: var(--ink); }
+.vt-search { display: flex; align-items: center; gap: 6px; flex: none; height: 28px; padding: 0 8px; border-radius: 6px; background: rgba(255,255,255,.14); color: #fff; }
+.vt-search svg { stroke: #fff; flex: none; }
+.vt-search input { width: 130px; border: 0; outline: none; background: transparent; color: #fff; font: inherit; font-size: 12.5px; }
+.vt-search input::placeholder { color: #c9dbea; }
+.overlay-list { display: grid; gap: 6px; max-height: 45vh; overflow: auto; }
+
+/* Printing the plan: the menus and panels are left out, the sheet itself is printed. */
+@media print {
+  .viewer-toolbar, .ribbon, .sheet-tabs, .toolrail, .side, .side-open, .statusbar, .gallery, .hud, .zoompct,
+  .banner, .toast-info, .toast-error { display: none !important; }
+  .viewer-shell, .viewer-body { display: block !important; height: auto !important; }
+  .canvas-wrap { height: auto !important; }
+}
+
+/* ---- Side panel: every value fits the panel. The panel is wide enough for the calculations, and long text wraps
+   inside its own column instead of running past the edge (which hid the right-hand values). ---- */
+@media (min-width: 901px) {
+  .side { width: clamp(320px, 25vw, 380px); }
+}
+.side { min-width: 0; overflow-x: hidden; }
+.side-body { min-width: 0; overflow-wrap: anywhere; }
+.side-body * { min-width: 0; }
+.tk-calc { margin-top: 4px; }
+.tk-calc > summary { cursor: pointer; color: var(--graphite); }
+.tk-calc > ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 6px; }
+.tk-calc > ul > li { display: grid; grid-template-columns: minmax(64px, 30%) minmax(0, 1fr); gap: 8px; align-items: start;
+  font-size: var(--t-xs); line-height: 1.4; }
+.tk-calc > ul > li > b { font-weight: 600; color: var(--graphite); overflow-wrap: anywhere; }
+.tk-calc > ul > li > span { overflow-wrap: anywhere; word-break: break-word; }
+.tk-mats li { flex-wrap: wrap; }
+.tk-mats li b { flex: 1 1 60%; text-align: right; }
+.tk-pick { white-space: normal; text-align: left; overflow-wrap: anywhere; line-height: 1.35; }
+.tk-run-head { min-width: 0; }
+.tk-run-head .tk-pick { flex: 1 1 auto; }
+.tk-all, .tk-same, .tk-total { overflow-wrap: anywhere; }

@@ -6,8 +6,8 @@ def _lines(*texts):
 
 
 def test_a_printed_floor_plan_title_makes_a_floor_plan_even_with_a_legend_on_the_sheet():
-    result = classify_page_from_text(_lines("SECOND FLOOR CONSTRUCTION PLAN", "CONSTRUCTION PLAN LEGEND",
-                                            "NEW PARTITION TYPE TAG", "GENERAL NOTES", "1/8\" = 1'-0\""))
+    result = classify_page_from_text(_lines("SECOND FLOOR CONSTRUCTION PLAN", "1/8\" = 1'-0\"",
+                                            "CONSTRUCTION PLAN LEGEND", "NEW PARTITION TYPE TAG", "GENERAL NOTES"))
     assert result["kind"] == "floor_plan" and result["has_wall_types"] is False
     assert result["evidence"]["source"] == "page_text"
 
@@ -34,8 +34,8 @@ def test_a_page_listing_bare_wall_tags_is_left_to_jev_because_callout_heavy_page
 
 
 def test_a_finish_plan_with_a_finish_key_is_a_floor_plan_but_not_wall_information():
-    result = classify_page_from_text(_lines("FIRST FLOOR FINISH PLAN", "PT-1 PAINT GYPSUM BOARD", "PT-2 PAINT GWB",
-                                            "WC-1 WALL COVERING GYPSUM BOARD", "NOTES"))
+    result = classify_page_from_text(_lines("FIRST FLOOR FINISH PLAN", "SCALE: 1/8\" = 1'-0\"", "PT-1 PAINT GYPSUM BOARD",
+                                            "PT-2 PAINT GWB", "WC-1 WALL COVERING GYPSUM BOARD", "NOTES"))
     assert result["kind"] == "floor_plan" and result["has_wall_types"] is False
 
 
@@ -45,3 +45,43 @@ def test_a_partition_detail_title_makes_a_wall_information_page_but_a_finish_sch
     finish = classify_page_from_text(_lines("FINISH SCHEDULE", "PT-1 PAINT GYPSUM BOARD", "PT-2 PAINT GWB",
                                             "WC-1 GYPSUM BOARD", "NOTES"))
     assert finish["kind"] == "other" and finish["has_wall_types"] is False
+
+
+SCALE = "SCALE: 1/8" + chr(34) + " = 1" + chr(39) + "-0" + chr(34)
+
+
+def test_a_plan_named_in_a_note_is_not_a_drawing_title():
+    """Real failures: "SHOWN IN ROOF PLAN" on a details sheet, "REFER TO FINISH PLAN" and a title block that lists
+    "PROPOSED FLOOR PLAN," on a notes sheet. None is a drawing, so the text does not call the page a floor plan."""
+    for mention in ("SHOWN IN ROOF PLAN", "PROPOSED FLOOR PLAN,", "SEE FLOOR FINISH PLAN", "AS PER FIRST FLOOR PLAN"):
+        assert classify_page_from_text(_lines(mention, "NOTES", "A", "B", "C", SCALE)) is None, mention
+
+
+def test_roof_and_other_trade_plans_are_left_to_jev_even_with_a_scale():
+    assert classify_page_from_text(_lines("PROPOSED ROOF PLAN", SCALE, "A", "B", "C")) is None
+    assert classify_page_from_text(_lines("1ST FLOOR FRAMING PLAN", SCALE, "A", "B", "C")) is None
+    # A floor plan on a mechanical or electrical sheet is that trade's plan, not the wall plan: Jev looks at it.
+    for number in ("M1.2", "E1.2", "P-101", "S2.1"):
+        assert classify_page_from_text(_lines("FIRST FLOOR PLAN", SCALE, "A", "B", "C"), number=number) is None, number
+    assert classify_page_from_text(_lines("FIRST FLOOR PLAN", SCALE, "A", "B", "C"), number="A-1.0")["kind"] == "floor_plan"
+    assert classify_page_from_text(_lines("FIRST FLOOR PLAN", SCALE, "A", "B", "C"), number="Page 4")["kind"] == "floor_plan"
+
+
+def test_a_plan_title_without_a_scale_beside_it_needs_a_plan_sheet_and_a_scale_printed_on_the_page():
+    no_scale = _lines("1ST FLOOR PLAN", "A", "B", "C", "D")
+    assert classify_page_from_text(no_scale, title="FIRST FLOOR PLAN") is None  # no scale printed: it cannot be measured
+    far = _lines("1ST FLOOR PLAN", "A", "B", "C", "D", "E", "F", "G", "H", SCALE)  # a scale on the page, not beside the title
+    assert classify_page_from_text(far) is None
+    assert classify_page_from_text(far, title="DOOR SILL DETAIL") is None
+    assert classify_page_from_text(far, title="PLAN KEY NOTES") is None
+    assert classify_page_from_text(far, title="FIRST FLOOR PLAN")["kind"] == "floor_plan"
+
+
+def test_an_enlarged_plan_with_its_scale_is_a_floor_plan_even_on_a_details_sheet():
+    result = classify_page_from_text(_lines("1 SPARK PARK ENLARGED PLAN", SCALE, "A", "B", "C"), title="SPARK PARK HUB DETAILS")
+    assert result["kind"] == "floor_plan"
+
+
+def test_a_lone_partition_word_in_a_note_does_not_make_a_wall_information_page():
+    assert classify_page_from_text(_lines("ALL PARTITIONS SHALL BE BRACED TO THE DECK ABOVE", "SEE DETAILS FOR PARTITION SUPPORT",
+                                          "A", "B", "C")) is None

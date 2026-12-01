@@ -40,6 +40,10 @@ export default function ProjectsPage() {
   const [form, setForm] = useState({ name: "", client: "", address: "", bid_due_date: "" });
   const [error, setError] = useState("");
   const [showForm, setShowForm] = useState(false);
+  // The viewer's Protake menu (New project) opens this page with the new-project form already open.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("new") === "1") setShowForm(true);
+  }, []);
   const [busy, setBusy] = useState(false);
   const [team, setTeam] = useState<{ email: string; password: string }[]>([]);
   const [q, setQ] = useState("");

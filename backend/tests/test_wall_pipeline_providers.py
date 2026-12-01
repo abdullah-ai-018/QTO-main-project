@@ -5,6 +5,9 @@ from PIL import Image
 from app.services.ai import llm, vision_providers as vp, wall_pipeline_providers as wp
 
 
+HEADING = {"text": "WALL TYPES", "box": [20, 0, 200, 14]}  # a legend page prints its heading; a bare tag counts only beside it
+
+
 def test_jev_classifies_and_extraction_keeps_every_tag_without_a_probability_filter(monkeypatch):
     def post(who, url, headers, body):
         assert who == "Jev"
@@ -23,6 +26,7 @@ def test_jev_classifies_and_extraction_keeps_every_tag_without_a_probability_fil
     image = Image.new("RGB", (800, 600), "white")
     source = "A2 Wall Type: Partition Wall; Thickness: 150 mm; Gypsum Board"
     lines = [{"text": source, "box": [20, 20, 400, 45]}, {"text": "X1", "box": [20, 160, 40, 177]}]
+    lines.append(HEADING)
     classification, usage = wp.classify_page(image, lines, 4)
     assert classification["kind"] == "wall_schedule" and classification["has_wall_types"] is True
     assert usage == {"calls": 1, "input_tokens": 150, "output_tokens": 0, "model": "jev-1.14.0"}
@@ -41,6 +45,7 @@ def test_digit_first_and_short_legend_tags_are_all_extracted():
     rows = ["1A 5/8\" GWB ON 3-5/8\" METAL STUDS", "7A", "5E", "GL1 GLASS OFFICEFRONT SYSTEM WITH DOOR",
             "PW PRIVACY WALL BY FURNITURE VENDOR", "FL-1", "LTB. 1 PARAPET (TERRACE, ROOF)", "WT-10"]
     lines = [{"text": text, "box": [20, 30 + 60 * i, 330, 45 + 60 * i]} for i, text in enumerate(rows)]
+    lines.append(HEADING)
     records, usage = wp.extract_wall_types(Image.new("RGB", (800, 600), "white"), lines, 3)
     assert [record["tag"] for record in records] == ["1A", "7A", "5E", "GL1", "PW", "FL-1", "LTB. 1", "WT-10"]
     assert usage["calls"] == 0
@@ -49,6 +54,7 @@ def test_digit_first_and_short_legend_tags_are_all_extracted():
 def test_sheet_numbers_and_window_rows_are_not_extracted_as_tags():
     rows = ["A-202 BUILDING ELEVATION - EAST", "LP-101 LIGHTING SCHEDULES", "R-21 BATT INSULATION", "WT-8"]
     lines = [{"text": text, "box": [20, 30 + 60 * i, 330, 45 + 60 * i]} for i, text in enumerate(rows)]
+    lines.append(HEADING)
     records, _ = wp.extract_wall_types(Image.new("RGB", (800, 600), "white"), lines, 2)
     assert [record["tag"] for record in records] == ["WT-8"]
 
@@ -259,6 +265,7 @@ def test_door_and_window_tag_families_are_not_wall_tags_unless_a_wall_material_i
     rows = ["D6B", "D4 DOOR", "DF1", "W1", "W3A", "MAX. 24", "2A 5/8\" GWB ON METAL STUDS",
             "W7 GYPSUM BOARD ON METAL STUDS", "6B"]
     lines = [{"text": text, "box": [20, 30 + 60 * i, 330, 45 + 60 * i]} for i, text in enumerate(rows)]
+    lines.append(HEADING)
     records, _ = wp.extract_wall_types(Image.new("RGB", (800, 600), "white"), lines, 2)
     assert [record["tag"] for record in records] == ["2A", "W7", "6B"]
 
@@ -269,8 +276,87 @@ def test_pages_jev_did_not_flag_keep_only_tags_with_a_printed_specification():
     image = Image.new("RGB", (800, 600), "white")
     flagged, _ = wp.extract_wall_types(image, lines, 26)
     unflagged, usage = wp.extract_wall_types(image, lines, 26, specified_only=True)
-    assert {record["tag"] for record in flagged} >= {"2A", "9A"}
+    assert {record["tag"] for record in flagged} == {"2A"}  # "9A DETAIL CALLOUT" names no wall: it is not a wall type
     assert [record["tag"] for record in unflagged] == ["2A"] and not usage.get("extraction_warning")
     assert wp.extract_wall_types(image, [], 26, specified_only=True)[0] == []
     with pytest.raises(llm.AIError, match="no readable PDF text"):
         wp.extract_wall_types(image, [], 26)
+
+
+def _rows(*texts):
+    return [{"text": text, "box": [20, 30 + 60 * i, 330, 45 + 60 * i]} for i, text in enumerate(texts)]
+
+
+BLANK = Image.new("RGB", (800, 600), "white")
+
+
+def test_sheet_references_phone_lines_and_finish_codes_are_not_wall_types():
+    """Real rows of the Spark Lake Grove set: drawing references, a contact block, finish and fixture codes, a code citation."""
+    lines = _rows("A-6.2 18 13'-3\"", "A-7.0", "A117.1 - 2009 PER CHAPTER 11", "R11.4 CONTINUOUS INSULATION", "S3.1 Checked By: MDB",
+                  "FAX. 201.896.9469 email@gkanda.biz", "TEL. 201.896.0333", "MT-03 EIFS-02 EIFS-06", "PS-01 CLEAR ANODIZED",
+                  "SL-01 HOSE BIBB, TYP.", "MW-2 WALL SCONCE,", "2X BLOCKING AROUND ALL", "2B (UNPROTECTED) DR. DOOR",
+                  "A1 202", "WT-8 5/8\" GWB ON METAL STUDS")
+    for specified_only in (False, True):
+        records, _ = wp.extract_wall_types(BLANK, lines, 1, specified_only=specified_only)
+        assert [record["tag"] for record in records] == ["WT-8"], specified_only
+
+
+def test_at_signs_in_construction_text_are_not_contact_lines():
+    lines = _rows("1A 3-5/8\" METAL STUDS @ 16\" O.C. w/ 5/8\" GWB", "2B CMU WALL @ TUNNEL")
+    records, _ = wp.extract_wall_types(BLANK, lines, 1)
+    assert [record["tag"] for record in records] == ["1A", "2B"]
+
+
+def _letter_legend():
+    """A lettered partition legend as drawn on the Spark Lake Grove set: a big letter with its description beside it,
+    a notes column further right, a callout number and a grid bubble elsewhere on the page."""
+    def at(text, x, y, w=200, h=21):
+        return {"text": text, "box": [x, y, x + w, y + h]}
+    return [
+        at("PARTITION TYPES", 360, 3409, 349, 39),
+        at("A", 328, 3141, 28, 42), at("8\" CMU BLOCK WALL", 376, 3136), at("W/ 7/8\" HAT CHANNELS", 377, 3162),
+        at("B", 972, 3140, 28, 42), at("CMU WALL W/ METAL STUD FUR OUT", 1021, 3134), at("NO INSULATION", 1020, 3181),
+        at("C", 1678, 3142, 27, 40), at("8\" CMU FURRED OUT w/ 3-5/8\" METAL STUD w/ GYP. BD.", 1725, 3134),
+        at("D", 2408, 3141, 27, 40), at("8\" CMU WALL (NON-RATED)", 2456, 3134),
+        at("21. MILLWORK COUNTER SEATING - REFER TO SHEET A-8.0.", 4143, 3136, 650),
+        at("2", 330, 2500, 20, 30), at("8\" CONCRETE MASONRY UNITS", 380, 2500),  # a numbered callout of a detail above
+        at("D", 120, 1200, 30, 40), at("8\" CMU WALL AT GRID", 170, 1200),          # a grid bubble far above the legend
+    ]
+
+
+def test_a_lettered_partition_legend_is_read_beside_its_heading():
+    records, _ = wp.extract_wall_types(BLANK, _letter_legend(), 4)
+    tags = {record["tag"]: record for record in records}
+    assert set(tags) == {"A", "B", "C", "D"}                       # not the callout "2", not the far grid letter
+    assert tags["A"]["category"] == "masonry (CMU) wall"
+    assert tags["C"]["category"].startswith("mixed construction")  # CMU furred out with studs and gypsum
+    assert "MILLWORK" not in tags["D"]["description"]              # the notes column is not part of the description
+
+
+def test_single_letters_are_not_wall_types_on_a_page_without_a_partition_types_heading():
+    legend = [line for line in _letter_legend() if "PARTITION" not in line["text"]]
+    records, _ = wp.extract_wall_types(BLANK, legend, 4)
+    assert not {"A", "B", "C", "D"} & {record["tag"] for record in records}
+
+
+def test_bare_finish_codes_on_a_page_without_a_wall_types_heading_are_not_wall_types():
+    """Real rows of the Spark exterior elevations: "MT-03", "PC-01", "PS-01" stand alone beside material tags."""
+    lines = _rows("MT-03", "PC-01", "PS-01", "SL-01", "MW-1")
+    records, _ = wp.extract_wall_types(BLANK, lines, 11)
+    assert records == []
+    records, _ = wp.extract_wall_types(BLANK, [*lines, HEADING], 11)  # beside a wall types heading they stay, flagged
+    assert {record["tag"] for record in records} == {"MT-03", "PC-01", "PS-01", "SL-01", "MW-1"}
+    assert all(record["requires_review"] for record in records)
+
+
+def test_numbered_keynotes_of_a_detail_page_are_not_wall_types_unless_the_row_says_rated_or_partition():
+    def row(number, text, y):  # a tag cell with its description to the right, as in a legend
+        return [{"text": number, "box": [20, y, 40, y + 17]}, {"text": text, "box": [60, y, 520, y + 17]}]
+
+    lines = [*row("1", "T.O. MAT WASHER LED STRIP FIXTURE, 2\" RIGID INSULATION OVER 8\" CMU BLOCK WALL", 40),
+             *row("11", "2 1/2\" METAL STUDS 0.050\" ALUMINUM COPING", 120),
+             *row("2", "2 HOUR RATED PARTITION w/ 5/8\" TYPE X GWB", 200)]
+    on_unflagged_page, _ = wp.extract_wall_types(BLANK, lines, 16, specified_only=True)
+    assert [record["tag"] for record in on_unflagged_page] == ["2"]
+    on_legend_page, _ = wp.extract_wall_types(BLANK, [*lines, HEADING], 16)  # on a wall types page the wording decides
+    assert {record["tag"] for record in on_legend_page} >= {"2", "1"}
