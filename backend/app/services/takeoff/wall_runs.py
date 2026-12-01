@@ -105,17 +105,35 @@ def apply_build_to_condition(condition: Classification, build: dict, who: str, w
     condition.drywall_proof = {**(condition.drywall_proof or {}), "manual": True, "by": who, "at": when}
 
 
+def refresh_from_legend(condition: Classification, entry: dict, description: str) -> None:
+    """The legend is read again (better, or from a corrected PDF): a wall type made from an earlier reading takes the new
+    text, the drywall decision and the layers and sides the legend gives. Nothing the estimator chose is touched: a type
+    with its own materials, one added by hand, or one whose drywall scope was decided by someone is left as it is."""
+    if (not description or condition.source != "ai" or condition.build is not None
+            or (condition.drywall_proof or {}).get("source") != "wall legend"):
+        return
+    if " ".join((condition.notes or "").split()) == description[:2000]:
+        return
+    defaults = condition_defaults(entry)
+    condition.notes = description[:2000]
+    condition.name = f"{condition.tag} - {description[:80]}"[:200]
+    condition.layers, condition.sides = defaults["layers"], defaults["sides"]
+    condition.include_framing, condition.is_drywall = defaults["include_framing"], defaults["is_drywall"]
+    condition.drywall_proof = {"source": "wall legend", "category": defaults["category"], "text": description[:300]}
+
+
 def ensure_condition(db: Session, project_id: str, entry: dict, color: str | None,
                      source: str = "ai") -> Classification:
     """The takeoff condition for a legend wall type: created once, with its colour remembered for the project."""
     tag = str(entry["tag"]).strip()
     condition = find_condition(db, project_id, tag)
+    description = " ".join(str(entry.get("description") or "").split())
     if condition is not None:
         if color and color.lower() != condition.color.lower():
             condition.color = color
+        refresh_from_legend(condition, entry, description)
         return condition
     defaults = condition_defaults(entry)
-    description = " ".join(str(entry.get("description") or "").split())
     condition = Classification(
         project_id=project_id, name=(f"{tag} - {description[:80]}" if description else tag)[:200], kind="linear",
         color=color or next_color(db, project_id), tag=tag[:30], notes=description[:2000], source=source,

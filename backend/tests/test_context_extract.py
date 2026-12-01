@@ -364,3 +364,43 @@ def test_a_dimension_longer_than_one_storey_is_not_taken_as_a_floor_height():
 
     heights = [(e["metadata"]["from_level"], e["value"]) for e in payload["entities"] if e["kind"] == "floor_height"]
     assert heights == [("2ND FL.", "10'-0\"")]
+
+
+# ---- heights worked out from the printed levels of a section ----
+
+def _lines_at(*rows):
+    return [{"text": text, "box": [x, y, x + w, y + 29]} for text, x, y, w in rows]
+
+
+def test_floor_to_deck_and_to_ceiling_are_worked_out_from_the_printed_levels():
+    """Real section of a one-storey building (A-210): T.O. SLAB 71'-8", B.O. CEILING 79'-8", B.O. STEEL 80'-7 1/2", with
+    the value printed just under each label. The drawing prints the ceiling height (8'-0") but never the deck height."""
+    from app.services.context.extract import _level_heights
+
+    lines = _lines_at(("T.O. SLAB", 2276, 2444, 126), ("71' - 8\"", 2321, 2471, 81),
+                      ("B.O. CEILING", 2237, 1844, 165), ("79' - 8\"", 2321, 1872, 81),
+                      ("T.O. SLAB", 4551, 2444, 125), ("71' - 8\"", 4596, 2471, 81),
+                      ("B.O. STEEL", 4533, 1772, 143), ("80' - 7 1/2\"", 4552, 1800, 125))
+    found = {(entity["metadata"]["label"], entity["value"]) for entity in _level_heights(lines)}
+    assert found == {("floor to ceiling", "8'-0\""), ("floor to deck", "8'-11 1/2\"")}
+    entity = [e for e in _level_heights(lines) if e["value"] == "8'-11 1/2\""][0]
+    assert entity["kind"] == "computed_height" and entity["metadata"]["computed"] is True
+    assert "80' - 7 1/2\"" in entity["metadata"]["line"] and "71' - 8\"" in entity["metadata"]["line"]
+
+
+def test_level_marks_in_decimal_feet_a_tall_building_and_titles_are_handled():
+    from app.services.context.extract import _level_heights, _level_marks
+
+    decimal = _lines_at(("T.O. SLAB EL. 71.65'", 100, 100, 300), ("U/S DECK EL. 80.40'", 100, 400, 300))
+    assert [e["value"] for e in _level_heights(decimal)] == ["8'-9\""]
+    storeys = _lines_at(("FIN. FLR. EL. 100'-0\"", 100, 100, 300), ("FIN. FLR. EL. 112'-6\"", 100, 500, 300),
+                        ("B.O. DECK EL. 124'-0\"", 100, 900, 300))
+    assert [e["value"] for e in _level_heights(storeys)] == ["11'-6\""]  # paired with the nearest floor under it
+    assert _level_marks(_lines_at(("FLOOR PLAN 1/2\" = 1'-0\"", 100, 100, 300))) == []  # a drawing title is not a level
+    assert _level_heights(_lines_at(("T.O. SLAB 71'-8\"", 100, 100, 200), ("B.O. CEILING 72'-0\"", 100, 300, 200))) == []  # 4 in: not a room
+
+
+def test_a_level_without_a_printed_elevation_gives_nothing():
+    from app.services.context.extract import _level_heights
+
+    assert _level_heights(_lines_at(("T.O. SLAB", 100, 100, 120), ("B.O. STEEL", 100, 400, 120))) == []

@@ -85,3 +85,17 @@ def test_an_enlarged_plan_with_its_scale_is_a_floor_plan_even_on_a_details_sheet
 def test_a_lone_partition_word_in_a_note_does_not_make_a_wall_information_page():
     assert classify_page_from_text(_lines("ALL PARTITIONS SHALL BE BRACED TO THE DECK ABOVE", "SEE DETAILS FOR PARTITION SUPPORT",
                                           "A", "B", "C")) is None
+
+
+def test_a_floor_plan_with_no_printed_scale_is_not_a_floor_plan_whoever_decided_it():
+    """Real case: pages 49, 52 and 57 of a PDF were called floor plans by the model with no scale printed on them."""
+    from app.services.ai.local_page_kind import require_printed_scale
+
+    jev = {"kind": "floor_plan", "has_wall_types": True, "confidence": .9, "reason": "A plan.", "evidence": {}}
+    no_scale = _lines("PLAN", "A", "B", "C", "D")
+    result = require_printed_scale(jev, no_scale)
+    assert result["kind"] == "other" and result["has_wall_types"] is False and "scale" in result["reason"]
+    assert result["evidence"]["was"] == "floor_plan"
+    assert require_printed_scale(jev, _lines("PLAN", SCALE, "B", "C", "D"))["kind"] == "floor_plan"
+    assert require_printed_scale(jev, _lines("PLAN"))["kind"] == "floor_plan"      # almost no text (a picture): left alone
+    assert require_printed_scale({"kind": "detail"}, no_scale) == {"kind": "detail"}

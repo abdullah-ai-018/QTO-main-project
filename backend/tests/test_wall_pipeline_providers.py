@@ -360,3 +360,17 @@ def test_numbered_keynotes_of_a_detail_page_are_not_wall_types_unless_the_row_sa
     assert [record["tag"] for record in on_unflagged_page] == ["2"]
     on_legend_page, _ = wp.extract_wall_types(BLANK, [*lines, HEADING], 16)  # on a wall types page the wording decides
     assert {record["tag"] for record in on_legend_page} >= {"2", "1"}
+
+
+def test_a_detail_title_with_its_scale_is_not_a_wall_type():
+    """Real rows of a door details sheet: "H1 HEAD DETAIL AT CMU WALL" printed with the detail's scale."""
+    lines = _rows('H1 HEAD DETAIL AT CMU WALL 3" = 1' + "'" + '-0"', 'J2 JAMB DETAIL AT CMU WALL 3" = 1' + "'" + '-0"',
+                  'A3 3 5/8" METAL STUD W/ (1) LAYER 5/8" TYPE X GWB')
+    records, _ = wp.extract_wall_types(BLANK, lines, 30)
+    assert [record["tag"] for record in records] == ["A3"]
+
+
+def test_a_specification_sentence_is_not_a_wall_type():
+    lines = _rows("MASONRY UNITS SHALL BE TYPE N-1 MEDIUM WEIGHT", 'A3 3 5/8" METAL STUD W/ (1) LAYER 5/8" TYPE X GWB')
+    records, _ = wp.extract_wall_types(BLANK, [*lines, HEADING], 35)
+    assert [record["tag"] for record in records] == ["A3"]

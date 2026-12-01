@@ -213,3 +213,12 @@ def test_a_single_letter_tag_is_marked_only_where_it_is_printed_alone_and_jev_fi
     found, usage = tl.locate_tags(IMAGE, lines, [{"tag": "A"}], "text")
     assert sorted(item["evidence"]["line_box"][0] for item in found) == [200, 400]  # never "A ROOM" or "RM A"
     assert all(item["requires_review"] for item in found)  # 0.7 is below the confirmed level
+
+
+def test_a_number_over_a_sheet_number_is_a_detail_bubble_not_a_wall_tag(monkeypatch):
+    """Real marks of a plan: the "1" of a section bubble ("1" over "A-302") was marked as wall type 1."""
+    monkeypatch.setattr(vp, "ask_jev", jev(.9))
+    lines = [line("1", 200, 200, 10), line("A-302", 190, 214, 40), line("1", 500, 300, 10), line("A-210", 495, 360, 40)]
+    found, usage = tl.locate_tags(IMAGE, lines, [{"tag": "1"}], "text")
+    assert [item["evidence"]["line_box"][0] for item in found] == [500]  # the second is far from its sheet number
+    assert usage["coverage"]["excluded"]["detail_references"] == 1

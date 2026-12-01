@@ -157,3 +157,43 @@ def test_without_a_gemini_key_every_page_goes_to_jev(monkeypatch):
     monkeypatch.setattr(ww, "configured", lambda name=None: name != "gemini")
     ww._classify_chunk(None, None, FakeProvider(), _chunk(Sheet("a", 0)), {"a": plan_page()})
     assert seen == ["jev"]
+
+
+# ---- one page with no text must not stop the whole PDF ----
+
+class Db:
+    def __init__(self):
+        self.commits = 0
+
+    def commit(self):
+        self.commits += 1
+
+
+class Page:
+    def __init__(self, has_wall_types):
+        self.classification = {"kind": "detail", "has_wall_types": has_wall_types}
+        self.wall_types, self.catalog_stage, self.catalog_warning = None, "wall_information", None
+
+
+class NeverAsked:
+    def extract_wall_types(self, *args, **kwargs):
+        raise AssertionError("a page with no text has nothing to extract")
+
+
+def test_a_wall_types_page_with_no_text_is_warned_about_and_the_pdf_goes_on():
+    """Real failure (page 63 of a plumbing detail sheet, flagged by Jev, text drawn as lines): "no readable PDF text"
+    stopped the whole run, so no page was marked."""
+    from app.services.ai import wall_workflow as ww
+
+    db, page = Db(), Page(True)
+    ww._read_page_types(db, None, NeverAsked(), None, Sheet("s", 62), page, [])
+    assert page.wall_types == [] and page.catalog_stage == "ready" and page.catalog_warning == ww.NO_TEXT_WARNING
+    assert db.commits == 1
+
+
+def test_a_page_with_no_text_that_was_not_flagged_has_no_warning():
+    from app.services.ai import wall_workflow as ww
+
+    page = Page(False)
+    ww._read_page_types(Db(), None, NeverAsked(), None, Sheet("s", 5), page, [])
+    assert page.wall_types == [] and page.catalog_stage == "ready" and page.catalog_warning is None

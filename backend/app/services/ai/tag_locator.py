@@ -59,6 +59,16 @@ def _numeric_callout(text: str, tag: str) -> bool:
     return bool(found) and wp.tag_key(found.group(1)) == wp.tag_key(tag)
 
 
+def _detail_bubble(box: Box, lines: list[dict]) -> bool:
+    """A number printed over (or under) a sheet number is a detail or section reference ("3" over "A-302")."""
+    height = max(box[3] - box[1], 1)
+    center = (box[0] + box[2]) / 2
+    return any(wp.SHEET_NUMBER.match(other["text"].strip()) and _valid_box(other.get("box"))
+               and abs((other["box"][0] + other["box"][2]) / 2 - center) <= 2.5 * height
+               and (-0.3 * height <= other["box"][1] - box[3] <= 1.6 * height or -0.3 * height <= box[1] - other["box"][3] <= 1.6 * height)
+               for other in lines)
+
+
 def _tag_pattern(tag: str) -> re.Pattern | None:
     """Match the tag however the drawing prints its separators (WT-8, WT – 8, LTB. 1)."""
     key = wp.tag_key(tag)
@@ -111,6 +121,9 @@ def _from_lines(lines: list[dict], tags: list[str], size: tuple[int, int], regio
             numeric = _numeric(tag)
             if numeric and not _numeric_callout(text, tag):
                 continue  # "101", "10'-0\"", "SEE 3/A-501": not a numbered wall tag
+            if numeric and _detail_bubble(box, lines):
+                excluded["detail_references"] = excluded.get("detail_references", 0) + 1
+                continue  # "1" over "A-302": a section or detail reference, not a wall tag
             if len(wp.tag_key(tag)) == 1 and normal and box[3] - box[1] > GRID_LETTER_RATIO * normal:
                 excluded["grid_bubbles"] = excluded.get("grid_bubbles", 0) + 1
                 continue  # a lone letter in larger type than the text around it is a grid bubble, not a wall tag

@@ -221,13 +221,27 @@ DIMENSION_NOTE = re.compile(r"^(?:MAX|MIN)\b", re.I)
 TAG_LIST = re.compile(r"(?<![\w-])[A-Z]{1,2}-?\d[A-Z]?\s*,\s*[A-Z]{1,2}-?\d[A-Z]?\s*,", re.I)  # "F-1, H-3, H-5": a use-group key
 
 
+SPEC_SENTENCE = re.compile(r"\b(?:shall|must|should)\b", re.I)  # specification language ("MASONRY UNITS SHALL BE TYPE N-1") is a sentence, not a legend row
+DETAIL_WORD = re.compile(r"\b(?:detail|elevation|section)\b", re.I)
+
+
+def _has_scale(text: str) -> bool:
+    """A row that names a detail, an elevation or a section and prints its scale (3" = 1'-0") is that drawing's title, not
+    a row of a wall types legend. (A legend whose wall types are drawn as details, each with its scale, is not meant:
+    its rows do not call themselves a detail, an elevation or a section.)"""
+    from app.services.documents.pdf_processing import printed_scales
+
+    return bool(DETAIL_WORD.search(text) and printed_scales(text))
+
+
 def _non_wall_row(tag: str, text: str, own_line: str | None = None) -> bool:
     """Drop only rows that are certainly not wall tags: sheet numbers, R-value insulation labels, window
     schedule rows, door/window tag families without a wall material, dimension notes and detail titles.
     Everything else stays, with review flagged later."""
     return bool(SHEET_NUMBER.match(tag) or SHEET_REFERENCE.match(tag) or LABEL_WORD.match(tag)
                 or re.match(r"^R-\d", tag, re.I) or WINDOW_SCHEDULE.search(text) or CONTACT_TEXT.search(text)
-                or TAG_LIST.search(text)
+                or TAG_LIST.search(text) or _has_scale(text) or (
+                own_line is not None and SPEC_SENTENCE.search(text) and not own_line.lstrip().upper().startswith(tag.upper()))
                 or DIMENSION_NOTE.match(tag) or (OPENING_TAG.match(tag) and not MATERIAL.search(text))
                 or DETAIL_TITLE.search(text if own_line is None else own_line))
 
@@ -255,11 +269,44 @@ def _legend_candidates(lines: list[dict]) -> list[dict]:
                      and abs(other["box"][0] - bounds[0]) <= 4 * height
                      and y < _center(other["box"])[1] <= y + 4 * height]
             snippets.extend(sorted(below, key=lambda item: item["box"][1])[:3])
+        else:  # the sentence may run on under its first line, whether the tag stands apart or starts the line
+            snippets.extend(_continuation(neighbors[0] if neighbors else line, lines, snippets))
         joined = "\n".join(item["text"] for item in snippets)
         if _non_wall_row(tag, joined, text):  # Window labels such as LOW-E often sit in the neighboring cells.
             continue
         candidates.append({"tag": tag, "lines": snippets, "text": joined})
     return candidates
+
+
+CONTINUATION_LINES = 4  # a legend row's sentence runs onto at most this many more lines
+
+
+def _continuation(anchor: dict, lines: list[dict], used: list[dict]) -> list[dict]:
+    """The lines that finish a legend row's sentence under its first line ("...TYPE X ABUSE, MOLD AND MOISTURE" then
+    "RESISTANT GYPSUM BOARD"). They start at the same left edge, follow one line spacing apart, and stop where another
+    legend row begins (a tag sits to the left of a line, or the next line starts with a tag)."""
+    ax0, height = anchor["box"][0], max(anchor["box"][3] - anchor["box"][1], 1)
+    taken = {id(item) for item in used}
+    found, last = [], anchor
+    for _ in range(CONTINUATION_LINES):
+        under = [other for other in lines if id(other) not in taken and abs(other["box"][0] - ax0) <= 1.5 * height
+                 and -0.3 * height <= other["box"][1] - last["box"][3] <= 0.9 * height
+                 and not LEGEND_TAG.match(other["text"].strip())]
+        if not under:
+            break
+        nxt = min(under, key=lambda other: other["box"][1])
+        row = _center(nxt["box"])[1]
+        another_row = any(id(tag) not in {id(item) for item in used} and len(tag["text"].strip()) <= 6 and (LEGEND_TAG.fullmatch(tag["text"].strip())
+                                                           or CELL_TAG.match(tag["text"].strip()))
+                          and -0.5 * height <= nxt["box"][0] - tag["box"][2] <= 6 * height  # the tag just left of this line
+                          and abs(_center(tag["box"])[1] - row) <= 0.8 * height
+                          for tag in lines)
+        if another_row:
+            break
+        found.append(nxt)
+        taken.add(id(nxt))
+        last = nxt
+    return found
 
 
 CELL_TAG = re.compile(r"^(?:\d{1,2}|\d{1,2}[A-Za-z])$")
@@ -269,6 +316,7 @@ TYPE_HEADING = re.compile(r"\b(?:WALL|PARTITION)S?(?:\s*&\s*PARTITION)?\s+(?:TYP
 LETTER_ABOVE = 0.6     # a lettered legend's first description line starts at most this far (letter heights) above its letter
 LETTER_BELOW = 3.0     # and its last line ends within this many letter heights below it
 HEADING_REACH = 15.0  # a lettered legend sits within this many heading heights of its "PARTITION TYPES" heading
+STUD_WORD = re.compile(r"\bstuds?\b|\bgwb\b|\bgyp", re.I)
 STRONG_WALL = re.compile(r"\b(?:rated|partitions?|shaft|chase)\b", re.I)  # a numbered row on an unflagged page needs one of these
 BARE_ROW_REACH = 60.0  # a tag row with no wall wording is kept only this close to the page's types heading
 # What a wall tag looks like: 2, 3B, 7A, WT-10, GL1, LTB. 1, PW. A decimal ("A-6.2") is a drawing reference.
@@ -360,6 +408,10 @@ def _cell_legend_candidates(lines: list[dict]) -> list[dict]:
             continue
         if TYPE_HEADING.match(text.strip()):
             continue  # "2  PARTITION TYPES": the detail number of the legend's own title, not wall type 2
+        if cell["text"].strip().isdigit() and not headings and not (
+                STRONG_WALL.search(text) and (MATERIAL.search(text) or STUD_WORD.search(text))):
+            continue  # a bare number is a wall type in a legend with a types heading, or where its row builds a partition
+            #           (rated, with a board or studs). Otherwise it is a keynote ("1 TYP. PLUMBING CHASE")
         if cell["text"].strip().isdigit():
             own_row = " ".join(item["text"] for item in rows if abs(_center(item["box"])[1] - cy) <= CELL_SAME_ROW * height)
             if not NUMERIC_ROW_WORDS.search(own_row):

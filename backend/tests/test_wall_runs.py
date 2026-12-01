@@ -459,3 +459,39 @@ def test_a_chase_wall_with_one_board_is_one_sided_and_a_blank_save_never_hides_t
     c = _condition(notes=chase, sides=1, build=blank)
     sides = build_of(None, c)["sides"]
     assert sides[0] == {"name": "Side A", "material": '1/2" cement board', "layers": 1} and len(sides) == 1
+
+
+# ---- a wall type made from an earlier, poorer reading of the legend ----
+
+def _legend_condition(**changes):
+    values = dict(tag="A3", name='A3 - A3 3 5/8" METAL STUD W/ (1) LAYER TYPE X', notes='A3 3 5/8" METAL STUD W/ (1) LAYER TYPE X',
+                  source="ai", build=None, layers=1, sides=2, include_framing=True, is_drywall=None, drywall_proof={"source": "wall legend"})
+    values.update(changes)
+    return SimpleNamespace(**values)
+
+
+A3_FULL = 'A3 3 5/8" METAL STUD W/ (1) LAYER TYPE X ABUSE, MOLD AND MOISTURE RESISTANT GYPSUM BOARD'
+
+
+def test_a_wall_type_made_from_a_short_reading_takes_the_fuller_legend_text():
+    """A3 was created when its legend was read as one line (no board named); the legend is now read in full."""
+    condition = _legend_condition()
+    wall_runs.refresh_from_legend(condition, {"tag": "A3", "description": A3_FULL}, A3_FULL)
+    assert condition.notes == A3_FULL and condition.name.startswith("A3 - A3 3 5/8") and "MOLD AND MOISTURE" in condition.name
+    assert condition.is_drywall is True and condition.layers == 1
+
+
+def test_what_the_estimator_chose_is_never_refreshed():
+    new = {"tag": "A3", "description": A3_FULL}
+    own_build = _legend_condition(build={"sides": [{"material": '1/2" GWB', "layers": 1}]})
+    wall_runs.refresh_from_legend(own_build, new, A3_FULL)
+    assert own_build.notes.startswith('A3 3 5/8" METAL STUD W/ (1) LAYER TYPE X') and "GYPSUM" not in own_build.notes
+    by_hand = _legend_condition(source="manual")
+    wall_runs.refresh_from_legend(by_hand, new, A3_FULL)
+    assert "GYPSUM" not in by_hand.notes
+    decided = _legend_condition(drywall_proof={"source": "estimator"})
+    wall_runs.refresh_from_legend(decided, new, A3_FULL)
+    assert decided.is_drywall is None and "GYPSUM" not in decided.notes
+    unchanged = _legend_condition(notes=A3_FULL)
+    wall_runs.refresh_from_legend(unchanged, new, A3_FULL)
+    assert unchanged.drywall_proof == {"source": "wall legend"}  # nothing changed, nothing rewritten

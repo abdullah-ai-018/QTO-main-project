@@ -73,6 +73,8 @@ def wall_takeoff(sheet_id: str, db: Session = Depends(get_db), user: User = Depe
     for entry in wall_workflow.catalog(db, sheet):
         legend.add(tag_key(entry["tag"]))
         condition = wall_runs.find_condition(db, sheet.project_id, entry["tag"])
+        if condition is not None:  # a wall type made from an earlier reading of the legend takes the better one
+            wall_runs.refresh_from_legend(condition, entry, " ".join(str(entry.get("description") or "").split()))
         tags.append({"tag": entry["tag"], "description": entry.get("description"), "category": entry.get("category"),
                      "material": entry.get("material"), "color": condition.color if condition else None,
                      "requires_review": bool(entry.get("requires_review")), "custom": False,
@@ -83,6 +85,7 @@ def wall_takeoff(sheet_id: str, db: Session = Depends(get_db), user: User = Depe
             tags.append({"tag": condition.tag, "description": condition.notes or None, "category": None, "material": None,
                          "color": condition.color, "requires_review": False, "custom": True,
                          "sides": wall_runs.describe_faces(condition.notes)})
+    db.commit()
     return {"palette": list(wall_runs.PALETTE), "tags": tags, **wall_runs.sheet_takeoff(db, sheet, project.settings or {})}
 
 

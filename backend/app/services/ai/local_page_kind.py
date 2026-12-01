@@ -55,6 +55,17 @@ def has_printed_plan_scale(lines: list[dict]) -> bool:
     return any(ratio <= PLAN_MAX_INCHES_PER_FOOT for line in lines for _, ratio in printed_scales(line["text"]))
 
 
+def require_printed_scale(classification: dict, lines: list[dict]) -> dict:
+    """The rule for every way a page can be classified (text rules, Gemini or Jev): a floor plan has a scale printed on
+    it, or it cannot be measured. A page with too little text to tell (a picture) is left as it was."""
+    if classification.get("kind") != "floor_plan" or len(lines) < 5 or has_printed_plan_scale(lines):
+        return classification
+    return {**classification, "kind": "other", "has_wall_types": False,
+            "reason": "No scale is printed on this page, so it cannot be measured as a floor plan.",
+            "evidence": {**(classification.get("evidence") or {}), "printed_scale": False,
+                         "was": "floor_plan", "was_decided_by": classification.get("model") or "page text"}}
+
+
 def plan_title(text: str) -> bool:
     """A line that is the title of a floor plan drawing, not a sentence that names one."""
     upper = text.strip().upper()

@@ -485,7 +485,7 @@ def _entity_lines(context: Session, page_id: str, kinds: tuple[str, ...]) -> lis
 
 
 HEIGHT_KINDS = {"floor_height": "floor_to_floor", "floor_dimension": "other_vertical", "ceiling_height": "ceiling_note",
-                "clear_height": "clear_height", "labeled_height": "labeled"}
+                "clear_height": "clear_height", "labeled_height": "labeled", "computed_height": "computed"}
 
 
 def _height_options(context: Session, page_id: str, sheet_number: str, page_number: int) -> list[dict]:
@@ -503,6 +503,10 @@ def _height_options(context: Session, page_id: str, sheet_number: str, page_numb
 def _option_line(option: dict) -> str:
     if option["kind"] == "labeled":
         return f"{option['label'] or 'height'} (as printed: {_one_line(option['line'], 120)}): {_one_line(option['value'], 40)}"
+    if option["kind"] == "computed":
+        return (f"{option['label'] or 'height'} {_one_line(option['value'], 40)}, worked out by the system by subtracting the "
+                f"two printed levels ({_one_line(option['line'], 160)}); the drawing does not print this height itself, "
+                f"so check it on the drawing")
     if option["kind"] == "floor_to_floor":
         return f"floor-to-floor height from {option['from']} to {option['to']}: {_one_line(option['value'], 40)}"
     if option["kind"] == "other_vertical":
@@ -612,7 +616,8 @@ def _structured_evidence(context: Session, plans: list[PlanFile], sheets: "_Shee
 KIND_TEXT = {"floor_to_floor": "Floor height (floor to the floor or roof above)",
              "deck": "Deck height (clear height up to the underside of the deck or slab)",
              "ceiling": "Ceiling height (ceiling notes and clear heights that stop at a ceiling)",
-             "other_vertical": "Other vertical dimensions between the same floors (one may be the ceiling height)"}
+             "other_vertical": "Other vertical dimensions between the same floors (one may be the ceiling height)",
+             "computed": "Worked out by the system from the printed levels (the drawing does not print the height itself; check it)"}
 
 
 ASKS_ABOUT_STOREY = re.compile(r"(?<![A-Za-z])(?:ceilings?|clg|floor height|floor to floor|storey|story)(?![A-Za-z])", re.I)
@@ -645,7 +650,7 @@ def height_options(question: str, evidence: list[dict]) -> list[dict]:
     options = [option for option in options if option["kind"] != "ceiling_note" or "'" in option["value"]]
     floors = _floor_key(question)
     if floors:  # a note is not tied to one floor, so it stays
-        options = [option for option in options if option["kind"] == "ceiling_note" or _floor_key(option["from"]) & floors
+        options = [option for option in options if option["kind"] in ("ceiling_note", "computed") or _floor_key(option["from"]) & floors
                    or (option["kind"] == "labeled" and (not _floor_key(option["line"]) or _floor_key(option["line"]) & floors))]
     main = {(_fold(option["value"]), option["from"]) for option in options if option["kind"] == "floor_to_floor"}
     _name_clear_heights(options)
@@ -665,6 +670,7 @@ def height_options(question: str, evidence: list[dict]) -> list[dict]:
 
 HEIGHT_GROUPS = (("floor_to_floor", "Floor to floor"), ("deck", "Floor to deck (clear height)"),
                  ("ceiling", "Floor to ceiling (clear height)"), ("labeled", "Named on the drawing"),
+                 ("computed", "Worked out by the system from the printed levels (check it yourself)"),
                  ("ceiling_note", "Ceiling notes"), ("other_vertical", "Other vertical dimensions"))
 
 
@@ -701,8 +707,8 @@ def floor_height_list(db: Session, context: Session, project_id: str, sheet: She
         named = _floors(f"{option['from']} {option['line'] if option['kind'] in ('labeled', 'ceiling_note') else ''}")
         if floor and named and not (named & floor):
             continue  # printed for another floor
-        if floor and not named and option["kind"] not in ("labeled", "ceiling_note"):
-            continue
+        if floor and not named and option["kind"] not in ("labeled", "ceiling_note", "computed"):
+            continue  # a level mark names no floor: its worked-out height is kept for every floor, flagged to be checked
         group = option.get("role") if option["kind"] == "clear_height" else option["kind"]
         room = (option.get("room") or "").title()
         key = (group, _fold(option["value"]), option["from"], option["to"], room, option.get("label", ""))
