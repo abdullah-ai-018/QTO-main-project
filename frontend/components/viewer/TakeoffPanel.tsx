@@ -1,9 +1,14 @@
 "use client";
 
+import { createContext, useContext } from "react";
 import Icon from "@/components/layout/Icon";
 import type { WallTakeoff, WallTakeoffNumbers, WallTakeoffRow, WallTakeoffTotals } from "@/lib/types";
 
 type Run = WallTakeoffRow["runs"][number];
+
+/** Opens the dialog that splits a wall into parts with their own heights. It comes through a context so the panel's
+ * own parents do not need to pass it down; with no provider the button is not shown. */
+export const SplitHeightsContext = createContext<((id: string) => void) | null>(null);
 
 interface Props {
   takeoff: WallTakeoff | null;
@@ -46,6 +51,7 @@ function SideLines({ run, indent }: { run: Run; indent?: boolean }) {
  * every traced wall. A double-traced wall lists its two faces (inner and outer) with their own materials.
  */
 export default function TakeoffPanel({ takeoff, hasHeight, floorName, selectedId, onRemoveRun, onSelectRun, onShowMaterials }: Props) {
+  const onSplitHeights = useContext(SplitHeightsContext);
   const rows = takeoff?.rows || [];
   const runs = rows.reduce((sum, r) => sum + r.runs.length, 0);
   return (
@@ -101,9 +107,12 @@ export default function TakeoffPanel({ takeoff, hasHeight, floorName, selectedId
                         <li key={run.id} className={`tk-run ${selectedId === run.id || selectedId === run.twin_id ? "on" : ""}`}>
                           <div className="tk-run-head">
                             <button className="tk-pick" onClick={() => onSelectRun(run.id)} aria-label={`Select wall ${index + 1} of ${row.tag}`}>
-                              Wall {index + 1} · {n(run.length_ft)} ft × {n(run.height_ft ?? 0)} ft{run.height_label ? ` (${run.height_label})` : ""}{run.double ? " · 2 sides" : ""}
+                              Wall {index + 1} · {n(run.length_ft)} ft × {run.parts?.length ? run.height_label || `${run.parts.length} heights` : `${n(run.height_ft ?? 0)} ft${run.height_label ? ` (${run.height_label})` : ""}`}{run.double ? " · 2 sides" : ""}
                               {run.needs_double ? <span className="tk-warn"> ⚠ double sided</span> : null}
                             </button>
+                            {onSplitHeights && (
+                              <button className="tk-ib" onClick={() => onSplitHeights(run.id)} title="Split into heights" aria-label={`Split wall ${index + 1} of ${row.tag} into heights`}><Icon name="resize" size={14} /></button>
+                            )}
                             <button className="tk-ib" onClick={() => onShowMaterials(run.id)} title="Materials" aria-label={`Materials of wall ${index + 1} of ${row.tag}`}><Icon name="layers" size={14} /></button>
                             <button className="tk-ib tk-del" onClick={() => onRemoveRun(run.id)} title="Remove" aria-label={`Remove wall ${index + 1} of ${row.tag}`}><Icon name="trash" size={14} /></button>
                           </div>
@@ -113,6 +122,16 @@ export default function TakeoffPanel({ takeoff, hasHeight, floorName, selectedId
                           )}
                           {!run.double && run.board_applies && run.sides_detail.length === 1 && (
                             <p className="tk-same">One-sided wall · board on one face only</p>
+                          )}
+                          {run.parts && run.parts.length > 0 && (
+                            <ul className="tk-parts" aria-label="Heights of this wall">
+                              {run.parts.map((p, k) => (
+                                <li key={k} className="xs">
+                                  Part {k + 1}: {n(p.length_ft)} ft × {n(p.height_ft, 2)} ft{p.height_label ? ` (${p.height_label})` : ""}
+                                  {p.source !== "estimator" ? <span className="muted"> · worked out by the system, check it</span> : null}
+                                </li>
+                              ))}
+                            </ul>
                           )}
                           {(run.double || row.runs.length > 1) && <SideLines run={run} indent />}
                           {run.calc && run.calc.length > 0 && (

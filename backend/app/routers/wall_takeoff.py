@@ -12,7 +12,7 @@ from app.core.auth import get_current_user, require_editor
 from app.core.db import get_db
 from app.core.deps import get_item, get_project, get_sheet
 from app.models import Classification, TakeoffItem, User
-from app.schemas import ClassificationOut, ItemOut, Point
+from app.schemas import ClassificationOut, ItemOut, Point, WallHeightsIn, WallPartIn
 from app.services.ai import wall_workflow
 from app.services.ai.wall_pipeline_providers import tag_key
 from app.services.takeoff import wall_runs
@@ -35,6 +35,8 @@ class WallRunIn(BaseModel):
     height_label: str | None = Field(default=None, max_length=120)
     # A wall type the legend does not have: the estimator names it here (and may describe it).
     custom: CustomTypeIn | None = None
+    # The wall split along its length into parts with their own heights (optional; none = the one height above).
+    parts: list[WallPartIn] | None = Field(default=None, min_length=1, max_length=12)
 
 
 class SideIn(BaseModel):
@@ -60,6 +62,14 @@ def _color(value: str | None) -> str | None:
     return value
 
 
+def _parts_evidence(parts: list[WallPartIn] | None) -> list[dict] | None:
+    """The parts as stored in evidence (shares of the wall's length, each with its height and who set it)."""
+    if not parts:
+        return None
+    return [{"share": round(p.share, 6), "height_ft": float(p.height_ft), "height_label": p.height_label.strip()[:120],
+             "source": p.source} for p in parts]
+
+
 def _catalog_entry(db: Session, sheet, tag: str) -> dict | None:
     return next((e for e in wall_workflow.catalog(db, sheet) if tag_key(e["tag"]) == tag_key(tag)), None)
 
@@ -76,13 +86,15 @@ def wall_takeoff(sheet_id: str, db: Session = Depends(get_db), user: User = Depe
         tags.append({"tag": entry["tag"], "description": entry.get("description"), "category": entry.get("category"),
                      "material": entry.get("material"), "color": condition.color if condition else None,
                      "requires_review": bool(entry.get("requires_review")), "custom": False,
-                     "sides": wall_runs.describe_faces(entry.get("description"))})
+                     "sides": wall_runs.describe_faces(entry.get("description")),
+                     "height_hint": wall_runs.height_hint(entry.get("description"))})
     for condition in db.query(Classification).filter(Classification.project_id == sheet.project_id,
                                                      Classification.kind == "linear", Classification.source == "manual"):
         if condition.tag and tag_key(condition.tag) not in legend:  # a wall type the estimator added earlier
             tags.append({"tag": condition.tag, "description": condition.notes or None, "category": None, "material": None,
                          "color": condition.color, "requires_review": False, "custom": True,
-                         "sides": wall_runs.describe_faces(condition.notes)})
+                         "sides": wall_runs.describe_faces(condition.notes),
+                         "height_hint": wall_runs.height_hint(condition.notes)})
     return {"palette": list(wall_runs.PALETTE), "tags": tags, **wall_runs.sheet_takeoff(db, sheet, project.settings or {})}
 
 
@@ -92,7 +104,8 @@ def create_wall_run(sheet_id: str, body: WallRunIn, db: Session = Depends(get_db
     project = get_project(db, sheet.project_id, user)
     if not sheet.pixels_per_foot or not sheet.scale_verified:
         raise HTTPException(409, "Verify this floor plan's scale first.")
-    height = body.height_ft or sheet.wall_height_ft
+    height = body.height_ft or sheet.wall_height_ft or (
+        sum(p.share * p.height_ft for p in body.parts) if body.parts else None)
     if not height:
         raise HTTPException(409, "Choose how high this wall goes (ceiling, deck or floor to floor).")
     error = validate_points("linear", body.points)
@@ -108,12 +121,13 @@ def create_wall_run(sheet_id: str, body: WallRunIn, db: Session = Depends(get_db
     else:
         condition = wall_runs.ensure_condition(db, sheet.project_id, entry or {"tag": existing.tag}, _color(body.color))
     now = datetime.now(timezone.utc).isoformat()
+    parts = _parts_evidence(body.parts)
     item = TakeoffItem(
         sheet_id=sheet.id, classification_id=condition.id, kind="linear", points=body.points, created_by=user.id,
         quantity=compute_quantity("linear", body.points, sheet.pixels_per_foot),
         evidence={"source": "manual", "kind": "wall_run", "tag": condition.tag, "floor_height_ft": sheet.wall_height_ft,
                   "height_ft": float(height), "height_label": (body.height_label or "").strip()[:120],
-                  "approved_by": user.email, "approved_at": now,
+                  **({"parts": parts} if parts else {}), "approved_by": user.email, "approved_at": now,
                   "history": [{"at": now, "by": user.email, "action": f"traced as wall type {condition.tag}"}]})
     db.add(item)
     db.commit()
@@ -169,6 +183,52 @@ def set_wall_build(item_id: str, body: BuildIn, db: Session = Depends(get_db), u
     db.commit()
     return {"item": ItemOut.model_validate(item), "classification": ClassificationOut.model_validate(condition),
             "takeoff": wall_runs.sheet_takeoff(db, sheet, project.settings or {})}
+
+
+def _wall_for_heights(db: Session, item_id: str, user: User) -> TakeoffItem:
+    item = get_item(db, item_id, user)
+    if item.kind != "linear" or item.deleted_at or (item.evidence or {}).get("kind") != "wall_run":
+        raise HTTPException(400, "Only a traced wall can be split into heights")
+    if (item.evidence or {}).get("face") == "B":  # the parts belong to the first trace; the second face follows it
+        item = db.get(TakeoffItem, (item.evidence or {}).get("twin_of")) or item
+    return item
+
+
+def _save_heights(db: Session, item: TakeoffItem, user: User, parts: list[dict] | None, action: str) -> dict:
+    """Write (or remove) the parts of a wall, and of its second face when it is double-traced, with the history line."""
+    sheet = get_sheet(db, item.sheet_id, user)
+    project = get_project(db, sheet.project_id, user)
+    condition = db.get(Classification, item.classification_id)
+    now = datetime.now(timezone.utc).isoformat()
+    targets = [item, *[x for x in [_twin_of(db, item)] if x]]
+    for target in targets:
+        evidence = dict(target.evidence or {})
+        if parts:
+            evidence["parts"] = parts
+        else:
+            evidence.pop("parts", None)
+        if target is item:
+            evidence["history"] = [*evidence.get("history", []), {"at": now, "by": user.email, "action": action}]
+        target.evidence = evidence
+    db.commit()
+    return {"item": ItemOut.model_validate(item), "classification": ClassificationOut.model_validate(condition),
+            "takeoff": wall_runs.sheet_takeoff(db, sheet, project.settings or {})}
+
+
+@router.put("/items/{item_id}/wall-heights")
+def set_wall_heights(item_id: str, body: WallHeightsIn, db: Session = Depends(get_db),
+                     user: User = Depends(require_editor)):
+    """Split a traced wall along its length into parts, each with its own height (shares add up to the whole wall)."""
+    item = _wall_for_heights(db, item_id, user)
+    heights = ", ".join(f"{p.share * 100:.0f}% at {p.height_ft:g} ft" for p in body.parts)
+    return _save_heights(db, item, user, _parts_evidence(body.parts), f"wall split into {len(body.parts)} heights ({heights})")
+
+
+@router.delete("/items/{item_id}/wall-heights")
+def clear_wall_heights(item_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)):
+    """Back to one height for the whole wall."""
+    item = _wall_for_heights(db, item_id, user)
+    return _save_heights(db, item, user, None, "wall back to one height")
 
 
 def _twin_of(db: Session, item):

@@ -944,3 +944,14 @@ button.primary:active:not(:disabled) { transform: translateY(1px); }
 .vp-card { text-align: left; justify-items: stretch; width: min(420px, 100%); }
 .vp-input { height: 40px; font-size: 15px; }
 .vp-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* Wall heights dialog and the parts list in the takeoff panel */
+.wh { max-height: calc(100% - 56px); overflow-y: auto; }
+.wh-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.wh-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border: 1px solid var(--rule); border-radius: 6px; cursor: pointer; }
+.wh-row.on { border-color: var(--cyan); background: var(--sunken); }
+.wh-n { width: 16px; text-align: center; }
+.wh-len { display: flex; align-items: center; gap: 4px; min-width: 110px; font-size: 12px; }
+.wh-len input { width: 64px; }
+.wh-h { flex: 1; min-width: 0; font-size: 12px; }
+.tk-parts { list-style: none; margin: 2px 0 0 14px; padding: 0; display: grid; gap: 2px; }

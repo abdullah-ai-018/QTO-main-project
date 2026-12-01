@@ -195,9 +195,38 @@ def second_face(item, ids: set) -> bool:
     return ev.get("face") == "B" and ev.get("twin_of") in ids
 
 
+def valid_parts(evidence: dict | None) -> list[dict]:
+    """The parts a wall was split into (share of its length and its own height), or [] when it has none or they are
+    not usable. Shares are kept instead of feet so a later change of scale keeps the parts consistent."""
+    parts = (evidence or {}).get("parts")
+    if not isinstance(parts, list) or not parts:
+        return []
+    clean = []
+    for part in parts:
+        share, height = (part or {}).get("share"), (part or {}).get("height_ft")
+        if not (isinstance(share, (int, float)) and isinstance(height, (int, float)) and share > 0 and height > 0):
+            return []
+        clean.append({"share": float(share), "height_ft": float(height), "height_label": str(part.get("height_label") or ""),
+                      "source": part.get("source") or "estimator"})
+    return clean if abs(sum(p["share"] for p in clean) - 1) <= 0.001 else []
+
+
+def item_parts(item, floor_height: dict, condition) -> list[dict]:
+    """The wall as parts: {share, height_ft, height_label, source}. A wall with no parts is one part at its height."""
+    parts = valid_parts(getattr(item, "evidence", None))
+    if parts:
+        return parts
+    chosen = (getattr(item, "evidence", None) or {}).get("height_label") or ""
+    return [{"share": 1.0, "height_ft": item_height(item, floor_height, condition), "height_label": chosen, "source": "estimator"}]
+
+
 def item_height(item, floor_height: dict, condition) -> float:
     """The height a traced wall uses: the height chosen for that wall (ceiling, deck, floor to floor, or typed), else
-    the floor's saved height, else the wall type's own height."""
+    the floor's saved height, else the wall type's own height. A wall with parts gives the area-weighted height, so
+    length x height is exactly the sum of length x share x height of each part."""
+    parts = valid_parts(getattr(item, "evidence", None))
+    if parts:
+        return sum(p["share"] * p["height_ft"] for p in parts)
     chosen = (getattr(item, "evidence", None) or {}).get("height_ft")
     if isinstance(chosen, (int, float)) and chosen > 0:
         return float(chosen)
@@ -206,7 +235,7 @@ def item_height(item, floor_height: dict, condition) -> float:
 
 def item_height_is_set(item, floor_height: dict) -> bool:
     chosen = (getattr(item, "evidence", None) or {}).get("height_ft")
-    return bool(chosen) or bool(floor_height.get(item.sheet_id))
+    return bool(chosen) or bool(valid_parts(getattr(item, "evidence", None))) or bool(floor_height.get(item.sheet_id))
 
 
 def summarize(classifications: list[Classification], items: list[TakeoffItem], settings: dict,
@@ -277,7 +306,7 @@ def summarize(classifications: list[Classification], items: list[TakeoffItem], s
             floor_height = height_by_sheet or {}
             heights = [(i, item_height(i, floor_height, c)) for i in all_its if i.quantity]
             wall_area = sum(i.quantity * height for i, height in heights if not second_face(i, ids))
-            used = sorted({round(height, 2) for _, height in heights})
+            used = sorted({round(p["height_ft"], 2) for i, _ in heights for p in item_parts(i, floor_height, c)})
             row["heights_ft"] = used
             row["height_ft"] = used[0] if len(used) == 1 else None
             row["height_from_floor"] = all(item_height_is_set(i, floor_height) for i, _ in heights)

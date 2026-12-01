@@ -323,6 +323,16 @@ export interface WallTakeoffTag {
   custom?: boolean;
   /** What the legend prints for the sides: one-sided, the same board on both faces, or a different board on each. */
   sides?: { kind: "one_side" | "same_both" | "different" | "unknown"; label: string };
+  /** What the legend says about the wall's height, worked out by the system from its text (check it). */
+  height_hint?: "deck" | "ceiling" | "partial" | null;
+}
+
+/** One part of a wall with its own height; share is the fraction (0..1) of the wall's length. */
+export interface WallPart {
+  share: number;
+  height_ft: number;
+  height_label: string;
+  source: "estimator" | "legend" | "room" | "section";
 }
 
 export interface WallTakeoffNumbers {
@@ -357,6 +367,8 @@ export interface WallTakeoffRow extends WallTakeoffNumbers {
     id: string; length_ft: number; wall_sqft: number; own_build: boolean; double: boolean; twin_id?: string;
     /** The height this wall uses and where it goes (ceiling, deck, floor to floor). */
     height_ft?: number; height_label?: string;
+    /** The wall split into heights ("3 heights"), each with its length in feet; empty when it has one height. */
+    parts?: (WallPart & { length_ft: number })[];
     /** How each quantity is counted, with the numbers: the formula an estimator would write. */
     calc?: { item: string; formula: string }[];
     /** A side that takes board has no material yet: the estimator is asked. */
