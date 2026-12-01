@@ -13,6 +13,8 @@ import json
 import logging
 import os
 import threading
+import time
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -23,13 +25,37 @@ log = logging.getLogger(__name__)
 TILE = 2000
 OVERLAP = 240
 MIN_SCORE = 0.6
+CORNER = (0.6, 0.6)  # the title block corner: the part of the sheet right of 60% and below 60%
+CORNER_MAX_SIDE = 1600  # the corner is small and its text is big, so it is read at a lower size than a whole sheet
 
 _engine = None
 _lock = threading.Lock()
+_limit = threading.local()
+
+
+class OcrTimeout(RuntimeError):
+    """OCR on one page used up its time; the words read so far are not kept (a half-read page misleads)."""
 
 
 def ocr_enabled() -> bool:
     return settings.ocr_enabled
+
+
+@contextmanager
+def time_limit(seconds: float | None):
+    """Stop OCR on this thread between tiles once `seconds` have passed (a tile in progress is allowed to finish)."""
+    before = getattr(_limit, "deadline", None)
+    _limit.deadline = time.monotonic() + seconds if seconds and seconds > 0 else None
+    try:
+        yield
+    finally:
+        _limit.deadline = before
+
+
+def _check_time() -> None:
+    deadline = getattr(_limit, "deadline", None)
+    if deadline is not None and time.monotonic() > deadline:
+        raise OcrTimeout("OCR ran out of time on this page")
 
 
 def _get_engine():
@@ -62,6 +88,7 @@ def ocr_image(img: np.ndarray) -> list[dict]:
     engine = _get_engine()
     found: list[dict] = []
     for x0, y0, x1, y1 in _tiles(w, h):
+        _check_time()
         tile = img[y0:y1, x0:x1]
         if tile.size == 0 or tile.min() > 245:  # blank paper
             continue
@@ -84,6 +111,35 @@ def ocr_image(img: np.ndarray) -> list[dict]:
             bx = [float(box[0]) + x0, float(box[1]) + y0, float(box[2]) + x0, float(box[3]) + y0]
             found.append({"text": text, "score": round(float(score), 3), "box": [round(v, 1) for v in bx]})
     return _dedupe(found)
+
+
+def ocr_scaled(img: np.ndarray, max_side: int | None = None, timeout_s: float | None = None) -> list[dict]:
+    """OCR a copy of the image shrunk to `max_side` on its long side; the boxes come back in the ORIGINAL pixels.
+
+    A 150 dpi plan sheet is about 5400 x 3600 px and takes minutes on a CPU. Plan text survives a shrink to about
+    half (a 3/32 in note is still 7 px), so the sheet is read at max_side and the boxes are scaled back, which keeps
+    every consumer (wall tags, search, the context store) working in sheet-image pixels.
+    """
+    h, w = img.shape[:2]
+    scale = min(1.0, max_side / max(w, h)) if max_side and max_side > 0 else 1.0
+    if scale < 1.0:
+        import cv2
+
+        img = cv2.resize(img, (max(1, round(w * scale)), max(1, round(h * scale))), interpolation=cv2.INTER_AREA)
+    with time_limit(timeout_s):
+        words = ocr_image(img)
+    if scale < 1.0:
+        words = [{**word, "box": [round(v / scale, 1) for v in word["box"]]} for word in words]
+    return words
+
+
+def corner_ocr(img: np.ndarray, timeout_s: float | None = None) -> list[dict]:
+    """OCR only the title block corner (bottom right) of a sheet: small and quick. Boxes are in sheet pixels."""
+    h, w = img.shape[:2]
+    x0, y0 = int(w * CORNER[0]), int(h * CORNER[1])
+    words = ocr_scaled(np.ascontiguousarray(img[y0:, x0:]), CORNER_MAX_SIDE, timeout_s)
+    return [{**word, "box": [word["box"][0] + x0, word["box"][1] + y0, word["box"][2] + x0, word["box"][3] + y0]}
+            for word in words]
 
 
 def _iou(a, b) -> float:
@@ -133,7 +189,7 @@ def sheet_ocr(image_path: str, run: bool = True, *, retry_empty: bool = False) -
     img = cv2.imread(image_path, cv2.IMREAD_COLOR)
     if img is None:
         return None
-    words = ocr_image(cv2.cvtColor(img, cv2.COLOR_BGR2RGB))
+    words = ocr_scaled(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), settings.ocr_max_side_px, settings.ocr_page_timeout_s)
     tmp = path + ".tmp"
     with open(tmp, "w") as fh:
         json.dump(words, fh)
