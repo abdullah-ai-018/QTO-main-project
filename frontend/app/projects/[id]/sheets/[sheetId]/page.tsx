@@ -2,16 +2,16 @@
 
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Tool, WallOverlay } from "@/components/viewer/Viewer";
+import type { MarkupKind, Tool, WallOverlay } from "@/components/viewer/Viewer";
 import Icon from "@/components/layout/Icon";
 import ThemeToggle from "@/components/layout/ThemeToggle";
-import DownloadMenu from "@/components/viewer/DownloadMenu";
 import ContextMenu, { type MenuEntry } from "@/components/viewer/ContextMenu";
 import ToolRail, { ALL_TOOLS } from "@/components/viewer/ToolRail";
-import TopRibbon from "@/components/viewer/TopRibbon";
+import TopRibbon, { MenuTabs, type RibbonTab } from "@/components/viewer/TopRibbon";
 import ValuePrompt from "@/components/viewer/ValuePrompt";
+import SheetTabs, { addTab, readTabs, writeTabs, type OpenTab } from "@/components/viewer/SheetTabs";
 import HeightPanel from "@/components/viewer/HeightPanel";
 import TagPicker, { type WallHeight } from "@/components/viewer/TagPicker";
 import MaterialsPopup from "@/components/viewer/MaterialsPopup";
@@ -19,9 +19,22 @@ import WallBuildPopup, { type BuildSave } from "@/components/viewer/WallBuildPop
 import { needsWallReview } from "@/components/viewer/WallReview";
 import { api, API_URL, useAuthedImage, useRequireAuth } from "@/lib/api";
 import { formatQty, parseFeet, polylineLength, SCALE_PRESETS } from "@/lib/geometry";
-import type { Classification, Kind, Point, Sheet, TakeoffItem, WallBuildReply, WallReviewAction, WallRunReply, WallTakeoff, WallWorkflow, WorkflowWall } from "@/lib/types";
+import { THEME_KEY } from "@/lib/theme";
+import type { Classification, Kind, Point, Sheet, SheetMarkup, TakeoffItem, WallBuildReply, WallReviewAction, WallRunReply, WallTakeoff, WallWorkflow, WorkflowWall } from "@/lib/types";
 
 const Viewer = dynamic(() => import("@/components/viewer/Viewer"), { ssr: false });
+
+/** The condition a new segment is measured under (a line that is not a wall). */
+const SEGMENT_NAME = "Segment";
+const SEGMENT_COLOR = "#f97316";
+/** The colours of markups, cycled by the Markup Color button. */
+const MARK_COLORS = [
+  { name: "Red", hex: "#dc2626" },
+  { name: "Blue", hex: "#2563eb" },
+  { name: "Green", hex: "#16a34a" },
+  { name: "Yellow", hex: "#eab308" },
+  { name: "Black", hex: "#111827" },
+];
 
 /** One undoable step. Deletes are soft on the server, so undo restores the same item with its proof. */
 interface Op {
@@ -59,6 +72,22 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const [takeoff, setTakeoff] = useState<WallTakeoff | null>(null);
   const [pendingRun, setPendingRun] = useState<Point[] | null>(null);
   const lastTag = useRef<string | null>(null);
+
+  // The open plans are kept per project; the plan on screen is always one of them.
+  useEffect(() => {
+    if (!projectId || !sheetId) return;
+    setTabs(sheet && sheet.id === sheetId ? addTab(projectId, { sheetId, label: `${sheet.number} ${sheet.title || ""}`.trim() }) : readTabs(projectId));
+  }, [projectId, sheetId, sheet]);
+
+  function closeTab(id: string) {
+    const left = readTabs(projectId).filter((t) => t.sheetId !== id);
+    writeTabs(projectId, left);
+    setTabs(left);
+    if (id === sheetId) {
+      const next = left[left.length - 1];
+      window.location.assign(next ? `/projects/${projectId}/sheets/${next.sheetId}` : `/projects/${projectId}`);
+    }
+  }
   const [buildFor, setBuildFor] = useState<string | null>(null); // a wall whose materials should be asked now
   const [buildClosed, setBuildClosed] = useState<string | null>(null);
   const [buildSide, setBuildSide] = useState<0 | 1>(0);
@@ -71,12 +100,26 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const [fillAt, setFillAt] = useState<{ n: number; at: Point; near?: boolean } | null>(null);
   const [notice, setNotice] = useState("");
   const [showSide, setShowSide] = useState(true);
-  const [ask, setAsk] = useState<{ kind: "calibrate"; pixels: number } | { kind: "resize" } | null>(null);
+  const [tabs, setTabs] = useState<OpenTab[]>([]);
+  const [ask, setAsk] = useState<{ kind: "calibrate"; pixels: number } | { kind: "resize" } | { kind: "note"; at: Point } | { kind: "section" } | null>(null);
   const [ortho, setOrtho] = useState(false);
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [selectedWallId, setSelectedWallId] = useState<string | null>(null);
   const [focusWall, setFocusWall] = useState<{ at: Point } | null>(null);
+  const [markups, setMarkups] = useState<SheetMarkup[]>([]);
+  const [selectedMarkupId, setSelectedMarkupId] = useState<string | null>(null);
+  const [markIdx, setMarkIdx] = useState(0);
+  const markColor = MARK_COLORS[markIdx].hex;
+  const [menuTab, setMenuTab] = useState("Home");
+  const [query, setQuery] = useState("");
+  const [overlayId, setOverlayId] = useState<string | null>(null);
+  const [overlayOpacity, setOverlayOpacity] = useState(35);
+  const [overlayOpen, setOverlayOpen] = useState(false);
+  const [showMarks, setShowMarks] = useState(true);
+  const [darkTheme, setDarkTheme] = useState(false);
+  const imageInput = useRef<HTMLInputElement>(null);
+  const router = useRouter();
   const showDetections = true;
   const showAnnotations = true;
   const workflowPath = `/sheets/${sheetId}/wall-workflow`;
@@ -248,6 +291,133 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     }
   }
 
+  /** Segment: a measured line that is not a wall. Kept under a "Segment" condition, made the first time it is needed. */
+  async function createSegment(points: Point[]) {
+    if (!sheet) return;
+    try {
+      let line = classes.find((c) => c.kind === "linear" && c.name === SEGMENT_NAME);
+      if (!line) {
+        line = await api<Classification>(`/projects/${projectId}/classifications`, {
+          body: { name: SEGMENT_NAME, kind: "linear", color: SEGMENT_COLOR, layers: 0, include_framing: false },
+        });
+        setClasses((cs) => [...cs, line!]);
+      }
+      const made = await api<TakeoffItem>(`/sheets/${sheet.id}/items`, { body: { classification_id: line.id, points } });
+      setItems((xs) => [...xs, made]);
+      recordCreate("segment", [made]);
+      say(made.quantity !== null ? `Segment: ${formatQty("linear", made.quantity)}` : "Segment drawn. Set the scale to see its length.");
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  /** New Section: a new area condition with its own name, ready for the Area tool. */
+  async function createSection(name: string) {
+    try {
+      const made = await api<Classification>(`/projects/${projectId}/classifications`, {
+        body: { name, kind: "area", color: "#8b5cf6", layers: 0, include_framing: false },
+      });
+      setClasses((cs) => [...cs, made]);
+      setActiveId(made.id);
+      setTool("area");
+      setSelectedId(null);
+      say(`Section "${name}" is ready. Draw its areas with the Area tool.`);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  // ---------- markups: pen lines, highlights, notes and pictures (kept on the server, with Undo) ----------
+  const byTime = (xs: SheetMarkup[]) => [...xs].sort((a, b) => a.created_at.localeCompare(b.created_at));
+  async function removeMarkups(ids: string[]) {
+    await Promise.all(ids.map((id) => api(`/markups/${id}`, { method: "DELETE" })));
+    setMarkups((xs) => xs.filter((x) => !ids.includes(x.id)));
+    setSelectedMarkupId((sel) => (sel && ids.includes(sel) ? null : sel));
+  }
+  async function restoreMarkups(ids: string[]) {
+    const back = await Promise.all(ids.map((id) => api<SheetMarkup>(`/markups/${id}/restore`, { method: "POST" })));
+    setMarkups((xs) => byTime([...xs.filter((x) => !ids.includes(x.id)), ...back]));
+  }
+  async function addMarkup(body: { kind: MarkupKind | "image"; points: Point[]; text?: string; data?: string }) {
+    try {
+      const made = await api<SheetMarkup>(`/sheets/${sheetId}/markups`, { body: { ...body, color: markColor } });
+      setMarkups((xs) => [...xs, made]);
+      record({ label: "markup", undo: () => removeMarkups([made.id]), redo: () => restoreMarkups([made.id]) });
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  async function deleteMarkup(id: string) {
+    try {
+      await removeMarkups([id]);
+      record({ label: "delete markup", undo: () => restoreMarkups([id]), redo: () => removeMarkups([id]) });
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  /** A markup was drawn with the pen, the highlighter or the note tool. A note asks for its text first. */
+  function markDrawn(kind: MarkupKind, points: Point[]) {
+    if (kind === "note") setAsk({ kind: "note", at: points[0] });
+    else void addMarkup({ kind, points });
+  }
+  /** Image: a picture from this computer, put in the middle of the plan at most 30% of its width. */
+  function placePicture(file: File) {
+    if (!sheet) return;
+    if (!file.type.startsWith("image/")) { setError("Choose a picture file (PNG, JPEG or similar)."); return; }
+    if (file.size > 2_000_000) { setError("That picture is larger than 2 MB. Choose a smaller one."); return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const data = String(reader.result);
+      const img = new window.Image();
+      img.onload = () => {
+        if (!img.naturalWidth) { setError("That picture could not be read."); return; }
+        const w = Math.min(img.naturalWidth, sheet.width * 0.3);
+        const h = w * (img.naturalHeight / img.naturalWidth);
+        const x = (sheet.width - w) / 2, y = (sheet.height - h) / 2;
+        void addMarkup({ kind: "image", points: [[x, y], [x + w, y + h]], data });
+      };
+      img.src = data;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  /** Email job: opens the mail program with the counted quantities. Nothing is sent, and no file is attached. */
+  function emailJob() {
+    const lines = classes.flatMap((c) => {
+      const t = totals.get(c.id);
+      return t && t.n ? [`${c.tag ? `${c.tag} ` : ""}${c.name}: ${formatQty(c.kind, t.q)}`] : [];
+    });
+    const title = `${sheet?.number || ""} ${sheet?.title || ""}`.trim() || "this plan";
+    const body = [`Takeoff for ${title}`, "", ...(lines.length ? lines : ["No items counted yet."]), "",
+      "Attach the Excel file from the Reports menu if needed."].join("\n");
+    window.location.href = `mailto:?subject=${encodeURIComponent(`Takeoff ${title}`)}&body=${encodeURIComponent(body)}`;
+  }
+
+  /** Search plans: the first plan whose number or title holds the text opens. */
+  function findPlan(text: string) {
+    const term = text.trim().toLowerCase();
+    if (!term) return;
+    const hit = sheets.find((s) => `${s.number} ${s.title || ""}`.toLowerCase().includes(term));
+    if (hit) router.push(`/projects/${projectId}/sheets/${hit.id}`);
+    else say(`No plan matches "${text.trim()}".`);
+  }
+
+  function flipTheme() {
+    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem(THEME_KEY, next);
+    } catch {
+      /* private window: the theme still changes for this visit */
+    }
+    setDarkTheme(next === "dark");
+  }
+
+  function deleteSelected() {
+    if (selectedId) void deleteItem(selectedId);
+    else if (selectedMarkupId) void deleteMarkup(selectedMarkupId);
+  }
+
   async function download(path: string, filename: string) {
     try {
       const reply = await fetch(`${API_URL}${path}`, { credentials: "include" });
@@ -378,6 +548,13 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
 
   useEffect(() => setMarker(null), [selectedId]);
 
+  // The markups of this plan, and the theme the page is in (for the Settings menu's label).
+  useEffect(() => {
+    if (!ready) return;
+    api<SheetMarkup[]>(`/sheets/${sheetId}/markups`).then((xs) => setMarkups(xs)).catch(() => { /* shown empty; Undo still works */ });
+  }, [ready, sheetId]);
+  useEffect(() => { setDarkTheme(document.documentElement.dataset.theme === "dark"); }, []);
+
   async function runWallAction(path: string, body?: { action: WallReviewAction; tag?: string }) {
     setBusy(true);
     setError("");
@@ -415,6 +592,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const chooseTool = useCallback((t: Tool) => {
     if (t === "calibrate" && (busy || processing)) return;
     setTool(t);
+    if (t !== "select") setSelectedMarkupId(null);
     if (t !== "cutout") setSelectedId(null);
     if (t !== "select" && t !== "pan") setSelectedWallId(null);
     // Keep the active condition in step with the drawing tool.
@@ -439,6 +617,8 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const t = ALL_TOOLS.find((x) => x.key === e.key.toLowerCase());
       if (t) chooseTool(t.id);
+      const extra: Record<string, Tool> = { g: "segment", y: "highlight", n: "note", u: "pen" };
+      if (extra[e.key.toLowerCase()]) chooseTool(extra[e.key.toLowerCase()]);
       if (e.key === "0") setFitSignal((n) => n + 1);
       if (e.key === "]") void resizeSelected(1.1);
       if (e.key === "[") void resizeSelected(1 / 1.1);
@@ -564,6 +744,10 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   }
 
   async function createItem(points: Point[]) {
+    if (tool === "segment") {
+      await createSegment(points);
+      return;
+    }
     if (!sheet) return;
     if (tool === "linear") {
       // A traced wall is always a legend wall type: the estimator names it (and its colour) right after tracing.
@@ -658,8 +842,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   }, [items]);
 
   const idx = sheets.findIndex((s) => s.id === sheetId);
-  const prev = idx > 0 ? sheets[idx - 1] : null;
-  const next = idx >= 0 && idx < sheets.length - 1 ? sheets[idx + 1] : null;
   const presetValue = sheet && sheet.scale_source !== "calibrated"
     ? SCALE_PRESETS.find((p) => sheet.pixels_per_foot && Math.abs(p.inchesPerFoot * sheet.dpi - sheet.pixels_per_foot) < 0.01)?.label || ""
     : "";
@@ -699,78 +881,232 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const scaleNote = !sheet?.scale_verified ? "unverified"
     : sheet.scale_verification?.method === "automatic" ? "auto-verified" : "verified";
 
+  // The menus of the header, as PlanSwift arranges them: each menu has its own ribbon of labelled groups.
+  const ribbonTabs: RibbonTab[] = [
+    { name: "Protake", groups: [
+      { name: "Project", actions: [
+        { id: "to-project", label: "Project", icon: "back", hint: "Back to the project and its plans", run: () => router.push(`/projects/${projectId}`) },
+        { id: "new-project", label: "New project", icon: "plus", hint: "Start a new project", run: () => router.push("/projects?new=1") },
+        { id: "open-project", label: "Open project", icon: "folder", hint: "Open another project", run: () => router.push("/projects") },
+      ] },
+      { name: "Output", actions: [
+        { id: "print", label: "Print", icon: "print", hint: "Print this plan (your browser's print dialog)", run: () => window.print() },
+        { id: "email", label: "Email job", icon: "mail", hint: "Open an email with the counted quantities. Nothing is sent or attached.", run: emailJob },
+      ] },
+    ] },
+    { name: "Home", groups: [
+      { name: "Job", actions: [
+        { id: "h-new", label: "New", icon: "plus", hint: "Start a new project", run: () => router.push("/projects?new=1") },
+        { id: "h-open", label: "Open", icon: "folder", hint: "Open another project", run: () => router.push("/projects") },
+        { id: "h-print", label: "Print", icon: "print", hint: "Print this plan", run: () => window.print() },
+        { id: "h-email", label: "Email job", icon: "mail", hint: "Open an email with the counted quantities", run: emailJob },
+      ] },
+      { name: "Navigate", actions: [
+        { id: "back", label: "Back", icon: "back", hint: "Go back to the page you were on", run: () => router.back() },
+        { id: "forward", label: "Forward", icon: "next", hint: "Go forward again", run: () => router.forward() },
+      ] },
+      { name: "Zoom / Pan", actions: [
+        { id: "zoom", label: "Zoom", key: "z", icon: "zoom", on: tool === "zoom", run: () => chooseTool("zoom"), hint: "Click to zoom in, Alt+click to zoom out" },
+        { id: "fit-page", label: "Fit page", key: "0", icon: "fit", run: () => setFitSignal((n) => n + 1), hint: "Show the whole sheet" },
+        { id: "zoom-in", label: "Zoom in", key: "+", icon: "plus", run: () => setZoomSignal({ n: Date.now(), factor: 1.25 }), hint: "Zoom in on the sheet" },
+        { id: "zoom-out", label: "Zoom out", key: "-", icon: "minus", run: () => setZoomSignal({ n: Date.now(), factor: 0.8 }), hint: "Zoom out" },
+        { id: "pan", label: "Pan", key: "H", icon: "pan", on: tool === "pan", run: () => chooseTool("pan"), hint: "Drag to move around the sheet" },
+      ] },
+      { name: "Measure", actions: [
+        { id: "scale", label: "Scale", key: "K", icon: "calibrate", on: tool === "calibrate", disabled: busy || processing,
+          run: () => chooseTool("calibrate"), hint: "Click two ends of a known length to set the scale" },
+        { id: "dimension", label: "Dimension", key: "M", icon: "measure", on: tool === "measure", run: () => chooseTool("measure"),
+          hint: "Click two points to see the distance. Nothing is saved." },
+      ] },
+      { name: "Takeoff", actions: [
+        { id: "area", label: "Area", key: "A", icon: "area", on: tool === "area", run: () => chooseTool("area"),
+          hint: "Click the corners of an area; double-click to close" },
+        { id: "rectangle", label: "Rectangle", key: "R", icon: "rect", on: tool === "rect", run: () => chooseTool("rect"),
+          hint: "Two opposite corners measure a rectangular area" },
+        { id: "linear", label: "Linear", key: "L", icon: "wall", on: tool === "linear", run: () => chooseTool("linear"),
+          hint: "Trace a wall corner to corner; double-click to finish. The wall type is asked for next." },
+        { id: "segment", label: "Segment", key: "G", icon: "segment", on: tool === "segment", run: () => chooseTool("segment"),
+          hint: "Measure a line that is not a wall. Double-click to finish." },
+        { id: "count", label: "Count", key: "C", icon: "count", on: tool === "count", run: () => chooseTool("count"),
+          hint: "Click each item to count it" },
+        { id: "single-click", label: "Single click", key: "F", icon: "fill", on: tool === "fill", run: () => chooseTool("fill"),
+          hint: "Click inside a closed room to measure its floor" },
+        { id: "send-data", label: "Send data", icon: "send", run: () => void download(`/projects/${projectId}/export.xlsx`, "takeoff.xlsx"),
+          hint: "Send the counted quantities to Excel (the takeoff file)" },
+      ] },
+      { name: "Record", actions: [
+        { id: "digitizer", label: "Digitizer", icon: "record", disabled: true, run: () => undefined,
+          hint: "No digitizer is connected to Protake. Trace with the mouse instead." },
+        { id: "new-section", label: "New section", icon: "plus", run: () => setAsk({ kind: "section" }),
+          hint: "Start a new area condition with its own name" },
+      ] },
+      { name: "Annotations", actions: [
+        { id: "mark-color", label: MARK_COLORS[markIdx].name, icon: "paint", run: () => setMarkIdx((i) => (i + 1) % MARK_COLORS.length),
+          hint: "Markup colour: click to change it to the next colour" },
+        { id: "markup-pen", label: "Markup", key: "U", icon: "pen", on: tool === "pen", run: () => chooseTool("pen"),
+          hint: "Draw a line on the plan. Double-click to finish." },
+        { id: "highlighter", label: "Highlighter", key: "Y", icon: "highlight", on: tool === "highlight", run: () => chooseTool("highlight"),
+          hint: "Highlight a rectangle of the plan: click two opposite corners" },
+        { id: "note", label: "Note", key: "N", icon: "chat", on: tool === "note", run: () => chooseTool("note"),
+          hint: "Put a note on the plan: click where it goes, then type it" },
+        { id: "image", label: "Image", icon: "picture", run: () => imageInput.current?.click(),
+          hint: "Put a picture from this computer on the plan (up to 2 MB)" },
+        { id: "overlay", label: "Overlay", icon: "layers", on: overlayId !== null, run: () => setOverlayOpen(true),
+          hint: "Draw another plan under this one. Only shown here; nothing is changed." },
+        { id: "annotations", label: "Annotations", icon: "eye", on: showMarks, run: () => setShowMarks((v) => !v),
+          hint: "Show or hide the wall marks and the wall colours" },
+      ] },
+    ] },
+    { name: "Page", groups: [
+      { name: "Plans", actions: [
+        { id: "gallery", label: "Plans", icon: "sheets", on: galleryOpen, run: () => setGalleryOpen((v) => !v),
+          hint: "See all the plans of this project and open one" },
+        { id: "close-plan", label: "Close plan", icon: "close", run: () => closeTab(sheetId), hint: "Close this plan's tab" },
+      ] },
+      { name: "Scale", actions: [
+        { id: "verify-scale", label: "Verify scale", icon: "check", disabled: busy || processing || !sheet?.pixels_per_foot,
+          run: () => updateScale(), hint: "Confirm the scale printed on this plan (or the one you set) for this floor" },
+        { id: "fit-page-p", label: "Fit page", icon: "fit", run: () => setFitSignal((n) => n + 1), hint: "Show the whole sheet" },
+      ] },
+    ] },
+    { name: "Tools", groups: [
+      { name: "Select", actions: [
+        { id: "select", label: "Select", key: "V", icon: "select", on: tool === "select", run: () => chooseTool("select"),
+          hint: "Click a wall or area to select it. Drag its corners to resize or reshape." },
+        { id: "cutout", label: "Cutout", key: "X", icon: "cutout", on: tool === "cutout", run: () => chooseTool("cutout"),
+          hint: "Cut a hole (shaft, column) out of the selected area" },
+        { id: "delete", label: "Delete", key: "Del", icon: "trash", disabled: !selectedId && !selectedMarkupId, run: deleteSelected,
+          hint: "Delete the selected wall, area or markup (Undo brings it back)" },
+      ] },
+      { name: "Copy", actions: [
+        { id: "copy", label: "Copy", key: "Ctrl+C", icon: "copy", disabled: !selectedId, run: copySelected, hint: "Copy the selected wall or area" },
+        { id: "paste", label: "Paste", key: "Ctrl+V", icon: "paste", disabled: !clipboard, run: () => void pasteItem(), hint: "Paste the copied item a little way off" },
+        { id: "duplicate", label: "Duplicate", key: "Ctrl+D", icon: "copy", disabled: !selectedId, run: () => selectedId && void pasteItem(selectedId),
+          hint: "Make a copy of the selected item next to it" },
+      ] },
+      { name: "Size", actions: [
+        { id: "resize-to", label: "Resize", icon: "resize", disabled: !selectedId, run: resizeTo, hint: "Resize the selected wall or area to a percent" },
+        { id: "bigger", label: "Bigger", key: "]", icon: "plus", disabled: !selectedId, run: () => void resizeSelected(1.1), hint: "Make the selected item 10% bigger" },
+        { id: "smaller", label: "Smaller", key: "[", icon: "minus", disabled: !selectedId, run: () => void resizeSelected(1 / 1.1), hint: "Make the selected item 10% smaller" },
+      ] },
+      { name: "Walls", actions: [
+        { id: "double-trace", label: "Double trace", key: "D", icon: "double", disabled: !canDouble,
+          run: () => { if (selectedId) void doubleTrace(selectedId); }, hint: "Make the selected wall two traces, one per face" },
+        { id: "straight", label: "Straight", key: "O", icon: "ortho", on: ortho, run: () => setOrtho((v) => !v),
+          hint: "Every new line is drawn straight (horizontal or vertical)" },
+      ] },
+    ] },
+    { name: "View", groups: [
+      { name: "Zoom", actions: [
+        { id: "v-zoom-in", label: "Zoom in", key: "+", icon: "plus", run: () => setZoomSignal({ n: Date.now(), factor: 1.25 }), hint: "Zoom in on the sheet" },
+        { id: "v-zoom-out", label: "Zoom out", key: "-", icon: "minus", run: () => setZoomSignal({ n: Date.now(), factor: 0.8 }), hint: "Zoom out" },
+        { id: "v-fit", label: "Fit page", key: "0", icon: "fit", run: () => setFitSignal((n) => n + 1), hint: "Show the whole sheet" },
+        { id: "v-zoom-tool", label: "Zoom tool", key: "Z", icon: "zoom", on: tool === "zoom", run: () => chooseTool("zoom"), hint: "Click to zoom in, Alt+click to zoom out" },
+      ] },
+      { name: "Show", actions: [
+        { id: "v-panel", label: "Panel", key: "P", icon: "panel", on: showSide, run: () => setShowSide((v) => !v), hint: "Show or hide the right panel" },
+        { id: "v-marks", label: "Wall marks", icon: "eye", on: showMarks, run: () => setShowMarks((v) => !v), hint: "Show or hide the wall marks and the wall colours" },
+        { id: "v-overlay", label: "Overlay", icon: "layers", on: overlayId !== null, run: () => setOverlayOpen(true), hint: "Draw another plan under this one" },
+      ] },
+    ] },
+    { name: "Estimating", groups: [
+      { name: "Scale", actions: [
+        { id: "e-scale", label: "Set scale", key: "K", icon: "calibrate", on: tool === "calibrate", disabled: busy || processing,
+          run: () => chooseTool("calibrate"), hint: "Click two ends of a known length to set the scale" },
+        { id: "e-verify", label: "Verify scale", icon: "check", disabled: busy || processing || !sheet?.pixels_per_foot,
+          run: () => updateScale(), hint: "Confirm the scale for this floor" },
+      ] },
+      { name: "Walls", actions: [
+        { id: "e-double", label: "Double trace", key: "D", icon: "double", disabled: !canDouble,
+          run: () => { if (selectedId) void doubleTrace(selectedId); }, hint: "Make the selected wall two traces, one per face" },
+        { id: "e-materials", label: "Materials", icon: "layers", disabled: !selectedWall,
+          run: () => { if (selectedId) { setTool("select"); setShowFor(selectedId); setBuildFor(null); setBuildClosed(selectedId); } },
+          hint: "Show what the selected wall is counted with" },
+        { id: "e-change", label: "Change materials", icon: "calc", disabled: !selectedWall,
+          run: () => { if (selectedId) { setShowFor(null); setBuildClosed(null); setBuildFor(selectedId); } },
+          hint: "Change what goes on each side of the selected wall" },
+        { id: "e-height", label: "Height and walls", icon: "panel", run: () => setShowSide(true), hint: "Open the panel with the scale and the walls" },
+      ] },
+      { name: "Areas", actions: [
+        { id: "e-fill", label: "Fill floor", key: "F", icon: "fill", on: tool === "fill", run: () => chooseTool("fill"),
+          hint: "Click inside a closed room to measure its floor" },
+        { id: "e-count", label: "Count", key: "C", icon: "count", on: tool === "count", run: () => chooseTool("count"), hint: "Click each item to count it" },
+        { id: "e-area", label: "Area", key: "A", icon: "area", on: tool === "area", run: () => chooseTool("area"), hint: "Click the corners of an area" },
+      ] },
+    ] },
+    { name: "Lists", groups: [
+      { name: "Lists", actions: [
+        { id: "l-show", label: "Show list", icon: "list", on: showSide, run: () => setShowSide(true), hint: "Show the height and walls list on the right" },
+        { id: "l-hide", label: "Hide list", icon: "close", on: !showSide, run: () => setShowSide(false), hint: "Hide the list to see more of the plan" },
+      ] },
+    ] },
+    { name: "Templates", groups: [
+      { name: "Conditions", actions: [
+        { id: "t-section", label: "New section", icon: "plus", run: () => setAsk({ kind: "section" }), hint: "Start a new area condition with its own name" },
+        { id: "t-copy", label: "Copy", key: "Ctrl+C", icon: "copy", disabled: !selectedId, run: copySelected, hint: "Copy the selected item to use as a template" },
+        { id: "t-paste", label: "Paste", key: "Ctrl+V", icon: "paste", disabled: !clipboard, run: () => void pasteItem(), hint: "Paste the copied item" },
+      ] },
+    ] },
+    { name: "Settings", groups: [
+      { name: "Appearance", actions: [
+        { id: "s-theme", label: darkTheme ? "Light theme" : "Dark theme", icon: "gear", run: flipTheme, hint: "Switch between the light and the dark theme" },
+      ] },
+      { name: "Show", actions: [
+        { id: "s-marks", label: "Wall marks", icon: "eye", on: showMarks, run: () => setShowMarks((v) => !v), hint: "Show or hide the wall marks and the wall colours" },
+        { id: "s-straight", label: "Straight", key: "O", icon: "ortho", on: ortho, run: () => setOrtho((v) => !v), hint: "Every new line is drawn straight" },
+        { id: "s-help", label: "Shortcuts", key: "?", icon: "help", run: () => setHelpOpen(true), hint: "Every tool and its key" },
+      ] },
+    ] },
+    { name: "Reports", groups: [
+      { name: "Export", actions: [
+        { id: "r-excel", label: "Takeoff Excel", icon: "excel", run: () => void download(`/projects/${projectId}/export.xlsx`, "takeoff.xlsx"),
+          hint: "Download the takeoff as an Excel file" },
+        { id: "r-pdf", label: "Plans PDF", icon: "pdf", run: () => void download(`/projects/${projectId}/export.pdf`, "annotated-plans.pdf"),
+          hint: "Download the plans with their marks as a PDF" },
+      ] },
+      { name: "Print", actions: [
+        { id: "r-print", label: "Print", icon: "print", run: () => window.print(), hint: "Print this plan" },
+      ] },
+    ] },
+    { name: "Help", groups: [
+      { name: "Help", actions: [
+        { id: "help", label: "Shortcuts", key: "?", icon: "help", run: () => setHelpOpen(true), hint: "Every tool and its key" },
+      ] },
+    ] },
+    { name: "Plugins", groups: [
+      { name: "Plugins", actions: [
+        { id: "plugins", label: "Plugins", icon: "plug", disabled: true, run: () => undefined, hint: "Protake has no plugins installed yet" },
+      ] },
+    ] },
+  ];
+  const activeRibbon = (ribbonTabs.find((t) => t.name === menuTab) || ribbonTabs[1]).groups;
+  const overlaySheet = sheets.find((s) => s.id === overlayId && s.id !== sheetId) || null;
+  const overlayUrl = useAuthedImage(overlaySheet ? `/sheets/${overlaySheet.id}/image` : null);
+
   return (
     <div className="viewer-shell">
-      <div className="viewer-toolbar" role="toolbar" aria-label="Sheet">
+      <div className="viewer-toolbar" role="toolbar" aria-label="Menus">
         <Link href={`/projects/${projectId}`} className="vt-brand" title="Back to the project" aria-label="Back to the project">
           <img src="/protake-mark.png" alt="" height={22} /><img src="/protake-word.png" alt="Protake" height={6} />
         </Link>
-        <span className="vt-plan" title={sheet?.title}>
-          <strong>{sheet?.number}</strong>
-          <span>{sheet?.title}</span>
-        </span>
-        <div className="vt-nav" role="group" aria-label="Previous and next plan">
-          <a className={prev ? "" : "off"} href={prev ? `/projects/${projectId}/sheets/${prev.id}` : undefined} title="Previous plan" aria-label="Previous plan"><Icon name="back" size={17} /></a>
-          <a className={next ? "" : "off"} href={next ? `/projects/${projectId}/sheets/${next.id}` : undefined} title="Next plan" aria-label="Next plan"><Icon name="next" size={17} /></a>
-        </div>
-        <span className="spacer" />
+        <MenuTabs tabs={ribbonTabs.map((t) => t.name)} active={menuTab} onPick={setMenuTab} />
+        <form className="vt-search" role="search" onSubmit={(e) => { e.preventDefault(); findPlan(query); }}>
+          <Icon name="search" size={15} />
+          <input type="search" aria-label="Search plans" placeholder="Search plans" value={query}
+            onChange={(e) => setQuery(e.target.value)} />
+        </form>
         <div className="vt-undo" role="group" aria-label="Undo and redo">
           <button className="tool" disabled={!undoStack.current.length} onClick={() => step("undo")} title="Undo (Ctrl+Z)" aria-label="Undo"><Icon name="undo" size={17} /></button>
           <button className="tool" disabled={!redoStack.current.length} onClick={() => step("redo")} title="Redo (Ctrl+Shift+Z)" aria-label="Redo"><Icon name="redo" size={17} /></button>
         </div>
         <ThemeToggle className="vt-theme" />
-        <DownloadMenu
-          onPdf={() => void download(`/projects/${projectId}/export.pdf`, "annotated-plans.pdf")}
-          onExcel={() => void download(`/projects/${projectId}/export.xlsx`, "takeoff.xlsx")} />
       </div>
 
-      <TopRibbon groups={[
-        { name: "Navigate", actions: [
-          { id: "prev", label: "Previous", icon: "back", disabled: !prev, run: () => { if (prev) window.location.assign(`/projects/${projectId}/sheets/${prev.id}`); },
-            hint: "Open the previous plan" },
-          { id: "next", label: "Next", icon: "next", disabled: !next, run: () => { if (next) window.location.assign(`/projects/${projectId}/sheets/${next.id}`); },
-            hint: "Open the next plan" },
-          { id: "fit-page", label: "Fit page", key: "0", icon: "fit", run: () => setFitSignal((n) => n + 1), hint: "Show the whole sheet" },
-          { id: "zoom-in", label: "Zoom in", key: "+", icon: "plus", run: () => setZoomSignal({ n: Date.now(), factor: 1.25 }), hint: "Zoom in on the sheet" },
-          { id: "zoom-out", label: "Zoom out", key: "-", icon: "minus", run: () => setZoomSignal({ n: Date.now(), factor: 0.8 }), hint: "Zoom out" },
-          { id: "pan", label: "Pan", key: "H", icon: "pan", on: tool === "pan", run: () => chooseTool("pan"), hint: "Drag to move around the sheet" },
-        ] },
-        { name: "Edit", actions: [
-          { id: "undo", label: "Undo", key: "Ctrl+Z", icon: "undo", disabled: !undoStack.current.length, run: () => void step("undo"), hint: "Undo the last change" },
-          { id: "redo", label: "Redo", key: "Ctrl+Shift+Z", icon: "redo", disabled: !redoStack.current.length, run: () => void step("redo"), hint: "Redo what was undone" },
-        ] },
-        { name: "Scale", actions: [
-          { id: "set-scale", label: "Set scale", key: "K", icon: "calibrate", on: tool === "calibrate", disabled: busy || processing,
-            run: () => chooseTool("calibrate"), hint: "Click two ends of a known length to set the scale" },
-          { id: "verify-scale", label: "Verify scale", icon: "check", disabled: busy || processing || !sheet?.pixels_per_foot,
-            run: () => updateScale(), hint: "Confirm the scale printed on this plan (or the one you set) for this floor" },
-        ] },
-        { name: "Measure", actions: [
-          { id: "ruler", label: "Ruler", key: "M", icon: "measure", on: tool === "measure", run: () => chooseTool("measure"),
-            hint: "Click two points to see the distance; nothing is saved" },
-          { id: "area", label: "Area", key: "A", icon: "area", on: tool === "area", run: () => chooseTool("area"),
-            hint: "Click the corners of an area; double-click to close" },
-          { id: "rect", label: "Rectangle", key: "R", icon: "rect", on: tool === "rect", run: () => chooseTool("rect"),
-            hint: "Two opposite corners measure a rectangular area" },
-          { id: "count", label: "Count", key: "C", icon: "count", on: tool === "count", run: () => chooseTool("count"),
-            hint: "Click each item to count it" },
-        ] },
-        { name: "Takeoff", actions: [
-          { id: "wall", label: "Wall", key: "L", icon: "wall", on: tool === "linear", run: () => chooseTool("linear"),
-            hint: "Trace a wall corner to corner; double-click to finish" },
-          { id: "fill", label: "Fill floor", key: "F", icon: "fill", on: tool === "fill", run: () => chooseTool("fill"),
-            hint: "Click inside a closed room to fill and measure its floor" },
-          { id: "double", label: "Double trace", key: "D", icon: "double", disabled: !canDouble,
-            run: () => { if (selectedId) void doubleTrace(selectedId); }, hint: "Make the selected wall two traces, one per face" },
-        ] },
-        { name: "View", actions: [
-          { id: "ortho", label: "Straight", key: "O", icon: "ortho", on: ortho, run: () => setOrtho((v) => !v),
-            hint: "Every new line is drawn straight (horizontal or vertical)" },
-          { id: "panel", label: "Panel", key: "P", icon: "panel", on: showSide, run: () => setShowSide((v) => !v),
-            hint: "Show or hide the right panel" },
-          { id: "help", label: "Shortcuts", key: "?", icon: "help", run: () => setHelpOpen(true), hint: "Every tool and its key" },
-        ] },
-      ]} />
+      <TopRibbon groups={activeRibbon} labelledBy={`menu-${menuTab}`} />
+      <SheetTabs projectId={projectId} activeId={sheetId} tabs={tabs} onClose={closeTab} />
+
+      <input ref={imageInput} type="file" accept="image/*" hidden aria-hidden tabIndex={-1}
+        onChange={(e) => { const f = e.target.files?.[0]; if (f) placePicture(f); e.target.value = ""; }} />
       <div className="viewer-body">
         <ToolRail tool={tool} onChoose={chooseTool} disabled={{ calibrate: busy || processing }}
           galleryOpen={galleryOpen} onGallery={() => setGalleryOpen((v) => !v)}
@@ -786,6 +1122,29 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
               return null;
             }} />
         )}
+        {ask?.kind === "note" && (
+          <ValuePrompt title="Add a note" message="What should the note on the plan say?" placeholder="Check door swing"
+            examples={["Check door swing", "Confirm fire rating"]} submitLabel="Add note"
+            onCancel={() => setAsk(null)}
+            onSubmit={(value) => {
+              if (!value.trim()) return "Type the note text.";
+              const at = ask.at;
+              setAsk(null);
+              void addMarkup({ kind: "note", points: [at], text: value.trim() });
+              return null;
+            }} />
+        )}
+        {ask?.kind === "section" && (
+          <ValuePrompt title="New section" message="Name the new area condition. Its areas are drawn with the Area tool."
+            placeholder="Ceiling soffit" examples={["Ceiling soffit", "Shaft wall lining"]} submitLabel="Create section"
+            onCancel={() => setAsk(null)}
+            onSubmit={(value) => {
+              if (!value.trim()) return "Type a name for the section.";
+              setAsk(null);
+              void createSection(value.trim());
+              return null;
+            }} />
+        )}
         {ask?.kind === "resize" && (
           <ValuePrompt title="Resize the selected wall or area" message="What percent of its current size should it be? 120 is 20% bigger, 80 is 20% smaller."
             placeholder="110" examples={["110", "80", "150"]} initial="110" submitLabel="Resize"
@@ -797,6 +1156,10 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
               setAsk(null);
               return null;
             }} />
+        )}
+        {overlayOpen && (
+          <OverlayDialog sheets={sheets} currentId={sheetId} value={overlayId} opacity={overlayOpacity}
+            onPick={setOverlayId} onOpacity={setOverlayOpacity} onClose={() => setOverlayOpen(false)} />
         )}
         {galleryOpen && (
           <Gallery sheets={sheets} currentId={sheetId} projectId={projectId} onClose={() => setGalleryOpen(false)} />
@@ -814,7 +1177,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             active={active}
             tool={tool}
             selectedId={selectedId}
-            onSelect={(id) => { setSelectedId(id); if (id) setSelectedWallId(null); }}
+            onSelect={(id) => { setSelectedId(id); setSelectedMarkupId(null); if (id) setSelectedWallId(null); }}
             onCreate={createItem}
             onDelete={deleteItem}
             onCalibrate={calibrate}
@@ -828,14 +1191,21 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             fillAt={fillAt}
             zoomSignal={zoomSignal}
             sideLines={showBuild && buildItem && !(buildItem.evidence as { face?: string } | null)?.face ? { itemId: buildItem.id, active: buildSide, onPick: setBuildSide } : null}
-            showDetections={canShowWalls && showDetections}
-            showAnnotations={canShowWalls && showAnnotations}
+            showDetections={canShowWalls && showDetections && showMarks}
+            showAnnotations={canShowWalls && showAnnotations && showMarks}
             selectedWallId={selectedWallId}
             selectWall={selectWall}
             focusWall={focusWall}
             marker={marker}
             onUpdate={updateItem}
             onCutout={cutout}
+            markups={markups}
+            selectedMarkupId={selectedMarkupId}
+            onMarkupSelect={(id) => { setSelectedMarkupId(id); setSelectedId(null); setSelectedWallId(null); }}
+            onMarkup={markDrawn}
+            onDeleteMarkup={(id) => void deleteMarkup(id)}
+            markColor={markColor}
+            overlay={overlaySheet && overlayUrl ? { url: overlayUrl, width: overlaySheet.width, height: overlaySheet.height, opacity: overlayOpacity / 100 } : null}
           />
         ) : (
           <div className="canvas-wrap" />
@@ -922,6 +1292,9 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
                 {ALL_TOOLS.map((t) => <li key={t.id}><kbd>{t.key.toUpperCase()}</kbd> <b>{t.label}</b> <span className="muted">{t.hint}</span></li>)}
                 <li><kbd>Ctrl+C</kbd> <kbd>Ctrl+V</kbd> <b>Copy and paste</b> <span className="muted">the selected wall or area, with its materials</span></li>
                 <li><kbd>Ctrl+D</kbd> <b>Duplicate</b></li>
+                <li><kbd>G</kbd> <b>Segment</b> <span className="muted">a measured line that is not a wall</span></li>
+                <li><kbd>U</kbd> <b>Markup pen</b> <kbd>Y</kbd> <b>Highlighter</b> <kbd>N</kbd> <b>Note</b> <span className="muted">drawn on the plan, kept with the plan</span></li>
+                <li><kbd>Del</kbd> <span className="muted">also deletes the selected markup</span></li>
                 <li><kbd>[</kbd> <kbd>]</kbd> <b>Smaller / bigger</b> <span className="muted">by 10%, about the middle of the selected wall or area</span></li>
                 <li><kbd>Del</kbd> <b>Delete</b> <kbd>Ctrl+Z</kbd> <b>Undo</b> <kbd>Ctrl+Shift+Z</kbd> <b>Redo</b></li>
                 <li><kbd>0</kbd> <b>Fit the sheet</b> <kbd>Space</kbd>+drag <b>move around</b> <kbd>Shift</kbd> <b>straight lines</b></li>
@@ -960,6 +1333,8 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             {sheet && (
               <HeightPanel projectId={projectId} sheet={sheet} workflow={workflow} busy={busy}
                 onVerifyScale={() => updateScale()} onSaveHeight={saveHeight} onLocate={locateWall}
+                onPresetScale={(p) => void updateScale({ pixels_per_foot: sheet.dpi * p.inchesPerFoot, scale_text: p.label, scale_source: "preset" })}
+                onDrawScale={() => chooseTool("calibrate")}
                 takeoff={takeoff} onRemoveRun={(id) => void deleteItem(id)}
                 floorName={sheet.title || sheet.number} selectedId={selectedId}
                 onSelectRun={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildClosed(null); }}
@@ -1017,19 +1392,19 @@ function Gallery({ sheets, currentId, projectId, onClose }: { sheets: Sheet[]; c
       </div>
       <div className="gallery-grid">
         {sheets.map((s) => (
-          <GalleryThumb key={s.id} sheet={s} on={s.id === currentId} href={`/projects/${projectId}/sheets/${s.id}`} />
+          <GalleryThumb key={s.id} sheet={s} on={s.id === currentId} href={`/projects/${projectId}/sheets/${s.id}`} onOpen={() => addTab(projectId, { sheetId: s.id, label: `${s.number} ${s.title || ""}`.trim() })} />
         ))}
       </div>
     </div>
   );
 }
 
-function GalleryThumb({ sheet, on, href }: { sheet: Sheet; on: boolean; href: string }) {
+function GalleryThumb({ sheet, on, href, onOpen }: { sheet: Sheet; on: boolean; href: string; onOpen: () => void }) {
   const url = useAuthedImage(`/sheets/${sheet.id}/thumbnail`);
   const ref = useRef<HTMLAnchorElement>(null);
   useEffect(() => { if (on) ref.current?.scrollIntoView({ block: "center" }); }, [on]);
   return (
-    <a ref={ref} href={href} className={on ? "on" : ""} aria-current={on ? "page" : undefined} title={`${sheet.number} ${sheet.title}`}>
+    <a ref={ref} href={href} onClick={onOpen} className={on ? "on" : ""} aria-current={on ? "page" : undefined} title={`${sheet.number} ${sheet.title}`}>
       {url ? <img src={url} alt="" /> : <span className="ph" />}
       <span className="lbl">{sheet.number}</span>
     </a>
@@ -1060,4 +1435,35 @@ function suggestTag(run: Point[], marks: WallOverlay[], known: string[], ppf: nu
   if (best) return { tag: best.tag, why: `the ${best.tag} tag printed ${ppf ? `${(best.d / ppf).toFixed(0)} ft` : "next to"} from this wall` };
   if (last && known.includes(last)) return { tag: last, why: "the wall type you traced last" };
   return null;
+}
+
+/** Overlay: another plan drawn under this one, for comparing. Only shown here; nothing is changed. */
+function OverlayDialog({ sheets, currentId, value, opacity, onPick, onOpacity, onClose }: {
+  sheets: Sheet[]; currentId: string; value: string | null; opacity: number;
+  onPick: (id: string | null) => void; onOpacity: (n: number) => void; onClose: () => void;
+}) {
+  return (
+    <div className="po-backdrop" role="dialog" aria-modal="true" aria-label="Overlay another plan" onClick={onClose}>
+      <div className="po-card" style={{ textAlign: "left", justifyItems: "stretch" }} onClick={(e) => e.stopPropagation()}>
+        <h2>Overlay another plan</h2>
+        <p className="xs muted" style={{ margin: 0 }}>
+          The chosen plan is drawn under this one from its top left corner, at its own size. It is only shown here; nothing is changed.
+        </p>
+        <div className="overlay-list" role="radiogroup" aria-label="Plans to overlay">
+          <label className="check"><input type="radio" name="overlay" checked={value === null} onChange={() => onPick(null)} />
+            <span>Off</span></label>
+          {sheets.filter((s) => s.id !== currentId).map((s) => (
+            <label key={s.id} className="check"><input type="radio" name="overlay" checked={value === s.id} onChange={() => onPick(s.id)} />
+              <span>{s.number} {s.title}</span></label>
+          ))}
+        </div>
+        <label className="xs muted">
+          Strength{" "}
+          <input type="range" min={10} max={70} value={opacity} onChange={(e) => onOpacity(Number(e.target.value))} aria-label="Overlay strength" />{" "}
+          {opacity}%
+        </label>
+        <button className="primary" onClick={onClose}>Done</button>
+      </div>
+    </div>
+  );
 }

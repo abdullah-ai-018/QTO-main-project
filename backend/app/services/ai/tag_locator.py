@@ -7,12 +7,14 @@ itself, never a guessed wall run. Every catalog tag Jev extracted from the infor
 2. ``ocr``: cached OCR lines, when the page has no text layer.
 3. ``jev``: when neither finds a single callout (outlined text, scans without OCR), Jev boxes the tag symbols.
 
-Jev then answers one yes/no question per located callout. The probability only sets ``confidence`` and
-``requires_review``: a located tag is never dropped because of it.
+Jev then answers one yes/no question per located callout. For a lettered tag the probability only sets ``confidence``
+and ``requires_review``: a located tag is never dropped because of it. A bare number is dropped only when Jev finds
+it below NUMBER_FLOOR (a room number or grid bubble is far more likely than a wall tag printed alone).
 """
 
 import re
 from math import ceil
+from statistics import median
 
 from PIL import Image
 
@@ -29,22 +31,42 @@ REGION_PADDING = 6.0
 MAX_VERIFY = 160  # Jev verification calls are bounded; the rest stay located and are flagged for review.
 MAX_JEV_TAGS = 24
 MAX_NUMERIC_VERIFY = 160  # Numbered-tag candidates checked by Jev; an unchecked bare number is not marked.
+NUMBER_FLOOR = 0.25  # A bare number Jev scores below this is a room number or grid bubble; above it, it is kept for review.
+GRID_LETTER_RATIO = 1.3  # a lone letter taller than this many times the page's text height is a grid bubble
 TEXT_CONFIDENCE = 0.9
 OCR_CONFIDENCE = 0.75
 _SEPARATOR = r"[\s\-‑–—]*"
 # What may surround a numbered tag printed as a callout: "(3)", "#3", "TYPE 3", "WT 3".
-_NUMERIC_WRAP = re.compile(r"^(?:\(|\[|#|type\s+|wall\s+type\s+|wt\.?\s*|ptn\.?\s*)?\s*(\d{1,3}[a-z]?)\s*(?:\)|\])?$", re.I)
+_NUMERIC_WRAP = re.compile(r"^(?:\(|\[|#|type\s+|wall\s+type\s+|wt\.?\s*|ptn\.?\s*)?\s*(\d{1,3}[a-z]?|[a-z])\s*(?:\)|\])?$", re.I)
 
 
 def _numeric(tag: str) -> bool:
-    """A tag made only of digits ("1", "10"): on a plan the same text is also a room number, grid bubble or detail."""
-    return wp.tag_key(tag).isdigit()
+    """A bare tag: only digits ("1", "10") or a single letter ("A"). On a plan the same text is also a room number,
+    grid bubble or detail mark, so such a tag is searched only where it is printed alone and Jev must find it possible."""
+    key = wp.tag_key(tag)
+    return key.isdigit() or (len(key) == 1 and key.isalpha())
+
+
+def _floor(tag: str) -> float:
+    """The lowest Jev score at which a bare tag is still marked. A single letter is also a grid bubble: it needs more."""
+    key = wp.tag_key(tag)
+    return wp.POSSIBLE if len(key) == 1 and key.isalpha() else NUMBER_FLOOR
 
 
 def _numeric_callout(text: str, tag: str) -> bool:
     """A numbered tag counts as a callout only when its line is the number alone (or "(3)", "TYPE 3")."""
     found = _NUMERIC_WRAP.match(text.strip())
     return bool(found) and wp.tag_key(found.group(1)) == wp.tag_key(tag)
+
+
+def _detail_bubble(box: Box, lines: list[dict]) -> bool:
+    """A number printed over (or under) a sheet number is a detail or section reference ("3" over "A-302")."""
+    height = max(box[3] - box[1], 1)
+    center = (box[0] + box[2]) / 2
+    return any(wp.SHEET_NUMBER.match(other["text"].strip()) and _valid_box(other.get("box"))
+               and abs((other["box"][0] + other["box"][2]) / 2 - center) <= 2.5 * height
+               and (-0.3 * height <= other["box"][1] - box[3] <= 1.6 * height or -0.3 * height <= box[1] - other["box"][3] <= 1.6 * height)
+               for other in lines)
 
 
 def _tag_pattern(tag: str) -> re.Pattern | None:
@@ -88,6 +110,8 @@ def _from_lines(lines: list[dict], tags: list[str], size: tuple[int, int], regio
     long_lines = [wp._center(line["box"]) for line in lines
                   if _valid_box(line.get("box")) and len((line.get("text") or "").strip()) > NOTE_LINE_CHARS]
     excluded = coverage["excluded"]
+    heights = [line["box"][3] - line["box"][1] for line in lines if _valid_box(line.get("box"))]
+    normal = median(heights) if heights else 0  # the height of ordinary text on this page
     main, right = [], []
     for line in lines:
         text, box = line.get("text") or "", line.get("box")
@@ -97,6 +121,12 @@ def _from_lines(lines: list[dict], tags: list[str], size: tuple[int, int], regio
             numeric = _numeric(tag)
             if numeric and not _numeric_callout(text, tag):
                 continue  # "101", "10'-0\"", "SEE 3/A-501": not a numbered wall tag
+            if numeric and _detail_bubble(box, lines):
+                excluded["detail_references"] = excluded.get("detail_references", 0) + 1
+                continue  # "1" over "A-302": a section or detail reference, not a wall tag
+            if len(wp.tag_key(tag)) == 1 and normal and box[3] - box[1] > GRID_LETTER_RATIO * normal:
+                excluded["grid_bubbles"] = excluded.get("grid_bubbles", 0) + 1
+                continue  # a lone letter in larger type than the text around it is a grid bubble, not a wall tag
             for match in pattern.finditer(text):
                 stripped = text.strip()
                 if len(stripped) > MAX_CALLOUT_CHARS or (
@@ -270,17 +300,18 @@ def locate_tags(image: Image.Image, lines: list[dict], catalog: list[dict], sour
     # Only wall tags are marked. Jev's answer decides: a callout Jev says is not a wall-type tag (a note reference, a
     # detail mark, a room or grid number) is left out. A bare number must also be verified: unverified, it is too
     # likely a room number or grid bubble. A lettered tag Jev could not check stays, flagged for review.
-    kept, numbers, rejected = [], 0, 0
+    # A lettered tag printed in the drawing and named in the wall-type list is marked: Jev's yes/no answer is too noisy
+    # on small callouts to remove one (it scored real ones low), so it only sets the confidence and the review flag.
+    # A bare number is also a room number, grid bubble or detail mark: it is marked when Jev finds it above NUMBER_FLOOR,
+    # and flagged for review unless Jev is sure (CONFIRMED). Unverified bare numbers are not marked.
+    kept, numbers = [], 0
     for item in found:
-        if item["_verified"] and item["confidence"] < wp.POSSIBLE:
-            numbers += bool(item.get("_numeric"))
-            rejected += not item.get("_numeric")
-        elif item.get("_numeric") and (not item["_verified"] or item["confidence"] < wp.CONFIRMED):
-            numbers += 1  # a bare number is marked only when Jev is sure it is a wall tag: section and room numbers are not
+        if item.get("_numeric") and (not item["_verified"] or item["confidence"] < _floor(item["tag"])):
+            numbers += 1
         else:
             kept.append(item)
     coverage["excluded"]["numbers_not_wall_tags"] = numbers
-    coverage["excluded"]["not_wall_tags"] = rejected
+    coverage["excluded"]["not_wall_tags"] = 0
     found = kept
     coverage["callouts_found"] = coverage["walls_found"] = coverage["walls_linked"] = len(found)
     for item in found:

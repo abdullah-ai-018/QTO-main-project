@@ -117,6 +117,26 @@ def detect_scale(text: str) -> tuple[str, float] | None:
     return Counter(found).most_common(1)[0][0]
 
 
+def joined_sheet_number(spans: list[tuple[float, str, float, float]]) -> str:
+    """A sheet number printed in pieces ("A" above "1.0", or "A-" beside "2.0"): join the largest text of the title
+    block in reading order and keep the result only when it reads as a sheet number.
+
+    `spans` are (font size, text, x, y) in visible-page coordinates, sorted by size, largest first.
+    """
+    if not spans:
+        return ""
+    biggest = spans[0][0]
+    big = sorted((s for s in spans if s[0] >= biggest * 0.85), key=lambda s: s[3])
+    rows: list[list[tuple[float, str, float, float]]] = []
+    for item in big:  # text on one row (within 0.6 of the font size vertically) is read left to right
+        if rows and abs(item[3] - rows[-1][0][3]) <= 0.6 * biggest:
+            rows[-1].append(item)
+        else:
+            rows.append([item])
+    joined = "".join(t for row in rows for _, t, _, _ in sorted(row, key=lambda s: s[2])).replace(" ", "")
+    return joined if SHEET_NUMBER.match(joined) else ""
+
+
 def guess_sheet_info(page: "fitz.Page") -> tuple[str, str]:
     """Look in the title block (bottom-right) for the biggest sheet-number-like text and a title."""
     w, h = page.rect.width, page.rect.height  # visible (rotated) size
@@ -131,10 +151,10 @@ def guess_sheet_info(page: "fitz.Page") -> tuple[str, str]:
                 r = fitz.Rect(span["bbox"]) * rot if page.rotation else fitz.Rect(span["bbox"])
                 x0, y0 = r.x0, r.y0
                 if x0 > w * 0.6 and y0 > h * 0.6:
-                    spans.append((span["size"], t))
+                    spans.append((span["size"], t, x0, y0))
     spans.sort(key=lambda s: -s[0])
-    number = next((t for _, t in spans if SHEET_NUMBER.match(t)), "")
-    texts = [t for _, t in spans if t != number and len(t) > 4 and re.search(r"[A-Za-z]{3}", t)
+    number = next((t for _, t, _, _ in spans if SHEET_NUMBER.match(t)), "") or joined_sheet_number(spans)
+    texts = [t for _, t, _, _ in spans if t != number and len(t) > 4 and re.search(r"[A-Za-z]{3}", t)
              and not SHEET_NUMBER.match(t)]
     # Prefer text that reads like a drawing title over the (often larger) project name.
     title = next((t for t in texts if TITLE_WORDS.search(t)), texts[0] if texts else "")

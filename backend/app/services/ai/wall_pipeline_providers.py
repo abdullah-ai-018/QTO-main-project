@@ -197,6 +197,17 @@ def _region(bounds: Box, size: tuple[int, int], padding: float = 0) -> Box:
 LEGEND_TAG = re.compile(
     r"(?<![\w-])(?:[A-Z]{1,3}(?:\s*[-‑–—.]\s*)?\d{1,3}[A-Z]?(?:[.-]\d{1,2})?|\d[A-Z]\d?|PW)(?![\w-])", re.I)
 SHEET_NUMBER = re.compile(r"^[A-Z]{1,2}-\d{3}(?:\.\d{1,2})?$", re.I)  # A-401, LP-101, Z-101.00; WT-10 stays a tag.
+# A-6.2, A117.1, S3.1, R11.4: a drawing, detail or code reference printed with a decimal, never a wall tag.
+SHEET_REFERENCE = re.compile(r"^[A-Z]{1,3}\s*[-.]?\s*\d{1,3}\.\d{1,3}$", re.I)
+# "FAX. 201", "TEL. 201": a word followed by a number is a label (phone, revision, item), not a wall tag.
+LABEL_WORD = re.compile(r"^(?:FAX|TEL|PH|PHONE|EMAIL|DWG|REV|JOB|SEC|SH|ITEM|NOTE|FIG|DET|RM|NO)\b", re.I)
+# Title block and contact text: e-mail, phone numbers, "Checked By", "Job No".
+CONTACT_TEXT = re.compile(r"[\w.+-]+@[\w-]+\.[a-z]{2,}|\b\d{3}[.\-\s]\d{3}[.\-\s]\d{4}\b|\b(?:checked|drawn)\s+by\b|\b(?:job|project)\s+no\b", re.I)
+# What makes a printed row a WALL: construction words. A finish, fixture or trim code row has none of them.
+WALL_EVIDENCE = re.compile(
+    r"\b(?:rated|partitions?|shaft|chase|furr(?:ed|ing)|studs?|gwb|gyp\w*|drywall|sheetrock|cmu|masonry|"
+    r"fire[- ]?test|ga\s+file|ul\s+design|plaster|lath|hr\b|hours?|assembly|parapet|storefront|office\s?front|"
+    r"curtain\s?wall|privacy\s+wall|knee\s+wall|demising|fire\s?wall|party\s+wall)\b", re.I)
 WINDOW_SCHEDULE = re.compile(r"\b(?:LOW-E|CFM|U-?FACTOR|SHGC)\b|\bF=|\bC=", re.I)  # Checked on the joined row cells.
 DETAIL_TITLE = re.compile(r"\bN\.T\.S\b", re.I)  # Checked on the tag's own line only.
 
@@ -210,12 +221,27 @@ DIMENSION_NOTE = re.compile(r"^(?:MAX|MIN)\b", re.I)
 TAG_LIST = re.compile(r"(?<![\w-])[A-Z]{1,2}-?\d[A-Z]?\s*,\s*[A-Z]{1,2}-?\d[A-Z]?\s*,", re.I)  # "F-1, H-3, H-5": a use-group key
 
 
+SPEC_SENTENCE = re.compile(r"\b(?:shall|must|should)\b", re.I)  # specification language ("MASONRY UNITS SHALL BE TYPE N-1") is a sentence, not a legend row
+DETAIL_WORD = re.compile(r"\b(?:detail|elevation|section)\b", re.I)
+
+
+def _has_scale(text: str) -> bool:
+    """A row that names a detail, an elevation or a section and prints its scale (3" = 1'-0") is that drawing's title, not
+    a row of a wall types legend. (A legend whose wall types are drawn as details, each with its scale, is not meant:
+    its rows do not call themselves a detail, an elevation or a section.)"""
+    from app.services.documents.pdf_processing import printed_scales
+
+    return bool(DETAIL_WORD.search(text) and printed_scales(text))
+
+
 def _non_wall_row(tag: str, text: str, own_line: str | None = None) -> bool:
     """Drop only rows that are certainly not wall tags: sheet numbers, R-value insulation labels, window
     schedule rows, door/window tag families without a wall material, dimension notes and detail titles.
     Everything else stays, with review flagged later."""
-    return bool(SHEET_NUMBER.match(tag) or re.match(r"^R-\d", tag, re.I) or WINDOW_SCHEDULE.search(text)
-                or TAG_LIST.search(text)
+    return bool(SHEET_NUMBER.match(tag) or SHEET_REFERENCE.match(tag) or LABEL_WORD.match(tag)
+                or re.match(r"^R-\d", tag, re.I) or WINDOW_SCHEDULE.search(text) or CONTACT_TEXT.search(text)
+                or TAG_LIST.search(text) or _has_scale(text) or (
+                own_line is not None and SPEC_SENTENCE.search(text) and not own_line.lstrip().upper().startswith(tag.upper()))
                 or DIMENSION_NOTE.match(tag) or (OPENING_TAG.match(tag) and not MATERIAL.search(text))
                 or DETAIL_TITLE.search(text if own_line is None else own_line))
 
@@ -243,6 +269,8 @@ def _legend_candidates(lines: list[dict]) -> list[dict]:
                      and abs(other["box"][0] - bounds[0]) <= 4 * height
                      and y < _center(other["box"])[1] <= y + 4 * height]
             snippets.extend(sorted(below, key=lambda item: item["box"][1])[:3])
+        else:  # the sentence may run on under its first line, whether the tag stands apart or starts the line
+            snippets.extend(_continuation(neighbors[0] if neighbors else line, lines, snippets))
         joined = "\n".join(item["text"] for item in snippets)
         if _non_wall_row(tag, joined, text):  # Window labels such as LOW-E often sit in the neighboring cells.
             continue
@@ -250,7 +278,49 @@ def _legend_candidates(lines: list[dict]) -> list[dict]:
     return candidates
 
 
+CONTINUATION_LINES = 4  # a legend row's sentence runs onto at most this many more lines
+
+
+def _continuation(anchor: dict, lines: list[dict], used: list[dict]) -> list[dict]:
+    """The lines that finish a legend row's sentence under its first line ("...TYPE X ABUSE, MOLD AND MOISTURE" then
+    "RESISTANT GYPSUM BOARD"). They start at the same left edge, follow one line spacing apart, and stop where another
+    legend row begins (a tag sits to the left of a line, or the next line starts with a tag)."""
+    ax0, height = anchor["box"][0], max(anchor["box"][3] - anchor["box"][1], 1)
+    taken = {id(item) for item in used}
+    found, last = [], anchor
+    for _ in range(CONTINUATION_LINES):
+        under = [other for other in lines if id(other) not in taken and abs(other["box"][0] - ax0) <= 1.5 * height
+                 and -0.3 * height <= other["box"][1] - last["box"][3] <= 0.9 * height
+                 and not LEGEND_TAG.match(other["text"].strip())]
+        if not under:
+            break
+        nxt = min(under, key=lambda other: other["box"][1])
+        row = _center(nxt["box"])[1]
+        another_row = any(id(tag) not in {id(item) for item in used} and len(tag["text"].strip()) <= 6 and (LEGEND_TAG.fullmatch(tag["text"].strip())
+                                                           or CELL_TAG.match(tag["text"].strip()))
+                          and -0.5 * height <= nxt["box"][0] - tag["box"][2] <= 6 * height  # the tag just left of this line
+                          and abs(_center(tag["box"])[1] - row) <= 0.8 * height
+                          for tag in lines)
+        if another_row:
+            break
+        found.append(nxt)
+        taken.add(id(nxt))
+        last = nxt
+    return found
+
+
 CELL_TAG = re.compile(r"^(?:\d{1,2}|\d{1,2}[A-Za-z])$")
+# Partition types lettered A, B, C ... in a "PARTITION TYPES" legend: one capital letter in its own cell.
+LETTER_CELL = re.compile(r"^[A-Z]$")
+TYPE_HEADING = re.compile(r"\b(?:WALL|PARTITION)S?(?:\s*&\s*PARTITION)?\s+(?:TYPES|LEGEND|SCHEDULE|ASSEMBLIES|KEY)\b", re.I)
+LETTER_ABOVE = 0.6     # a lettered legend's first description line starts at most this far (letter heights) above its letter
+LETTER_BELOW = 3.0     # and its last line ends within this many letter heights below it
+HEADING_REACH = 15.0  # a lettered legend sits within this many heading heights of its "PARTITION TYPES" heading
+STUD_WORD = re.compile(r"\bstuds?\b|\bgwb\b|\bgyp", re.I)
+STRONG_WALL = re.compile(r"\b(?:rated|partitions?|shaft|chase)\b", re.I)  # a numbered row on an unflagged page needs one of these
+BARE_ROW_REACH = 60.0  # a tag row with no wall wording is kept only this close to the page's types heading
+# What a wall tag looks like: 2, 3B, 7A, WT-10, GL1, LTB. 1, PW. A decimal ("A-6.2") is a drawing reference.
+PLAIN_TAG = re.compile(r"^(?:\d{1,2}[A-Z]?|[A-Z]{1,3}[-.\s]*\d{1,3}[A-Z]?|PW)$", re.I)
 # Words that make a row a wall or partition description. A bare number is a wall tag only beside one of these.
 WALL_ROW_WORDS = re.compile(r"\b(?:rated|partition|shaft|chase|furred|masonry|cmu|gwb|gypsum)\b", re.I)
 WALL_SPEC = re.compile(r"\b(?:rated|partition|shaft wall|chase wall|furred|masonry|fire test|ga file)\b", re.I)
@@ -296,6 +366,12 @@ def _cell_legend_candidates(lines: list[dict]) -> list[dict]:
     the next tag cell on the row, and lines below it up to the next cell in the same column.
     """
     cells = [line for line in lines if CELL_TAG.match(line["text"].strip()) and len(line["text"].strip()) <= 3]
+    # A single capital letter is a wall type only inside a partition-types legend: next to its heading. Elsewhere it is
+    # a grid bubble or a detail mark.
+    headings = [line for line in lines if len(line["text"].strip()) <= 40 and TYPE_HEADING.search(line["text"])]
+    cells += [line for line in lines if LETTER_CELL.match(line["text"].strip())
+              and any(abs(_center(line["box"])[1] - _center(head["box"])[1]) <= HEADING_REACH * max(head["box"][3] - head["box"][1], 1)
+                      for head in headings)]
     candidates = []
     for cell in cells:
         x0, y0, x1, y1 = cell["box"]
@@ -304,21 +380,38 @@ def _cell_legend_candidates(lines: list[dict]) -> list[dict]:
         beside = [other["box"][0] for other in cells if other is not cell and other["box"][0] > x1
                   and abs(_center(other["box"])[1] - cy) <= CELL_ROW_BAND * height]
         right_limit = min([*beside, x1 + CELL_REACH * height])  # a description is a few inches wide, not the whole sheet
-        column = [_center(other["box"])[1] for other in cells if other is not cell and abs(other["box"][0] - x0) <= 2 * height]
+        # Only cells of the same kind bound a description: a lettered legend is not cut short by a numbered cell above.
+        is_letter = bool(LETTER_CELL.match(cell["text"].strip()))
+        column = [_center(other["box"])[1] for other in cells if other is not cell and abs(other["box"][0] - x0) <= 2 * height
+                  and bool(LETTER_CELL.match(other["text"].strip())) == is_letter]
         # A description is laid out around its tag, so the lines belong to whichever tag in the column is nearest:
         # the boundary with a neighbouring tag is halfway between the two.
         above = max((y for y in column if y < cy - height), default=None)
         below = min((y for y in column if y > cy + height), default=None)
-        top = (above + cy) / 2 if above is not None else cy - CELL_ABOVE * height
-        bottom = (below + cy) / 2 if below is not None else cy + CELL_BELOW * height
+        top = (above + cy) / 2 if above is not None else cy - (LETTER_ABOVE if is_letter else CELL_ABOVE) * height
+        bottom = (below + cy) / 2 if below is not None else cy + (LETTER_BELOW if is_letter else CELL_BELOW) * height
+        if is_letter:
+            # The letters of a legend stand in a row at an even spacing: a description stays within one spacing of its
+            # letter, so the last letter does not reach the notes column beside the legend.
+            row = sorted(other["box"][0] for other in cells if LETTER_CELL.match(other["text"].strip())
+                         and abs(_center(other["box"])[1] - cy) <= CELL_ROW_BAND * height)
+            gaps = sorted(b - a for a, b in zip(row, row[1:]))
+            right_limit = min(right_limit, x1 + (0.8 * gaps[len(gaps) // 2] if gaps else CELL_REACH * height))
+            top, bottom = max(top, cy - LETTER_ABOVE * height), min(bottom, cy + LETTER_BELOW * height)
         rows = [other for other in lines if other is not cell and not CELL_TAG.match(other["text"].strip())
                 and x1 - 4 <= other["box"][0] < right_limit - 4
                 and other["box"][3] - other["box"][1] >= 0.45 * height  # drawing marks (x, dimension ticks) are smaller
                 and top <= _center(other["box"])[1] <= bottom]
-        rows.sort(key=lambda item: (round(_center(item["box"])[1] / (height * 0.8)), item["box"][0]))
+        rows.sort(key=lambda item: (round(_center(item["box"])[1] / (height * (0.5 if is_letter else 0.8))), item["box"][0]))
         text = "\n".join(item["text"] for item in rows[:12])
         if not WALL_ROW_WORDS.search(text) or _non_wall_row(cell["text"].strip(), text):
             continue
+        if TYPE_HEADING.match(text.strip()):
+            continue  # "2  PARTITION TYPES": the detail number of the legend's own title, not wall type 2
+        if cell["text"].strip().isdigit() and not headings and not (
+                STRONG_WALL.search(text) and (MATERIAL.search(text) or STUD_WORD.search(text))):
+            continue  # a bare number is a wall type in a legend with a types heading, or where its row builds a partition
+            #           (rated, with a board or studs). Otherwise it is a keynote ("1 TYP. PLUMBING CHASE")
         if cell["text"].strip().isdigit():
             own_row = " ".join(item["text"] for item in rows if abs(_center(item["box"])[1] - cy) <= CELL_SAME_ROW * height)
             if not NUMERIC_ROW_WORDS.search(own_row):
@@ -330,8 +423,17 @@ def _cell_legend_candidates(lines: list[dict]) -> list[dict]:
 def _all_legend_candidates(lines: list[dict]) -> list[dict]:
     """The text-row candidates plus the tag-cell rows; a cell row replaces the shorter same-line candidate."""
     cells = _cell_legend_candidates(lines)
+    # A legend uses one family of tags. When a page's partition legend is lettered (A, B, C ...), a numbered callout of
+    # a detail on the same page is not a wall type.
+    if sum(bool(LETTER_CELL.match(item["tag"])) for item in cells) >= 2:
+        cells = [item for item in cells if LETTER_CELL.match(item["tag"])]
     taken = {id(item["lines"][0]) for item in cells}
     return [item for item in _legend_candidates(lines) if id(item["lines"][0]) not in taken] + cells
+
+
+def wall_evidence(text: str) -> bool:
+    """Does the printed row describe a wall (construction words), as opposed to a finish, fixture or reference?"""
+    return bool(WALL_EVIDENCE.search(text) or (re.search(r"\bwall\b", text, re.I) and MATERIAL.search(text)))
 
 
 def extract_wall_types(image: Image.Image, lines: list[dict], page_number: int, *,
@@ -350,9 +452,22 @@ def extract_wall_types(image: Image.Image, lines: list[dict], page_number: int, 
         if not specified_only:
             total["extraction_warning"] = "No wall tag rows could be read from this information page."
         return [], total
+    headings = [line for line in lines if len(line["text"].strip()) <= 40 and TYPE_HEADING.search(line["text"])]
     result = []
     for item in candidates:
         text = item["text"]
+        if specified_only and item["tag"].strip().isdigit() and not STRONG_WALL.search(text):
+            continue  # a numbered keynote of a detail or section, not a legend row: only "rated" or "partition" rows count
+        if not wall_evidence(text):
+            # Nothing in the row describes a wall. On a wall information page a plainly shaped tag is still kept (its
+            # description may be a drawing), flagged for review, but only standing alone near the page's own types
+            # heading. A finish code, fixture, contact line or reference never is.
+            near = any(
+                abs(_center(item["lines"][0]["box"])[1] - _center(head["box"])[1])
+                <= BARE_ROW_REACH * max(head["box"][3] - head["box"][1], 1) for head in headings)
+            alone = re.sub(r"[\s.\-]", "", text).upper() == re.sub(r"[\s.\-]", "", item["tag"]).upper()
+            if specified_only or not alone or not PLAIN_TAG.match(item["tag"].strip()) or not near:
+                continue
         materials = list(dict.fromkeys(match.group() for match in MATERIAL.finditer(text)))
         thickness, assembly = THICKNESS.search(text), ASSEMBLY.search(text)
         # "2 HOUR RATED PARTITION" is a real specification even though it names no board or stud.
@@ -734,7 +849,11 @@ def annotate_walls(image: Image.Image, walls: list[dict]) -> tuple[dict[str, Ann
             raise _error("Gemini returned the same physical boundary twice.", total)
         centerline = _path(row.get("centerline"), image.size, total, scope)
         if any(not _near_detection(path, detection, image.size) for path in (*boundaries, centerline)):
-            raise _error("Gemini returned a path outside the corresponding Jev wall detection.", total)
+            # One wall's side lines that stray from its own box must not fail the whole plan: that wall keeps its
+            # tag mark and is left without side lines, for the estimator to see and review.
+            results[key] = {"boundaries": [], "centerline": [], "confidence": 0.0,
+                            "reason": "Gemini's side lines did not sit on this wall's box, so none are shown."}
+            continue
         results[key] = {
             "boundaries": boundaries, "centerline": centerline,
             "confidence": _prob(row.get("confidence"), "Gemini", total, optional=True),

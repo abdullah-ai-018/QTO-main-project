@@ -350,3 +350,23 @@ class AssistantStartOut(BaseModel):
     suggestions: list[str] = Field(default_factory=list)
     ready: bool
     note: str | None = None
+
+
+# ---------- markups (pen, highlight, note, picture) ----------
+class MarkupIn(BaseModel):
+    kind: Literal["pen", "highlight", "note", "image"]
+    points: list[Point] = Field(min_length=1, max_length=2000)
+    color: str = Field(default="#dc2626", pattern=r"^#[0-9a-fA-F]{6}$")
+    text: str | None = Field(default=None, max_length=500)
+    data: str | None = Field(default=None, max_length=2_800_000)  # a picture: about 2 MB as a data URL
+
+
+class MarkupOut(ORM):
+    id: str
+    sheet_id: str
+    kind: str
+    points: list[Point]
+    color: str
+    text: str | None = None
+    data: str | None = None
+    created_at: datetime

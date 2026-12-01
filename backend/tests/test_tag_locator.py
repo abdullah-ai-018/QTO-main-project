@@ -105,10 +105,13 @@ def test_jev_fallback_runs_when_the_text_layer_has_no_catalog_tag(monkeypatch):
     assert found and usage["coverage"]["tier"] == "jev"
 
 
-def test_a_callout_jev_says_is_not_a_wall_tag_is_not_marked(monkeypatch):
+def test_a_lettered_callout_jev_doubts_is_kept_and_flagged_never_dropped(monkeypatch):
+    """Jev scored real printed wall tags as low as 0.13: a text match of a wall-type tag is marked, flagged for review."""
     monkeypatch.setattr(vp, "ask_jev", jev(probability=.04))
     found, usage = tl.locate_tags(IMAGE, [line("1C", 400, 400, 20), line("WT-8", 100, 200)], CATALOG, "text")
-    assert found == [] and usage["coverage"]["excluded"]["not_wall_tags"] == 2
+    assert {item["tag"] for item in found} == {"1C", "WT-8"}
+    assert all(item["requires_review"] for item in found)
+    assert usage["coverage"]["excluded"]["not_wall_tags"] == 0
 
 
 def test_an_unsure_wall_tag_is_kept_for_review(monkeypatch):
@@ -166,9 +169,8 @@ def test_numbered_wall_tags_are_marked_only_where_jev_confirms_a_wall_tag(monkey
 
     monkeypatch.setattr(vp, "ask_jev", jev(.2))                            # Jev: not a wall tag (a grid bubble)
     found, usage = tl.locate_tags(IMAGE, lines, catalog, "text")
-    assert found == []
+    assert [item["tag"] for item in found] == ["WT-8"]                     # the lettered tag is never dropped
     assert usage["coverage"]["excluded"]["numbers_not_wall_tags"] == 3
-    assert usage["coverage"]["excluded"]["not_wall_tags"] == 1
 
     def down(state, questions, png):
         raise llm.AIError("Jev is down")
@@ -188,8 +190,35 @@ def test_a_lettered_tag_the_text_missed_is_searched_on_the_image(monkeypatch):
     assert [item["evidence"]["source"] for item in found if item["tag"] == "1C"] == ["text"]
 
 
-def test_a_bare_number_needs_a_sure_answer_to_be_marked(monkeypatch):
-    """A section number is not a wall tag unless Jev is sure: 0.6 is not enough."""
-    monkeypatch.setattr(vp, "ask_jev", jev(probability=.6))
-    found, usage = tl.locate_tags(IMAGE, [line("3", 200, 200, 10)], [{"tag": "3"}], "text")
+def test_a_bare_number_is_marked_above_the_floor_and_flagged_unless_sure(monkeypatch):
+    """A bare number printed in a wall-type symbol is marked when Jev scores it above the floor (0.25), and flagged
+    for review below 0.75 (real stair-partition '4' callouts scored 0.27 to 0.64)."""
+    monkeypatch.setattr(vp, "ask_jev", jev(probability=.3))
+    found, usage = tl.locate_tags(IMAGE, [line("4", 200, 200, 10)], [{"tag": "4"}], "text")
+    assert len(found) == 1 and found[0]["requires_review"] is True
+
+    monkeypatch.setattr(vp, "ask_jev", jev(probability=.2))
+    found, usage = tl.locate_tags(IMAGE, [line("4", 200, 200, 10)], [{"tag": "4"}], "text")
     assert found == [] and usage["coverage"]["excluded"]["numbers_not_wall_tags"] == 1
+
+
+def test_a_single_letter_tag_is_marked_only_where_it_is_printed_alone_and_jev_finds_it_possible(monkeypatch):
+    """A lone "A" is also a grid bubble or a detail mark: it needs a better score than a bare number (0.55)."""
+    lines = [line("A", 200, 200, 10), line("(A)", 400, 300, 20), line("A ROOM", 600, 400, 40), line("RM A", 700, 500, 30)]
+    monkeypatch.setattr(vp, "ask_jev", jev(probability=.4))
+    found, usage = tl.locate_tags(IMAGE, lines, [{"tag": "A"}], "text")
+    assert found == [] and usage["coverage"]["excluded"]["numbers_not_wall_tags"] == 2
+
+    monkeypatch.setattr(vp, "ask_jev", jev(probability=.7))
+    found, usage = tl.locate_tags(IMAGE, lines, [{"tag": "A"}], "text")
+    assert sorted(item["evidence"]["line_box"][0] for item in found) == [200, 400]  # never "A ROOM" or "RM A"
+    assert all(item["requires_review"] for item in found)  # 0.7 is below the confirmed level
+
+
+def test_a_number_over_a_sheet_number_is_a_detail_bubble_not_a_wall_tag(monkeypatch):
+    """Real marks of a plan: the "1" of a section bubble ("1" over "A-302") was marked as wall type 1."""
+    monkeypatch.setattr(vp, "ask_jev", jev(.9))
+    lines = [line("1", 200, 200, 10), line("A-302", 190, 214, 40), line("1", 500, 300, 10), line("A-210", 495, 360, 40)]
+    found, usage = tl.locate_tags(IMAGE, lines, [{"tag": "1"}], "text")
+    assert [item["evidence"]["line_box"][0] for item in found] == [500]  # the second is far from its sheet number
+    assert usage["coverage"]["excluded"]["detail_references"] == 1

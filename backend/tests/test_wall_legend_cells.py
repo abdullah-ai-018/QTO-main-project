@@ -122,3 +122,50 @@ def test_tightly_stacked_tag_cells_do_not_take_each_others_description_lines():
     types = _types(lines)
     assert "TWO LAYERS" in types["2A"]["description"] and "ONE LAYER" not in types["2A"]["description"]
     assert "ONE LAYER" in types["1"]["description"] and "TWO LAYERS" not in types["1"]["description"]
+
+
+# ---- a legend row's sentence that runs onto the next lines ----
+
+def _at(text, x, y, w=300, h=29):
+    return {"text": text, "box": [x, y, x + w, y + h]}
+
+
+def test_a_legend_description_that_runs_onto_the_next_line_is_read_whole():
+    """Real rows of a plan set: "A3" with "...TYPE X ABUSE, MOLD AND MOISTURE" and, one line down, "RESISTANT GYPSUM
+    BOARD". Only the first line was read, so the board (and the material) was never found."""
+    from app.services.ai import wall_pipeline_providers as wp
+
+    lines = [_at("A2", 1830, 400, 32), _at('3 5/8" METAL STUD W/ (1) LAYER TILE BACKER PANEL CEMENT BOARD', 1949, 391, 900),
+             _at("A3", 1830, 467, 32), _at('3 5/8" METAL STUD W/ (1) LAYER TYPE X ABUSE, MOLD AND MOISTURE', 1949, 458, 900),
+             _at("RESISTANT GYPSUM BOARD", 1949, 487, 370),
+             _at("A4", 1830, 560, 32), _at('3 5/8" METAL STUD W/ (1) LAYER 5/8" TYPE X GYPSUM BOARD', 1949, 551, 900),
+             _at("HEAD", 1804, 682, 72), _at("UNDERSIDE OF METAL", 2697, 607, 228)]
+    rows = {item["tag"]: item["text"] for item in wp._legend_candidates(lines)}
+    assert rows["A3"].splitlines() == ['A3', '3 5/8" METAL STUD W/ (1) LAYER TYPE X ABUSE, MOLD AND MOISTURE', "RESISTANT GYPSUM BOARD"]
+    assert "GYPSUM" not in rows["A2"] and "GYPSUM" not in rows["A4"].replace("GYPSUM BOARD", "")  # rows do not run into each other
+    assert rows["A2"].splitlines()[-1].endswith("CEMENT BOARD")  # the next row (A3) is not pulled in
+    assert "HEAD" not in rows["A4"] and "UNDERSIDE" not in rows["A4"]
+
+
+def test_a_legend_in_two_columns_reads_each_row_whole_and_does_not_mix_them():
+    """Real layout: A3 in the left column, A4 in the right column on the same height, A4's text on four lines."""
+    from app.services.ai import wall_pipeline_providers as wp
+
+    lines = [_at("A3", 1830, 467, 32), _at("3 5/8 METAL STUD W/ (1) LAYER TYPE X", 1949, 458, 900), _at("RESISTANT GYPSUM BOARD", 1949, 487, 370),
+             _at("A4", 3179, 373, 32), _at("3 5/8 METAL STUD W/ (1) LAYER 5/8 TYPE X", 3298, 366, 900),
+             _at("RESISTANT GYPSUM BOARD AND (1) LAYER 1 TYPE X", 3298, 395, 900), _at("MOISTURE RESISTANT GYPSUM BOARD - COORDINATE", 3298, 424, 900),
+             _at("AND FINISH PLANS.", 3298, 454, 250)]
+    rows = {item["tag"]: item["text"].splitlines() for item in wp._legend_candidates(lines)}
+    assert len(rows["A3"]) == 3 and rows["A3"][-1] == "RESISTANT GYPSUM BOARD"
+    assert len(rows["A4"]) == 5 and rows["A4"][-1] == "AND FINISH PLANS."  # the whole sentence, none of A3's lines
+
+
+def test_numbers_on_a_page_of_details_are_keynotes_not_wall_types():
+    """Real rows of a details sheet: "1 TYP. PLUMBING CHASE", "2 TYP. GMU JAMB PERPENDICULAR TO PARTITION"."""
+    from app.services.ai import wall_pipeline_providers as wp
+
+    rows = [_at("1", 100, 100, 20), _at("TYP. PLUMBING CHASE", 150, 100, 400),
+            _at("2", 100, 160, 20), _at("TYP. GMU JAMB PERPENDICULAR TO PARTITION", 150, 160, 600)]
+    assert wp._cell_legend_candidates(rows) == []
+    with_heading = [*rows, _at("WALL TYPES", 100, 40, 300)]
+    assert {item["tag"] for item in wp._cell_legend_candidates(with_heading)} == {"1", "2"}  # in a wall types legend they are types

@@ -17,23 +17,40 @@ def _setting(settings: dict, key: str) -> float:
 
 _RATED = r"TYPE\s*['\"‘’“”]?\s*X\s*['\"‘’“”]?"
 # 5/8" GWB, 5/8" TYPE X GYP. BD., 1/2" G.W.B., 5/8" GYPSUM WALLBOARD TYPE 'X', 1/2" CEMENT BOARD / CEMENTITIOUS BACKER
+# What a board is called besides its type: "ABUSE, MOLD AND MOISTURE RESISTANT", "FIRE-RESISTANT", "WATER RESISTANT".
+_QUALITY = r"(?:abuse|mold|mildew|moisture|water|fire|impact|sound|glass[\s-]?mat|paperless|fiberglass|faced|core|code|resistant|resistance|proof)"
 _BOARD = re.compile(
-    rf"(\d{{1,2}}/\d{{1,2}})\s*[\"”″]?\s*(?:({_RATED})\s*)?"
-    r"(GWB|G\.\s?W\.\s?B\.?|GYP(?:SUM)?\.?\s*(?:WALL\s*)?(?:BOARD|BD)\.?|GYPSUM|"
+    rf"(?:(?P<t>\d{{1,2}}/\d{{1,2}})\s*[\"”″]?\s*)?(?:(?P<r1>{_RATED})[\s,]*)?"
+    rf"(?P<q>(?:{_QUALITY}[\s,/&-]*(?:and\s+)?)*)"
+    r"(?P<k>GWB|G\.\s?W\.\s?B\.?|GYP(?:SUM)?\.?\s*(?:WALL\s*)?(?:BOARD|BD)\.?|GYPSUM|"
     r"CEMENT(?:ITIOUS)?\s+(?:BACKER\s+)?(?:BOARD|BD\.?|UNITS?)|CEMENT(?:ITIOUS)?\s+BACKER)"
-    rf"(?:\s*,?\s*({_RATED}))?", re.I)
+    rf"(?:\s*,?\s*(?P<r2>{_RATED}))?", re.I)
+
+
+def _board_matches(text: str) -> list[re.Match]:
+    """The boards a legend prints. A board with its thickness (5/8" GWB) is a sure reading. A board with no thickness
+    ("TYPE X ABUSE, MOLD AND MOISTURE RESISTANT GYPSUM BOARD") counts only when the text prints no thickness at all, so
+    a later "GYP. BD." in a note is never taken for one more board."""
+    found = list(_BOARD.finditer(text))
+    with_thickness = [match for match in found if match.group("t")]
+    return with_thickness or found
 
 
 def _board_name(found: re.Match) -> str:
-    thickness, rated, kind = found.group(1), found.group(2) or found.group(4), found.group(3).upper()
-    return f"{thickness}\" {'Type X ' if rated else ''}{'cement board' if kind.startswith('CEMENT') else 'GWB'}"
+    thickness, rated, kind = found.group("t"), found.group("r1") or found.group("r2"), found.group("k").upper()
+    words = [w.lower() for w in re.findall(r"[A-Za-z]+", found.group("q") or "") if w.lower() != "and"]
+    resistant = any(w in ("resistant", "resistance", "proof") for w in words)
+    kinds = [w for w in dict.fromkeys(words) if w not in ("resistant", "resistance", "proof")]
+    quality = "/".join(kinds) + ("-resistant" if resistant and kinds else "resistant" if resistant else "")
+    return (f"{thickness}\" " if thickness else "") + ("Type X " if rated else "") + (f"{quality} " if quality else "") + (
+        "cement board" if kind.startswith("CEMENT") else "GWB")
 
 
 def legend_material(text: str | None) -> str | None:
     """The first board the legend prints for a wall type (for example 5/8" Type X GWB), so a side with no chosen
     material still says what the legend expects there."""
-    found = _BOARD.search(text or "")
-    return _board_name(found) if found else None
+    found = _board_matches(text or "")
+    return _board_name(found[0]) if found else None
 
 
 _LAYER_BEFORE = re.compile(r"(one|two|three|single|double|triple|[123])\)?\s+(?:layers?|ply)\s+(?:of\s*)?$", re.I)
@@ -87,7 +104,7 @@ def legend_faces(text: str | None) -> list[dict] | None:
     - "... ON TOP OF THE BASE LAYER OF 5/8" GWB" -> the base layer is not counted twice.
     """
     text = text or ""
-    found_all = list(_BOARD.finditer(text))
+    found_all = _board_matches(text)
     boards = []  # the boards that add a layer: not an alternative, not a pointer back at the base layer
     for n, found in enumerate(found_all):
         lead = text[found_all[n - 1].end() if n else 0:found.start()]

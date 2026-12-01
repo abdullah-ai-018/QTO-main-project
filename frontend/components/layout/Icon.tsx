@@ -44,6 +44,23 @@ const PATHS: Record<string, string> = {
   help: "M12 12m-9 0a9 9 0 1018 0 9 9 0 10-18 0M9.5 9.5a2.5 2.5 0 114 2c-.8.6-1.5 1-1.5 2M12 17v.5",
   resize: "M4 20V10h10v10zM14 10V4h6v6h-6zM14 14l6-6",
   layers: "M12 3l9 5-9 5-9-5zM3 13l9 5 9-5",
+  print: "M6 9V3h12v6M6 18H4v-3h16v3h-2M7 14h10v7H7z",
+  mail: "M3 6h18v12H3zM3 7l9 6 9-6",
+  segment: "M4 18L10 6l4 8 6-6",
+  pen: "M4 20l4-1 11-11-3-3L5 16zM14 6l3 3",
+  highlight: "M5 17h14v3H5zM7 14l8-8 3 3-8 8H7z",
+  picture: "M3 5h18v14H3zM3 16l5-5 4 4 3-3 6 6M15 9m-1.5 0a1.5 1.5 0 103 0 1.5 1.5 0 10-3 0",
+  send: "M4 12l16-8-6 16-3-7z",
+  record: "M12 12m-8 0a8 8 0 1016 0 8 8 0 10-16 0",
+  paint: "M4 4h16v4H4zM12 8v4M9 12h6v8H9z",
+  eye: "M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12zM12 9a3 3 0 100 6 3 3 0 000-6z",
+  gear: "M12 8a4 4 0 100 8 4 4 0 000-8zM12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2",
+  plug: "M9 3v5M15 3v5M6 8h12v3a6 6 0 01-12 0zM12 17v4",
+  list: "M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01",
+  tag: "M3 12V4h8l10 10-8 8zM7 8h.01",
+  calc: "M6 3h12v18H6zM9 7h6M9 11h6M9 15h2M13 15h2",
+  page: "M7 3h7l5 5v13H7zM14 3v5h5",
+  tools: "M14 6a4 4 0 005 5l-9 9-3-3 9-9a4 4 0 01-2-2z",
 };
 
 export type IconName = keyof typeof PATHS;

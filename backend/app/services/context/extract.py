@@ -1,6 +1,7 @@
 """Extract searchable, source-grounded evidence from one rendered PDF page."""
 
 from collections import defaultdict
+from fractions import Fraction
 import logging
 import re
 
@@ -50,7 +51,7 @@ SECTION_WIDTH_PX = 2200        # the drawn building of a section reaches this fa
 TITLE_BLOCK_SHARE = 0.75      # a sheet number printed in the bottom-right corner is the drawing's own title block
 LEVEL_REACH_PX = 600           # a floor-to-floor dimension string stands this close to its level marks
 MIN_LEVELS = 3
-EXTRACTOR_VERSION = 8          # bump when extraction gains new information: older saved pages are indexed again
+EXTRACTOR_VERSION = 9          # bump when extraction gains new information: older saved pages are indexed again
 SPARSE_LINES = 25              # fewer text lines than this on a big drawing page means the text may be outlines
 SPARSE_DRAWING_BYTES = 20_000
 UNREADABLE_TITLE_LINES = 60
@@ -284,6 +285,101 @@ def _callouts(lines: list[dict], sheet: Sheet) -> list[dict]:
     return found
 
 
+# Levels a section prints with an elevation ("T.O. SLAB 71'-8\"", "B.O. STEEL 80'-7 1/2\""): where the floor is, where the
+# structure above starts, where the ceiling is. The height of a room is the difference of two of them, so a drawing that
+# never prints "floor to deck" still gives it, and it holds for a one-storey building as well as for a tall one.
+_LEVEL_FLOOR = re.compile(r"^(?:T\.?\s?O\.?\s*(?:SLAB|FLOOR|FLR|CONC(?:RETE)?)|(?:FIN(?:ISH(?:ED)?)?\.?\s*)?(?:FLR|FLOOR)\.?|F\.?\s?F\.?|FFE)(?![A-Za-z])", re.I)
+_LEVEL_DECK = re.compile(
+    r"^(?:B\.?\s?O\.?\s*(?:STEEL|DECK|ROOF\s*DECK|SLAB|STRUCT(?:URE)?|JOIST|BEAM|FRAMING|ROOF)|"
+    r"U/?S\.?\s*(?:OF\s*)?(?:STEEL|DECK|ROOF\s*DECK|SLAB|STRUCT(?:URE)?|ROOF)|"
+    r"UNDERSIDE\s+OF\s+(?:STEEL|DECK|SLAB|STRUCTURE|ROOF))(?![A-Za-z])", re.I)
+_LEVEL_CEILING = re.compile(r"^(?:B\.?\s?O\.?\s*(?:CEILING|CLG)|U/?S\.?\s*(?:OF\s*)?(?:CEILING|CLG)|(?:CLG|CEILING)\.?\s*(?:EL\.?|ELEV\.?))(?![A-Za-z])", re.I)
+_ELEVATION_FT_IN = re.compile(r"(?<![\w.])(\d{1,4})\s*['′]\s*-?\s*(\d{1,2})(?:\s+(\d{1,2})/(\d{1,2}))?\s*[\"″]?")
+_ELEVATION_DECIMAL = re.compile(r"(?<![\w.])(\d{1,4}\.\d{1,3})\s*['′]")
+LEVEL_MIN_FT, LEVEL_MAX_FT = 6, 45  # a room is at least this tall and at most this tall: the rest is not a room height
+
+
+def _elevation_inches(text: str) -> Fraction | None:
+    """The elevation printed in a text, in inches: 71'-8\" -> 860, 80'-7 1/2\" -> 967.5, 36.04' -> 432.48."""
+    found = _ELEVATION_FT_IN.search(text)
+    if found:
+        feet, inches, numerator, denominator = found.groups()
+        extra = Fraction(int(numerator), int(denominator)) if numerator and int(denominator) else Fraction(0)
+        if int(inches) < 12:
+            return Fraction(int(feet) * 12 + int(inches)) + extra
+    found = _ELEVATION_DECIMAL.search(text)
+    return Fraction(found.group(1)) * 12 if found else None
+
+
+def _format_inches(total: Fraction) -> str:
+    """Feet and inches to the nearest sixteenth: 107.5 inches -> 8'-11 1/2\"."""
+    sixteenths = round(total * 16)
+    feet, rest = divmod(sixteenths, 16 * 12)
+    inches, part = divmod(rest, 16)
+    fraction = ""
+    if part:
+        numerator, denominator = part, 16
+        while numerator % 2 == 0:
+            numerator, denominator = numerator // 2, denominator // 2
+        fraction = f" {numerator}/{denominator}"
+    return f"{feet}'-{inches}{fraction}\""
+
+
+def _level_marks(lines: list[dict]) -> list[tuple[str, int, dict, Fraction, str]]:
+    """(kind, line index, line, elevation in inches, the mark as printed) for every floor, deck and ceiling level mark.
+    The elevation is on the label's own line or on the line printed under it."""
+    marks = []
+    for index, row in enumerate(lines):
+        text = " ".join(row["text"].split())
+        if len(text) > 40 or "=" in text or re.search(r"PLAN|SCALE", text, re.I):
+            continue  # a drawing title and its scale (FLOOR PLAN 1/2" = 1'-0") is not a level mark
+        kind = ("floor" if _LEVEL_FLOOR.match(text) else "deck" if _LEVEL_DECK.match(text)
+                else "ceiling" if _LEVEL_CEILING.match(text) else None)
+        if not kind:
+            continue
+        near = [text]
+        height = max(row["box"][3] - row["box"][1], 1)
+        near += [" ".join(other["text"].split()) for other in lines
+                 if other is not row and -0.5 * height <= other["box"][1] - row["box"][3] <= 1.5 * height
+                 and abs(_centre(other["box"])[0] - _centre(row["box"])[0]) <= 8 * height
+                 and len(other["text"].strip()) <= 14]
+        for candidate in near:
+            elevation = _elevation_inches(candidate if candidate is not text else text)
+            if elevation is not None and elevation > 0:
+                printed = text if candidate is text else f"{text} {candidate}"
+                marks.append((kind, index, row, elevation, printed))
+                break
+    return marks
+
+
+def _level_heights(lines: list[dict]) -> list[dict]:
+    """Floor to deck and floor to ceiling, worked out from the elevations a section prints (no model, no guessing).
+
+    Each deck or ceiling mark is paired with the nearest floor mark below it. The result is marked as worked out so the
+    estimator checks it on the drawing: the drawing itself does not print it."""
+    marks = _level_marks(lines)
+    floors = [mark for mark in marks if mark[0] == "floor"]
+    found, seen = [], set()
+    for kind, index, row, elevation, printed in marks:
+        if kind == "floor":
+            continue
+        below = [floor for floor in floors if 0 < elevation - floor[3] and LEVEL_MIN_FT * 12 <= elevation - floor[3] <= LEVEL_MAX_FT * 12]
+        if not below:
+            continue
+        floor = max(below, key=lambda mark: mark[3])  # the nearest floor under it
+        value = _format_inches(elevation - floor[3])
+        key = (kind, value, floor[4], printed)
+        if key in seen:
+            continue
+        seen.add(key)
+        name = "floor to deck" if kind == "deck" else "floor to ceiling"
+        found.append({"kind": "computed_height", "value": value, "text_index": index, "box": row["box"],
+                      "metadata": {"label": name, "from_level": floor[4], "to_level": printed,
+                                   "line": f"{printed} minus {floor[4]} = {value}", "computed": True}})
+    return found
+
+
+
 def _floor_heights(lines: list[dict]) -> list[dict]:
     """Level marks (1ST FL., 2ND FL., ROOF) on a section sheet and the height printed between each pair.
 
@@ -446,6 +542,7 @@ def extract_page_context(page: fitz.Page, sheet: Sheet, *, ocr_words: list[dict]
     entities, references = _entities_and_references(sheet.number, texts, categories)
     references.extend(_callouts(texts, sheet))
     entities.extend(_floor_heights(texts))
+    entities.extend(_level_heights(texts))
     for index, row in enumerate(texts):
         for match in SEE_SHEET.finditer(row["text"]):
             target = "".join(match.group("sheet").split()).upper()

@@ -15,8 +15,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models import AiRun, PlanFile, Project, Sheet, User, WallInstance, WallPage, WallTypeColor
-from app.services.ai import llm
-from app.services.ai.local_page_kind import classify_page_from_text
+from app.services.ai import llm, page_analysis
+from app.services.ai.local_page_kind import classify_page_from_text, require_printed_scale
 from app.services.ai.pricing import estimate_cost
 from app.services.ai.wall_pipeline_providers import same_detection_box, tag_key
 from app.services.documents.ocr import sheet_ocr
@@ -106,7 +106,7 @@ def catalog(db: Session, sheet: Sheet) -> list[dict]:
     for entry in _type_rows(rows):
         key = tag_key(entry["tag"])
         # Architectural drawing references such as A-401/ A-401.00 are not wall codes.
-        if re.fullmatch(r"[a-z]+-\d+(?:\.\d+)?", entry["tag"], re.I) and re.sub(r"\.0+$", "", key) in sheet_numbers:
+        if re.fullmatch(r"[a-z]+-?\d+(?:\.\d+)?", entry["tag"], re.I) and re.sub(r"\.0+$", "", key) in sheet_numbers:
             continue
         grouped.setdefault(key, []).append(entry)
     result = []
@@ -288,6 +288,60 @@ def _call(db: Session, run: AiRun, provider: str, func, *args):
     return output, usage
 
 
+NO_TEXT_WARNING = ("This page looks like it holds wall types, but it has no readable text, so none could be read. "
+                   "Add its wall types by hand, or upload a PDF whose text can be read.")
+
+
+def _read_page_types(db: Session, run: AiRun, provider, plan: PlanFile, sheet: Sheet, page: WallPage, lines: list[dict]) -> None:
+    """Save the wall types printed on one page.
+
+    A page with no text (a picture, or text drawn as lines) has nothing the text rules can read. That must not stop the
+    whole PDF: the page says so in a warning, keeps no wall types, and the other pages go on."""
+    flagged = bool((page.classification or {}).get("has_wall_types"))
+    if not lines:
+        page.wall_types, page.catalog_stage = [], "ready"
+        page.catalog_warning = NO_TEXT_WARNING if flagged else None
+        db.commit()
+        return
+    options = {} if flagged else {"specified_only": True}
+    with Image.open(sheet.image_path) as image:
+        types, usage = _call(db, run, "jev", lambda *args: provider.extract_wall_types(*args, **options),
+                             image, lines, sheet.page_index + 1)
+    records = [{
+        **record, "file_id": plan.id, "sheet_id": sheet.id, "page_number": sheet.page_index + 1,
+        "model": usage.get("model"), "processed_at": now().isoformat(),
+    } for record in types]
+    _assign_colors(db, run.project_id, records)
+    page.wall_types, page.catalog_stage = records, "ready"
+    page.catalog_warning = usage.get("extraction_warning")
+    db.commit()
+
+
+def _classify_chunk(db: Session, run: AiRun, provider, chunk: list[tuple], lines_of: dict) -> dict:
+    """What each page of the chunk is: {sheet id: (classification, usage) or the AIError}.
+
+    A small model reads the page's saved text (cheap: no picture is sent). Jev keeps the walls and their tags, and still
+    looks at a page whose text cannot show what it is (a scan) or that Gemini could not read."""
+    answers: dict = {}
+    with_text = [item for item in chunk if len(lines_of[item[1].id]) >= 5]
+    if with_text and configured("gemini"):
+        read = _call_many(db, run, "gemini", page_analysis.classify_page_text,
+                          [(lines_of[sheet.id], sheet.number, sheet.title, sheet.page_index + 1, (sheet.width, sheet.height))
+                           for _, sheet, _ in with_text])
+        answers.update({sheet.id: result for (_, sheet, _), result in zip(with_text, read)
+                        if not isinstance(result, Exception)})
+    left = [item for item in chunk if item[1].id not in answers]
+
+    def classify(path, lines, number):
+        with Image.open(path) as image:
+            return provider.classify_page(image, lines, number)
+
+    results = _call_many(db, run, "jev", classify, [(sheet.image_path, lines_of[sheet.id], sheet.page_index + 1)
+                                                    for _, sheet, _ in left])
+    answers.update({sheet.id: result for (_, sheet, _), result in zip(left, results)})
+    return answers
+
+
 def _catalog_job(run: AiRun, db: Session) -> None:
     from app.services.ai import wall_pipeline_providers as provider
 
@@ -309,7 +363,7 @@ def _catalog_job(run: AiRun, db: Session) -> None:
     with fitz.open(plan.path) as document:
         todo = [(index, sheet, page) for index, (sheet, page) in enumerate(planned) if page.classification is None]
         lines_of = {sheet.id: _text(sheet, document) for _, sheet, _ in todo}
-        from_text = {sheet.id: classify_page_from_text(lines_of[sheet.id]) for _, sheet, _ in todo}
+        from_text = {sheet.id: classify_page_from_text(lines_of[sheet.id], sheet.number, sheet.title) for _, sheet, _ in todo}
         # Printed titles settle most pages without a model call; the rest are read by the model, a few at a time.
         asked = [(index, sheet, page) for index, sheet, page in todo if from_text[sheet.id] is None]
         answers: dict[str, object] = {}
@@ -318,13 +372,7 @@ def _catalog_job(run: AiRun, db: Session) -> None:
             chunk = asked[k:k + step]
             _stage(db, run, "page_classification", progress={"completed": chunk[0][0], "total": len(planned)})
 
-            def classify(path, lines, number):
-                with Image.open(path) as image:
-                    return provider.classify_page(image, lines, number)
-
-            results = _call_many(db, run, "jev", classify, [(sheet.image_path, lines_of[sheet.id], sheet.page_index + 1)
-                                                            for _, sheet, _ in chunk])
-            answers.update({sheet.id: result for (_, sheet, _), result in zip(chunk, results)})
+            answers.update(_classify_chunk(db, run, provider, chunk, lines_of))
         for index, sheet, page in todo:
             page.catalog_stage, page.catalog_error = "page_classification", None
             _stage(db, run, "page_classification", progress={"completed": index, "total": len(planned)})
@@ -335,6 +383,7 @@ def _catalog_job(run: AiRun, db: Session) -> None:
                     if isinstance(answer, Exception):
                         raise answer
                     outcome, usage = answer
+                outcome = require_printed_scale(outcome, lines_of[sheet.id])  # no printed scale: not a floor plan
                 page.classification = {**outcome, "model": usage.get("model"), "processed_at": now().isoformat()}
                 if outcome["kind"] == FLOOR_PLAN:
                     db.refresh(sheet, with_for_update=True)
@@ -356,19 +405,7 @@ def _catalog_job(run: AiRun, db: Session) -> None:
             page.catalog_stage, page.catalog_error = "wall_information", None
             _stage(db, run, "wall_information", progress={"completed": index, "total": len(planned)})
             try:
-                flagged = bool((page.classification or {}).get("has_wall_types"))
-                options = {} if flagged else {"specified_only": True}
-                with Image.open(sheet.image_path) as image:
-                    types, usage = _call(db, run, "jev", lambda *args: provider.extract_wall_types(*args, **options),
-                                         image, _text(sheet, document), sheet.page_index + 1)
-                records = [{
-                    **record, "file_id": plan.id, "sheet_id": sheet.id, "page_number": sheet.page_index + 1,
-                    "model": usage.get("model"), "processed_at": now().isoformat(),
-                } for record in types]
-                _assign_colors(db, run.project_id, records)
-                page.wall_types, page.catalog_stage = records, "ready"
-                page.catalog_warning = usage.get("extraction_warning")
-                db.commit()
+                _read_page_types(db, run, provider, plan, sheet, page, _text(sheet, document))
             except Exception as exc:
                 page.catalog_error = str(exc)[:1000] if isinstance(exc, llm.AIError) else "Wall information extraction failed."
                 db.commit()

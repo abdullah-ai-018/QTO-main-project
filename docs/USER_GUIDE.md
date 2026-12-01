@@ -56,8 +56,12 @@ badge. Click a page to open it in the plan viewer.
 
 ## 4. The plan viewer
 
-**Top blue bar:** logo (back to the project), the plan name, previous and next plan, undo and redo, the theme
-switch and **Download**.
+**Top blue bar:** logo (back to the project), the plan name, undo and redo, the theme switch and
+**Download**.
+
+**Open plans as tabs:** every plan you open is a tab under the top bar. Click a tab to show that plan, press its x
+to close it. Clicking a plan in the gallery opens it in a new tab and keeps the others open, so you can move between
+several plans at any time. The tabs are kept while you stay in this browser tab.
 
 - **Download** has two choices: **Annotated PDF** (the plans with every traced wall marked) and **Excel sheet** (all
   the data: walls, areas, materials, totals).
