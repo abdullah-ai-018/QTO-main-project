@@ -19,11 +19,10 @@ from app.services.ai import llm, page_analysis
 from app.services.ai.local_page_kind import classify_page_from_text, require_printed_scale
 from app.services.ai.pricing import estimate_cost
 from app.services.ai.wall_pipeline_providers import same_detection_box, tag_key
-from app.services.documents.ocr import sheet_ocr
+from app.services.documents import ocr_fallback
 from app.services.documents.scale_verification import describe as scale_description
 from app.services.documents.scale_verification import is_verified as scale_verified
 from app.services.documents.scale_verification import verify_sheet_from_pdf
-from app.services.documents.search import page_lines
 
 log = logging.getLogger(__name__)
 
@@ -80,10 +79,7 @@ def _assign_colors(db: Session, project_id: str, types: list[dict]) -> None:
 
 
 def _text(sheet: Sheet, document: fitz.Document) -> list[dict]:
-    return page_lines(document[sheet.page_index], sheet.dpi) or [
-        {"text": word["text"], "box": word["box"]}
-        for word in sheet_ocr(sheet.image_path, run=False) or []
-    ]
+    return ocr_fallback.text_lines(sheet, document)[0]
 
 
 def _sheet_rows(db: Session, *, project_id: str, file_id: str | None = None):
@@ -288,11 +284,45 @@ def _call(db: Session, run: AiRun, provider: str, func, *args):
     return output, usage
 
 
+def _join_warnings(*parts: str | None) -> str | None:
+    return " ".join(dict.fromkeys(part for part in parts if part)) or None
+
+
+def _ocr_pass(db: Session, run: AiRun, document: fitz.Document, planned: list[tuple[Sheet, WallPage]],
+              budget: ocr_fallback.OcrBudget, notes: dict[str, str], *, after_classification: bool) -> None:
+    """Read pages that have no usable text with OCR, inside the budget (see services/documents/ocr_fallback.py).
+
+    Never fails the run: a page that is skipped (cap), times out or cannot be read keeps a plain warning in `notes`
+    (and on the page), and the analysis goes on without its text."""
+    try:
+        wanted = ocr_fallback.pages_needing_ocr(planned, document, after_classification=after_classification)
+        if not wanted:
+            return
+        _stage(db, run, "ocr", progress={"completed": 0, "total": len(wanted)})
+        outcome = ocr_fallback.read_pages(wanted, budget)
+        pages = {sheet.id: page for sheet, page in planned}
+        for sheet in wanted:
+            if sheet.id in outcome.read and ocr_fallback.fill_identity(
+                    sheet, ocr_fallback.sheet_ocr(sheet.image_path, run=False)):
+                db.commit()
+            note = ocr_fallback.warning_for(outcome, sheet.id)
+            if note:
+                notes[sheet.id] = _join_warnings(notes.get(sheet.id), note)
+                pages[sheet.id].catalog_warning = _join_warnings(pages[sheet.id].catalog_warning, note)
+        _stage(db, run, "ocr", progress={"completed": len(wanted), "total": len(wanted)}, ocr_note=ocr_fallback.summary(outcome))
+    except llm.AIError:
+        raise
+    except Exception:  # noqa: BLE001 - OCR is a fallback; the analysis must go on without it
+        log.exception("The OCR fallback failed; the analysis goes on without it")
+        db.rollback()
+
+
 NO_TEXT_WARNING = ("This page looks like it holds wall types, but it has no readable text, so none could be read. "
                    "Add its wall types by hand, or upload a PDF whose text can be read.")
 
 
-def _read_page_types(db: Session, run: AiRun, provider, plan: PlanFile, sheet: Sheet, page: WallPage, lines: list[dict]) -> None:
+def _read_page_types(db: Session, run: AiRun, provider, plan: PlanFile, sheet: Sheet, page: WallPage, lines: list[dict],
+                     note: str | None = None) -> None:
     """Save the wall types printed on one page.
 
     A page with no text (a picture, or text drawn as lines) has nothing the text rules can read. That must not stop the
@@ -300,7 +330,7 @@ def _read_page_types(db: Session, run: AiRun, provider, plan: PlanFile, sheet: S
     flagged = bool((page.classification or {}).get("has_wall_types"))
     if not lines:
         page.wall_types, page.catalog_stage = [], "ready"
-        page.catalog_warning = NO_TEXT_WARNING if flagged else None
+        page.catalog_warning = _join_warnings(note, NO_TEXT_WARNING if flagged else None)
         db.commit()
         return
     options = {} if flagged else {"specified_only": True}
@@ -313,7 +343,7 @@ def _read_page_types(db: Session, run: AiRun, provider, plan: PlanFile, sheet: S
     } for record in types]
     _assign_colors(db, run.project_id, records)
     page.wall_types, page.catalog_stage = records, "ready"
-    page.catalog_warning = usage.get("extraction_warning")
+    page.catalog_warning = _join_warnings(note, usage.get("extraction_warning"))
     db.commit()
 
 
@@ -361,6 +391,11 @@ def _catalog_job(run: AiRun, db: Session) -> None:
         planned.append((sheet, page))
     db.commit()
     with fitz.open(plan.path) as document:
+        budget, notes = ocr_fallback.OcrBudget(), {}
+        # Pages with no text layer (outlined text, pictures) are read with OCR first, inside a budget, so the page
+        # analysis below sees their text. A page whose title block gave no sheet number is read now; floor plans,
+        # legends and wall-information pages are read once the analysis has told which pages they are.
+        _ocr_pass(db, run, document, planned, budget, notes, after_classification=False)
         todo = [(index, sheet, page) for index, (sheet, page) in enumerate(planned) if page.classification is None]
         lines_of = {sheet.id: _text(sheet, document) for _, sheet, _ in todo}
         from_text = {sheet.id: classify_page_from_text(lines_of[sheet.id], sheet.number, sheet.title) for _, sheet, _ in todo}
@@ -399,13 +434,14 @@ def _catalog_job(run: AiRun, db: Session) -> None:
                 page.catalog_error = str(exc)[:1000] if isinstance(exc, llm.AIError) else "Page classification failed."
                 db.commit()
                 raise
+        _ocr_pass(db, run, document, planned, budget, notes, after_classification=True)
         for index, (sheet, page) in enumerate(planned):
             if page.wall_types is not None:
                 continue
             page.catalog_stage, page.catalog_error = "wall_information", None
             _stage(db, run, "wall_information", progress={"completed": index, "total": len(planned)})
             try:
-                _read_page_types(db, run, provider, plan, sheet, page, _text(sheet, document))
+                _read_page_types(db, run, provider, plan, sheet, page, _text(sheet, document), notes.get(sheet.id))
             except Exception as exc:
                 page.catalog_error = str(exc)[:1000] if isinstance(exc, llm.AIError) else "Wall information extraction failed."
                 db.commit()
@@ -464,11 +500,7 @@ def _load_floor_plan(run: AiRun, db: Session) -> tuple[Sheet, WallPage]:
 
 def _text_source(sheet: Sheet, document: fitz.Document) -> tuple[list[dict], str | None]:
     """The sheet's text lines and where they came from: the PDF text layer, cached OCR, or nothing."""
-    lines = page_lines(document[sheet.page_index], sheet.dpi)
-    if lines:
-        return lines, "text"
-    ocr = [{"text": word["text"], "box": word["box"]} for word in sheet_ocr(sheet.image_path, run=False) or []]
-    return ocr, "ocr" if ocr else None
+    return ocr_fallback.text_lines(sheet, document)
 
 
 def _definition_regions(types: list[dict], sheet: Sheet) -> list[list[float]]:

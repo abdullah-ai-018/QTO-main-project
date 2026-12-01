@@ -194,8 +194,14 @@ def _region(bounds: Box, size: tuple[int, int], padding: float = 0) -> Box:
 
 
 # Legend tags: letters then digits (WT-10, FL-1, GL1, LTB. 1) or a digit-first code (1A, 7A, 5E, 1A2) or PW.
+# Short words that a space and a number do not make a tag: "SEE 4", "AT 16", "TYP 2", "RM 11". (A tag printed with a
+# space, "WT 3", is two or three capital letters then the number.)
+NOT_A_TAG_WORD = (r"SEE|REF|PER|AT|TO|OF|IN|ON|AND|FOR|ALL|TYP|NOT|USE|NO|RM|FL|LVL|STE|PG|SHT|SH|DWG|REV|JOB|ADD|THE|ANY|"
+                  r"EA|MIN|MAX|TEL|FAX|PH|SEC|DET|FIG|ITEM|NOTE|AREA|ROOM|UNIT|LEVEL|"
+                  r"UL|GA|WP|ASTM|ANSI|ICC|NFPA|ADA|IBC|IRC|CBC|ACI|AISI|TCNA|ISO|STC|FRT|OC")
 LEGEND_TAG = re.compile(
-    r"(?<![\w-])(?:[A-Z]{1,3}(?:\s*[-‑–—.]\s*)?\d{1,3}[A-Z]?(?:[.-]\d{1,2})?|\d[A-Z]\d?|PW)(?![\w-])", re.I)
+    r"(?<![\w-])(?:[A-Z]{1,3}(?:\s*[-‑–—.]\s*)?\d{1,3}[A-Z]?(?:[.-]\d{1,2})?"
+    rf"|(?!(?:{NOT_A_TAG_WORD})\s)[A-Z]{{2,3}}\s+\d{{1,3}}[A-Z]?(?:[.-]\d{{1,2}})?|\d[A-Z]\d?|PW)(?![\w-])", re.I)
 SHEET_NUMBER = re.compile(r"^[A-Z]{1,2}-\d{3}(?:\.\d{1,2})?$", re.I)  # A-401, LP-101, Z-101.00; WT-10 stays a tag.
 # A-6.2, A117.1, S3.1, R11.4: a drawing, detail or code reference printed with a decimal, never a wall tag.
 SHEET_REFERENCE = re.compile(r"^[A-Z]{1,3}\s*[-.]?\s*\d{1,3}\.\d{1,3}$", re.I)
@@ -216,6 +222,24 @@ DETAIL_TITLE = re.compile(r"\bN\.T\.S\b", re.I)  # Checked on the tag's own line
 # row itself prints a wall material. MAX. 24 and MIN. 6 are dimension notes.
 OPENING_TAG = re.compile(r"^(?:D[A-Z]?\d|W\d)", re.I)
 DIMENSION_NOTE = re.compile(r"^(?:MAX|MIN)\b", re.I)
+SIZE_TAG = re.compile(r"^\d{1,2}\s*[xX×]\s*\d{1,2}$")  # "6x8", "2X4": a nominal size, read as a digit-letter-digit tag
+# The letters I and O are left out of lettering systems (they read as 1 and 0), so "1I" or "2O" is not a type letter.
+CONFUSABLE_SUFFIX = re.compile(r"^\d[IO]$", re.I)
+# A schedule row about an opening or a fitting (door, access panel, hardware, jamb, hatch, window, louver) is not a wall
+# type, even when it names a board ("ACCESS PANEL, GYPSUM BOARD"), unless the row also describes a wall or its framing.
+OPENING_ROW = re.compile(r"\b(?:access\s+panels?|doors?|hardware|hatch(?:es)?|windows?|glazing|hinges?|louvers?|grilles?)\b", re.I)
+WALL_SUBJECT = re.compile(r"\b(?:walls?|partitions?|studs?|shaft|chase|furr(?:ed|ing)|cmu|masonry)\b", re.I)
+
+
+SUBJECT_WORDS = 4  # the row's subject is named in its first words ("ACCESS PANEL, ..."), not at the end ("... WITH DOOR")
+
+
+def _opening_row(tag: str, text: str) -> bool:
+    """The row is about an opening or a fitting: its first words name one and no wall or framing."""
+    body = text.strip()
+    body = body[len(tag):] if body.upper().startswith(tag.upper()) else body
+    subject = " ".join(body.split()[:SUBJECT_WORDS])
+    return bool(OPENING_ROW.search(subject) and not WALL_SUBJECT.search(subject))
 
 
 TAG_LIST = re.compile(r"(?<![\w-])[A-Z]{1,2}-?\d[A-Z]?\s*,\s*[A-Z]{1,2}-?\d[A-Z]?\s*,", re.I)  # "F-1, H-3, H-5": a use-group key
@@ -238,23 +262,30 @@ def _non_wall_row(tag: str, text: str, own_line: str | None = None) -> bool:
     """Drop only rows that are certainly not wall tags: sheet numbers, R-value insulation labels, window
     schedule rows, door/window tag families without a wall material, dimension notes and detail titles.
     Everything else stays, with review flagged later."""
-    return bool(SHEET_NUMBER.match(tag) or SHEET_REFERENCE.match(tag) or LABEL_WORD.match(tag)
+    return bool(SHEET_NUMBER.match(tag) or SHEET_REFERENCE.match(tag) or LABEL_WORD.match(tag) or SIZE_TAG.match(tag)
                 or re.match(r"^R-\d", tag, re.I) or WINDOW_SCHEDULE.search(text) or CONTACT_TEXT.search(text)
                 or TAG_LIST.search(text) or _has_scale(text) or (
                 own_line is not None and SPEC_SENTENCE.search(text) and not own_line.lstrip().upper().startswith(tag.upper()))
-                or DIMENSION_NOTE.match(tag) or (OPENING_TAG.match(tag) and not MATERIAL.search(text))
+                or DIMENSION_NOTE.match(tag) or _opening_row(tag, text)
+                or (OPENING_TAG.match(tag) and not (MATERIAL.search(text) or STRONG_WALL.search(text)))
                 or DETAIL_TITLE.search(text if own_line is None else own_line))
+
+
+# A row that names its own tag: "WALL TYPE 3 - ...", "PARTITION TYPE B: ...". The label makes a bare number or a lone
+# letter a wall type. (A plain "TYPE X GWB" or "TYPE 1 CEMENT" names a material, so the word WALL or PARTITION is needed.)
+TYPE_LABEL = re.compile(r"^\s*(?:WALL|PARTITION)\s+TYPE\b\s*[:#=]?\s*(\d{1,2}[A-Z]?|[A-Z])(?=\s*[:=\-‑–—.)]|\s|$)", re.I)
 
 
 def _legend_candidates(lines: list[dict]) -> list[dict]:
     candidates = []
     for line in lines:
         text, bounds = line["text"], line["box"]
-        match = LEGEND_TAG.search(text[:180])
+        labelled = TYPE_LABEL.match(text)
+        match = labelled or LEGEND_TAG.search(text[:180])
         if not match or (match.start() and not re.search(r"\b(?:TYPE|TAG|ASSEMBLY)\s*[:#=]?\s*$",
                                                         text[:match.start()], re.I)):
             continue
-        tag = match.group().upper()
+        tag = (labelled.group(1) if labelled else match.group()).upper()
         y = _center(bounds)[1]
         height = max(bounds[3] - bounds[1], 1)
         # Join text cells on the printed row and a bounded continuation below, preserving each source line.
@@ -317,6 +348,8 @@ LETTER_ABOVE = 0.6     # a lettered legend's first description line starts at mo
 LETTER_BELOW = 3.0     # and its last line ends within this many letter heights below it
 HEADING_REACH = 15.0  # a lettered legend sits within this many heading heights of its "PARTITION TYPES" heading
 STUD_WORD = re.compile(r"\bstuds?\b|\bgwb\b|\bgyp", re.I)
+TEST_EVIDENCE = re.compile(r"\b(?:fire[- ]?test|ga\s+file|ul\s+(?:design|assembly|[uvwxy]\d)|stc\s*\d)", re.I)  # a listed assembly
+STRONG_ROW = re.compile(r"\b(?:rated|partitions?|masonry|cmu)\b", re.I)  # alone, these make a numbered row a wall type
 STRONG_WALL = re.compile(r"\b(?:rated|partitions?|shaft|chase)\b", re.I)  # a numbered row on an unflagged page needs one of these
 BARE_ROW_REACH = 60.0  # a tag row with no wall wording is kept only this close to the page's types heading
 # What a wall tag looks like: 2, 3B, 7A, WT-10, GL1, LTB. 1, PW. A decimal ("A-6.2") is a drawing reference.
@@ -359,6 +392,54 @@ def wall_category(text: str) -> str | None:
     return "rated partition (construction not printed)" if WALL_ROW_WORDS.search(text) else None
 
 
+ROW_GAP = 12.0     # text of one legend row never leaves a blank run wider than this many text heights
+ALIGN = 4.0        # lines under or over the first description line start within this many text heights of its left edge
+
+
+def _connected_rows(cell: dict, rows: list[dict]) -> list[dict]:
+    """Keep only the text that is part of the cell's own description, not the notes printed further along the row.
+
+    On the cell's own row the text runs on without a wide gap; the other lines (the description's continuation) start
+    at the left edge of that first text, or under the cell itself when the description sits below it. A column of
+    notes beside a two-column legend or a schedule fails both tests, so it is not swept into the last row."""
+    x0, y0, x1, y1 = cell["box"]
+    height = max(y1 - y0, 1)
+    cy = _center(cell["box"])[1]
+    own = sorted((row for row in rows if abs(_center(row["box"])[1] - cy) <= CELL_SAME_ROW * height), key=lambda row: row["box"][0])
+    kept, end = [], x1
+    for row in own:
+        if row["box"][0] - end > ROW_GAP * height:
+            break
+        kept.append(row)
+        end = max(end, row["box"][2])
+    edges = [row["box"][0] for row in kept] or [x0]
+    others = [row for row in rows if row not in own and any(abs(row["box"][0] - edge) <= ALIGN * height for edge in edges)]
+    return kept + others
+
+
+LETTER_CHAIN = 12.0  # the next letter of a column of legend letters is at most this many letter heights further down
+
+
+def _legend_letters(lines: list[dict], headings: list[dict]) -> list[dict]:
+    """The single capital letters that are partition types: those beside a "PARTITION TYPES" heading, and the letters
+    that continue a column from there (a long legend runs well below its heading)."""
+    letters = [line for line in lines if LETTER_CELL.match(line["text"].strip())]
+    accepted = [line for line in letters
+                if any(abs(_center(line["box"])[1] - _center(head["box"])[1]) <= HEADING_REACH * max(head["box"][3] - head["box"][1], 1)
+                       for head in headings)]
+    grown = True
+    while grown and accepted:
+        grown = False
+        for line in letters:
+            height = max(line["box"][3] - line["box"][1], 1)
+            if not any(line is other for other in accepted) and any(
+                    abs(line["box"][0] - other["box"][0]) <= 2 * height
+                    and abs(_center(line["box"])[1] - _center(other["box"])[1]) <= LETTER_CHAIN * height for other in accepted):
+                accepted.append(line)
+                grown = True
+    return accepted
+
+
 def _cell_legend_candidates(lines: list[dict]) -> list[dict]:
     """Legend rows drawn as a small tag cell ("1", "2a", "3b") with the description to its right and below it.
 
@@ -369,9 +450,7 @@ def _cell_legend_candidates(lines: list[dict]) -> list[dict]:
     # A single capital letter is a wall type only inside a partition-types legend: next to its heading. Elsewhere it is
     # a grid bubble or a detail mark.
     headings = [line for line in lines if len(line["text"].strip()) <= 40 and TYPE_HEADING.search(line["text"])]
-    cells += [line for line in lines if LETTER_CELL.match(line["text"].strip())
-              and any(abs(_center(line["box"])[1] - _center(head["box"])[1]) <= HEADING_REACH * max(head["box"][3] - head["box"][1], 1)
-                      for head in headings)]
+    cells += _legend_letters(lines, headings)
     candidates = []
     for cell in cells:
         x0, y0, x1, y1 = cell["box"]
@@ -398,10 +477,13 @@ def _cell_legend_candidates(lines: list[dict]) -> list[dict]:
             gaps = sorted(b - a for a, b in zip(row, row[1:]))
             right_limit = min(right_limit, x1 + (0.8 * gaps[len(gaps) // 2] if gaps else CELL_REACH * height))
             top, bottom = max(top, cy - LETTER_ABOVE * height), min(bottom, cy + LETTER_BELOW * height)
+        # A description sits right of its tag, or (a column of tags with their text below) under it at the same left edge.
         rows = [other for other in lines if other is not cell and not CELL_TAG.match(other["text"].strip())
-                and x1 - 4 <= other["box"][0] < right_limit - 4
+                and (x1 - 4 <= other["box"][0] < right_limit - 4
+                     or (x0 - 4 <= other["box"][0] < right_limit - 4 and other["box"][1] >= y1 - 0.2 * height))
                 and other["box"][3] - other["box"][1] >= 0.45 * height  # drawing marks (x, dimension ticks) are smaller
                 and top <= _center(other["box"])[1] <= bottom]
+        rows = _connected_rows(cell, rows)
         rows.sort(key=lambda item: (round(_center(item["box"])[1] / (height * (0.5 if is_letter else 0.8))), item["box"][0]))
         text = "\n".join(item["text"] for item in rows[:12])
         if not WALL_ROW_WORDS.search(text) or _non_wall_row(cell["text"].strip(), text):
@@ -409,13 +491,18 @@ def _cell_legend_candidates(lines: list[dict]) -> list[dict]:
         if TYPE_HEADING.match(text.strip()):
             continue  # "2  PARTITION TYPES": the detail number of the legend's own title, not wall type 2
         if cell["text"].strip().isdigit() and not headings and not (
-                STRONG_WALL.search(text) and (MATERIAL.search(text) or STUD_WORD.search(text))):
+                (STRONG_WALL.search(text) or STRONG_ROW.search(text)) and (MATERIAL.search(text) or STUD_WORD.search(text) or TEST_EVIDENCE.search(text))):
             continue  # a bare number is a wall type in a legend with a types heading, or where its row builds a partition
             #           (rated, with a board or studs). Otherwise it is a keynote ("1 TYP. PLUMBING CHASE")
         if cell["text"].strip().isdigit():
             own_row = " ".join(item["text"] for item in rows if abs(_center(item["box"])[1] - cy) <= CELL_SAME_ROW * height)
             if not NUMERIC_ROW_WORDS.search(own_row):
                 continue  # "7  5/8" GYPSUM BOARD EACH SIDE" is note number 7, not wall type 7
+            near = any(abs(cy - _center(head["box"])[1]) <= BARE_ROW_REACH * max(head["box"][3] - head["box"][1], 1)
+                       for head in headings)
+            if not near and not STRONG_ROW.search(own_row) and not (
+                    MATERIAL.search(text) or STUD_WORD.search(text) or TEST_EVIDENCE.search(text)):
+                continue  # "7  TYP. PLUMBING CHASE": a chase or furred wall named alone, far from any types heading, is a keynote
         candidates.append({"tag": cell["text"].strip().upper(), "lines": [cell, *rows[:12]], "text": text, "cell": True})
     return candidates
 
@@ -429,6 +516,33 @@ def _all_legend_candidates(lines: list[dict]) -> list[dict]:
         cells = [item for item in cells if LETTER_CELL.match(item["tag"])]
     taken = {id(item["lines"][0]) for item in cells}
     return [item for item in _legend_candidates(lines) if id(item["lines"][0]) not in taken] + cells
+
+
+# The heading of a schedule or legend of something other than walls: "DOOR SCHEDULE", "ACCESS PANEL SCHEDULE",
+# "TOILET PARTITION SCHEDULE", "FINISH LEGEND".
+OTHER_SCHEDULE = re.compile(r"\b(?:DOOR|WINDOW|HARDWARE|ACCESS\s+PANEL|FINISH|FIXTURE|LIGHTING|PLUMBING|TOILET|LOUVER|EQUIPMENT|"
+                            r"FURNITURE|CEILING|ROOM)S?\b[\w\s&/-]{0,25}\b(?:SCHEDULE|LEGEND|KEY)S?\b", re.I)
+SCHEDULE_REACH = 120.0  # a schedule's rows sit within this many heading heights to the right of its heading's left edge
+
+
+def _under_other_schedule(item: dict, lines: list[dict]) -> bool:
+    """Is this row printed under the heading of a door, access panel, finish or fixture schedule (and no wall types
+    heading is nearer)? The nearest heading above the row, at its left edge or to the left of it, says what it lists."""
+    first = item["lines"][0]["box"]
+    height = max(first[3] - first[1], 1)
+    best = None
+    for line in lines:
+        label = line["text"].strip()
+        # An index or title row ("LP-101 LIGHTING SCHEDULES") starts with a code: it is not a heading over rows.
+        if len(label) > 50 or not (OTHER_SCHEDULE.search(label) or TYPE_HEADING.search(label)) or LEGEND_TAG.match(label):
+            continue
+        box = line["box"]
+        if box[3] <= first[1] + 0.5 * height and box[0] - 5 * height <= first[0] <= box[0] + SCHEDULE_REACH * max(box[3] - box[1], 1):
+            # The heading whose left edge is nearest to the row's own, then the nearest one above it.
+            key = (round(abs(first[0] - box[0]) / (10 * height)), -box[3])
+            if best is None or key < best[0]:
+                best = (key, bool(OTHER_SCHEDULE.search(label)))
+    return bool(best and best[1])
 
 
 def wall_evidence(text: str) -> bool:
@@ -456,6 +570,13 @@ def extract_wall_types(image: Image.Image, lines: list[dict], page_number: int, 
     result = []
     for item in candidates:
         text = item["text"]
+        if not item.get("cell") and _under_other_schedule(item, lines) and not (
+                MATERIAL.search(text) or STUD_WORD.search(text) or TEST_EVIDENCE.search(text) or THICKNESS.search(text)):
+            continue  # a row of a door, access panel or toilet accessory schedule that names no board or studs
+        if CONFUSABLE_SUFFIX.match(item["tag"].strip()) and not (
+                STRONG_WALL.search(text) or STRONG_ROW.search(text) or TEST_EVIDENCE.search(text)
+                or re.search(r"\bstuds?\b", text, re.I)):
+            continue  # "1I": no lettering system uses I or O, so without a described wall it is a symbol or a note number
         if specified_only and item["tag"].strip().isdigit() and not STRONG_WALL.search(text):
             continue  # a numbered keynote of a detail or section, not a legend row: only "rated" or "partition" rows count
         if not wall_evidence(text):

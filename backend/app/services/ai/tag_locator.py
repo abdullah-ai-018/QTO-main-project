@@ -37,7 +37,10 @@ TEXT_CONFIDENCE = 0.9
 OCR_CONFIDENCE = 0.75
 _SEPARATOR = r"[\s\-‑–—]*"
 # What may surround a numbered tag printed as a callout: "(3)", "#3", "TYPE 3", "WT 3".
-_NUMERIC_WRAP = re.compile(r"^(?:\(|\[|#|type\s+|wall\s+type\s+|wt\.?\s*|ptn\.?\s*)?\s*(\d{1,3}[a-z]?|[a-z])\s*(?:\)|\])?$", re.I)
+_NUMERIC_WRAP = re.compile(
+    r"^(?:\(|\[|#|type\s+|wall\s+type\s+|wt\.?\s*|ptn\.?\s*)?\s*(\d{1,3}[a-z]?|[a-z])\s*(?:\)|\])?(?:\s*(?:typ\.?|typical))?$", re.I)
+# Words that make a tag a mention, not a callout: "SEE A1", "REFER TO 2A", "PER WT-3", "DETAIL 3".
+_MENTION_BEFORE = re.compile(r"\b(?:see|refer(?:\s+to)?|ref\.?|per|detail|det\.?|section|sheet|note|notes|no\.?|at|to|and|of)\s*$", re.I)
 
 
 def _numeric(tag: str) -> bool:
@@ -75,7 +78,8 @@ def _tag_pattern(tag: str) -> re.Pattern | None:
     if not key:
         return None
     body = _SEPARATOR.join(re.escape(char) for char in key)
-    return re.compile(rf"(?<![\w.\-]){body}(?![\w])(?![\-.]\d)", re.I)
+    # Not "A1/A-501" (a detail number over its sheet) and not "A1-1" or "A1.5" (another code).
+    return re.compile(rf"(?<![\w.\-]){body}(?![\w])(?![\-.]\d)(?!\s*/)", re.I)
 
 
 def _valid_box(box) -> bool:
@@ -128,6 +132,9 @@ def _from_lines(lines: list[dict], tags: list[str], size: tuple[int, int], regio
                 excluded["grid_bubbles"] = excluded.get("grid_bubbles", 0) + 1
                 continue  # a lone letter in larger type than the text around it is a grid bubble, not a wall tag
             for match in pattern.finditer(text):
+                if _MENTION_BEFORE.search(text[:match.start()]):
+                    excluded["note_text"] += 1
+                    continue  # "SEE A1": a note that names the tag, not the tag printed on a wall
                 stripped = text.strip()
                 if len(stripped) > MAX_CALLOUT_CHARS or (
                         len(stripped.split()) > MAX_CALLOUT_WORDS and len(match.group()) < .4 * len(stripped)):

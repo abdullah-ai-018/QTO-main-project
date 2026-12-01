@@ -99,3 +99,22 @@ def test_a_floor_plan_with_no_printed_scale_is_not_a_floor_plan_whoever_decided_
     assert require_printed_scale(jev, _lines("PLAN", SCALE, "B", "C", "D"))["kind"] == "floor_plan"
     assert require_printed_scale(jev, _lines("PLAN"))["kind"] == "floor_plan"      # almost no text (a picture): left alone
     assert require_printed_scale({"kind": "detail"}, no_scale) == {"kind": "detail"}
+
+
+ROWS = ["AP-1 5/8\" GYPSUM BOARD ACCESS PANEL", "AP-2 5/8\" GYPSUM BOARD PANEL", "AP-3 1/2\" GYPSUM BOARD PANEL", "NOTES"]
+
+
+def test_a_door_or_access_panel_schedule_is_not_wall_information():
+    """Real failure: the codes of a DOOR SCHEDULE (AP-1 access panel, J2, H1) became wall types."""
+    by_title = classify_page_from_text(_lines("DOOR SCHEDULE", *ROWS), "A-500", "DOOR SCHEDULE")
+    assert by_title["kind"] == "other" and by_title["has_wall_types"] is False
+    by_heading = classify_page_from_text(_lines("HARDWARE SCHEDULE", *ROWS), "A-501", "SCHEDULES")
+    assert by_heading["kind"] == "other" and by_heading["has_wall_types"] is False
+    with_types = classify_page_from_text(_lines("DOOR SCHEDULE", "WALL TYPES", *ROWS), "A-500", "DOOR SCHEDULE")
+    assert with_types["has_wall_types"] is True  # a printed wall types heading still wins
+
+
+def test_a_notes_or_symbols_sheet_without_a_wall_types_heading_is_left_to_the_model():
+    rows = ["1A 5/8\" GYPSUM BOARD SYMBOL", "2B 5/8\" GYPSUM BOARD SYMBOL", "3C 1/2\" GYPSUM BOARD SYMBOL", "ABBREVIATIONS"]
+    assert classify_page_from_text(_lines("GENERAL NOTES", *rows), "G-100", "GENERAL NOTES, SYMBOLS") is None
+    assert classify_page_from_text(_lines("PARTITION TYPES", *rows), "G-100", "GENERAL NOTES")["has_wall_types"] is True

@@ -62,6 +62,58 @@ def is_identified(sheet) -> bool:
     return bool((sheet.title or "").strip()) or not str(sheet.number or "").startswith(DEFAULT_NUMBER)
 
 
+def read_title_corner(image_path: str) -> list[dict]:
+    """Words in the bottom-right corner of the sheet image (sheet pixels), for the sheet number and title."""
+    import cv2
+
+    from app.services.documents.ocr import corner_ocr
+
+    img = cv2.imread(image_path, cv2.IMREAD_COLOR)
+    if img is None:
+        return []
+    return corner_ocr(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), settings.ocr_page_timeout_s)
+
+
+PRIORITY = {"wall_types": 0, "floor_plan": 1, "wall_schedule": 2, "legend": 3, "no_sheet_identity": 4}
+
+
+def pages_needing_ocr(planned: list, document: fitz.Document, *, after_classification: bool) -> list:
+    """The sheets (most important first) that have no usable text and matter.
+
+    Before the page analysis only a page whose title block gave no number or title can be judged (we do not yet know
+    what it is). After it, floor plans, wall-information pages, legends and schedules are the pages that matter.
+    `planned` is [(Sheet, WallPage)]."""
+    wanted = []
+    for sheet, page in planned:
+        classification = page.classification if after_classification else None
+        if after_classification != (page.classification is not None):
+            continue
+        pdf_page = document[sheet.page_index]
+        lines = page_lines(pdf_page, sheet.dpi)
+        reason = needs_ocr(len(lines), len(lines) < MIN_TEXT_LINES and has_drawing(pdf_page),
+                           classification=classification, identified=after_classification or is_identified(sheet))
+        if reason:
+            wanted.append((PRIORITY[reason], sheet))
+    return [sheet for _, sheet in sorted(wanted, key=lambda item: item[0])]
+
+
+def fill_identity(sheet, words: list[dict]) -> bool:
+    """Give a sheet the number and title OCR read in its title block, when it still has the defaults."""
+    from app.services.documents.ocr import title_block_info
+
+    default_number = str(sheet.number or "").startswith(DEFAULT_NUMBER)
+    empty_title = not (sheet.title or "").strip()
+    if not (default_number or empty_title) or not words:
+        return False
+    number, title, _ = title_block_info(words, sheet.width, sheet.height)
+    changed = False
+    if default_number and number:
+        sheet.number, changed = number, True
+    if empty_title and title:
+        sheet.title, changed = title, True
+    return changed
+
+
 def text_lines(sheet, document: fitz.Document) -> tuple[list[dict], str | None]:
     """The sheet's text lines and where they came from: the PDF text layer ("text"), cached OCR ("ocr") or nothing.
 

@@ -288,6 +288,32 @@ def _save_rendered_context(db, page: fitz.Page, sheet: Sheet, ocr_words: list[di
         return False
 
 
+_corner_reads: dict[str, int] = {}  # title block OCR reads done so far for each PDF being processed
+
+
+def _title_from_corner(page: "fitz.Page", image_path: str, width: int, height: int, text: str, file_id: str,
+                       number: str, title: str) -> tuple[str, str]:
+    """Sheet number and title for a drawing page with no text layer (outlined text), read from its title block corner.
+
+    Only the bottom-right corner is read with OCR (small and quick), in the worker after the page is rendered, never in
+    the web request. Pages with text, blank pages and pages beyond the per-PDF OCR cap are left as they are."""
+    from app.services.documents import ocr, ocr_fallback
+
+    if len(text.strip()) >= 20 or not settings.ocr_enabled or _corner_reads.get(file_id, 0) >= settings.ocr_max_pages_per_pdf:
+        return number, title
+    if not ocr_fallback.has_drawing(page):
+        return number, title
+    _corner_reads[file_id] = _corner_reads.get(file_id, 0) + 1
+    try:
+        words = ocr_fallback.read_title_corner(image_path)
+        if words:
+            o_num, o_title, _ = ocr.title_block_info(words, width, height)
+            return number or o_num, title or o_title
+    except Exception:  # noqa: BLE001 - a sheet number is a nicety; never fail the upload on it
+        log.exception("Title block OCR failed on %s", image_path)
+    return number, title
+
+
 def _add_page(db, f: PlanFile, page: "fitz.Page", i: int, out_dir: str, start_order: int, planned: dict, rendered: dict,
               capture_context: bool) -> bool:
     """Save one page as a sheet: image, thumbnail, number, title, scale and its saved text. Returns whether context
@@ -322,6 +348,8 @@ def _add_page(db, f: PlanFile, page: "fitz.Page", i: int, out_dir: str, start_or
                 number, title = number or o_num, title or o_title
         except Exception:  # noqa: BLE001 - OCR is a nice-to-have; never fail the upload on it
             log.exception("OCR failed on page %s of %s", i + 1, f.filename)
+    elif not (number or title):
+        number, title = _title_from_corner(page, img, width, height, text, f.id, number, title)
     scale = detect_scale(text)
     sheet = Sheet(
         id=sid, project_id=f.project_id, file_id=f.id, page_index=i, number=number or f"Page {i + 1}", title=title,
@@ -406,6 +434,7 @@ def process_file(file_id: str) -> None:
                         log.exception("Page %s of %s could not be processed", i + 1, file_id)
                         unreadable.append(i + 1)
 
+        _corner_reads.pop(file_id, None)
         f = db.query(PlanFile).filter_by(id=file_id).populate_existing().with_for_update().one_or_none()
         if f is not None:
             f.status = "ready" if len(unreadable) < f.page_count else "failed"

@@ -34,7 +34,12 @@ WALL_TABLE = re.compile(r"\b(?:WALL|PARTITION)S?(?:\s*&\s*PARTITION)?\s+(?:TYPES
 PARTITION_TITLE = re.compile(r"\bPARTITIONS?\b", re.I)
 # Finish schedules and finish legends list material codes (PT-1, WC-2, CT-3) that are not wall types.
 FINISH_PAGE = re.compile(r"\bFINISH(?:ES)?\s+(?:SCHEDULE|LEGEND|KEY|NOTES)\b|\bMATERIAL\s+(?:LEGEND|SCHEDULE)\b"
-                         r"|\bROOM\s+FINISH\b")
+                         r"|\bROOM\s+FINISH\b"
+                         r"|\b(?:DOOR|WINDOW|HARDWARE|LOUVER|FIXTURE|EQUIPMENT|ACCESS\s+PANEL)S?(?:\s*(?:&|AND)\s*\w+)?\s+"
+                         r"(?:SCHEDULE|LEGEND|KEY)S?\b")  # door, window, hardware and access panel schedules list codes, not walls
+# A sheet titled notes, symbols or abbreviations lists revision tags, symbols and abbreviations: the codes on it are
+# not wall types unless the page prints a wall types heading.
+NOTES_SHEET = re.compile(r"\b(?:GENERAL\s+NOTES|SYMBOLS?|ABBREVIATIONS?)\b", re.I)
 # Index rows ("A-101 CELLAR PLAN") and references ("REFER TO CONSTRUCTION PLANS") are not drawing titles.
 NOT_A_TITLE = re.compile(r"^[A-Z]{1,2}-\d{3}|\b(?:REFER|SEE|NOTES?)\b|[():;,]")
 # A drawing title has its scale printed beside it: 1/8" = 1'-0", SCALE: ..., N.T.S., 1:100.
@@ -109,7 +114,8 @@ def classify_page_from_text(lines: list[dict], number: str | None = None, title:
         plan_line = None  # a plan on an electrical, mechanical, plumbing or structural sheet: Jev looks at it
     wall_headings = [text for text in texts if len(text) <= 80 and WALL_INFORMATION.search(text) and heading(text.upper())]
     partition_titles = [text for text in texts if len(text) <= 80 and PARTITION_TITLE.search(text) and heading(text.upper())]
-    finish_page = any(len(text) <= 80 and FINISH_PAGE.search(text) for text in upper)
+    finish_page = any(len(text) <= 80 and FINISH_PAGE.search(text) for text in upper) or bool(
+        title and FINISH_PAGE.search(title.upper()) and not wall_headings)
     candidates = wp._legend_candidates(lines)
     specified = [item for item in candidates if wp.MATERIAL.search(item["text"])]
     if plan_line:
@@ -117,6 +123,8 @@ def classify_page_from_text(lines: list[dict], number: str | None = None, title:
         # wall or partition type heading makes it a wall information page too; a finish key is not one.
         kind, reason = "floor_plan", f"Printed drawing title: {plan_line['text'].strip()}"
         has_wall_types = any(len(text) <= 80 and WALL_TABLE.search(text) for text in texts)
+    elif not wall_headings and title and NOTES_SHEET.search(title) and not finish_page:
+        return None  # a notes or symbols sheet without a wall types heading: its codes are not wall types, Jev looks
     elif wall_headings or ((partition_titles or len(specified) >= 3) and not finish_page):
         kind, reason, has_wall_types = "wall_schedule", "Printed wall or partition type information", True
     elif finish_page:

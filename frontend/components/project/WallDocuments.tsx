@@ -42,6 +42,7 @@ export interface WallDocumentStatus {
 
 const STAGE: Record<string, string> = {
   pdf_upload: "PDF upload",
+  ocr: "Reading pages without text (OCR)",
   page_classification: "Page classification",
   wall_information: "Wall information extraction",
   wall_identification: "Wall identification",
