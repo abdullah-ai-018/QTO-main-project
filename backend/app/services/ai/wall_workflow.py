@@ -540,6 +540,10 @@ def _detect(run: AiRun, db: Session, sheet: Sheet, page: WallPage, image: Image.
 
 
 STALE = "stale_on_rescan"
+PENDING = "rescan_pending"  # in the page's coverage: what the rescan changed, and what it retires if it completes
+SCORE_MARGIN = 0.2  # a score this close under its floor is within the model's run-to-run noise
+UNCHECKED = ("Not checked by Claude: this mark was already on the page and the rescan did not change it. "
+             "Request reverification to check it.")
 DEFINITION_FIELDS = ("description", "material", "thickness", "assembly", "category")
 
 
@@ -554,13 +558,23 @@ def _retired(wall: WallInstance) -> bool:
     return wall.review_status == "removed" and bool(wall.history) and wall.history[-1].get("action") == STALE
 
 
-def _retire_stale(walls: list[WallInstance], found: set[int], by_tag: dict, usage: dict) -> None:
-    """After a rescan, marks the plan no longer supports are retired: the tag left the wall-type list, or a callout read
-    from the page text is not read any more. Nothing is retired when the search was incomplete or there is no wall-type
-    list to compare with, and a mark a person reviewed is never touched."""
+def _scored_out_narrowly(wall: WallInstance, tag: str | None, coverage: dict) -> bool:
+    """Was this callout read again and left out only by a model score at or near its floor (or never scored)? The score
+    jitters from run to run, so that says nothing new about the mark."""
+    return any(tag_key(row.get("tag")) == tag_key(tag)
+               and same_detection_box(wall.detection.get("detection_box"), row.get("box"))
+               and (row.get("probability") is None or row["probability"] >= row["floor"] - SCORE_MARGIN)
+               for row in coverage.get("below_floor") or [])
+
+
+def _stale_marks(walls: list[WallInstance], found: set[int], by_tag: dict, usage: dict) -> list[dict]:
+    """The marks a rescan found the plan no longer supports: the tag left the wall-type list, or a callout read from the
+    page text is not read any more. None when the search was incomplete or there is no wall-type list to compare with,
+    and never a mark a person reviewed. They are only retired once the whole rescan run has succeeded."""
     coverage = usage.get("coverage") or {}
     if not by_tag or coverage.get("verification_warning") or coverage.get("search_warning"):
-        return
+        return []
+    stale = []
     for wall in walls:
         if id(wall) in found or not _untouched(wall):
             continue
@@ -568,11 +582,29 @@ def _retire_stale(walls: list[WallInstance], found: set[int], by_tag: dict, usag
         listed = tag_key(tag) in by_tag
         # A mark the model boxed on the picture may simply be missed on a second look, so it goes only with its tag.
         from_text = (wall.detection.get("evidence") or {}).get("source") in ("text", "ocr")
-        if listed and not from_text:
+        if listed and (not from_text or _scored_out_narrowly(wall, tag, coverage)):
             continue
-        add_event(wall, None, STALE, tag=tag, reason="The tag is no longer on the wall-type list." if not listed
-                  else "The rescan did not read this callout again.", previous_verification=wall.verification)
-        wall.review_status = "removed"
+        stale.append({"id": wall.id, "tag": tag, "reason": "The tag is no longer on the wall-type list." if not listed
+                      else "The rescan did not read this callout again."})
+    return stale
+
+
+def _rescan_pending(page: WallPage) -> dict:
+    return (page.detection_coverage or {}).get(PENDING) or {}
+
+
+def _finish_rescan(db: Session, run: AiRun, page: WallPage) -> None:
+    """Retire the stale marks, now that the rescan has completed (a mark reviewed in the meantime stays)."""
+    pending = _rescan_pending(page)
+    if not (run.result or {}).get("rescan") or not pending.get("retire"):
+        return
+    for row in pending["retire"]:
+        wall = db.get(WallInstance, row["id"])
+        if wall and _untouched(wall):
+            add_event(wall, None, STALE, tag=row["tag"], reason=row["reason"], previous_verification=wall.verification)
+            wall.review_status = "removed"
+    page.detection_coverage = {**page.detection_coverage, PENDING: {**pending, "retire": []}}
+    db.commit()
 
 
 def _apply_detections(run: AiRun, db: Session, sheet: Sheet, page: WallPage, detections: list, usage: dict) -> None:
@@ -582,7 +614,7 @@ def _apply_detections(run: AiRun, db: Session, sheet: Sheet, page: WallPage, det
     by_tag = {tag_key(entry["tag"]): entry for entry in types}
     rescan = bool((run.result or {}).get("rescan"))
     existing = db.query(WallInstance).filter_by(sheet_id=sheet.id).all()
-    before, found = list(existing), set()
+    before, found, changed = list(existing), set(), []
     position = max((wall.position for wall in existing), default=-1) + 1
     for detection in detections:
         match = by_tag.get(tag_key(detection.get("tag")))
@@ -604,6 +636,7 @@ def _apply_detections(run: AiRun, db: Session, sheet: Sheet, page: WallPage, det
                 add_event(previous, None, "tag_matched_on_rescan", tag=match["tag"],
                           previous_verification=previous.verification)
                 previous.verification = None
+                changed.append(previous)
             elif rescan and match and previous.wall_type and _untouched(previous) and any(
                     previous.wall_type.get(key) != match.get(key) for key in DEFINITION_FIELDS):
                 # The legend was read again and says something else about this wall type: take the new definition.
@@ -611,16 +644,20 @@ def _apply_detections(run: AiRun, db: Session, sheet: Sheet, page: WallPage, det
                           previous_type=previous.wall_type, previous_verification=previous.verification)
                 previous.wall_type = match
                 previous.verification = None
+                changed.append(previous)
             continue
         wall = WallInstance(sheet_id=sheet.id, position=position, wall_type=match, detection=payload)
         db.add(wall)
         existing.append(wall)
+        changed.append(wall)
         found.add(id(wall))
         position += 1
     page.detected_at, page.detection_model = now(), usage.get("model")
     page.detection_coverage = usage.get("coverage")
     if rescan:
-        _retire_stale(before, found, by_tag, usage)
+        db.flush()  # new marks get their ids
+        page.detection_coverage = {**(usage.get("coverage") or {}), PENDING: {
+            "changed": [wall.id for wall in changed], "retire": _stale_marks(before, found, by_tag, usage)}}
         run.result = {**run.result, "rescan_complete": True}
     db.commit()
 
@@ -778,8 +815,41 @@ def _review_batch(run: AiRun, db: Session, sheet: Sheet, image: Image.Image, bat
                      [_provider_wall(w) for w in batch], source_images)
 
 
+def _own_issues(wall: WallInstance) -> list[str]:
+    """What the app itself knows is open about a mark, without asking a model."""
+    effective = wall.review_type or wall.wall_type
+    issues = []
+    if not effective:
+        issues.append("No wall type was supported by the source information.")
+    elif effective.get("conflicting_sources"):
+        issues.append("The source pages contain conflicting definitions for this tag.")
+    current_detection = wall.detection.get("rescan_evidence") or wall.detection
+    if current_detection.get("requires_review") and not wall.review_type:
+        issues.append("Jev flagged this wall identification for review.")
+    if len((wall.annotation or {}).get("boundaries") or []) < 2:
+        issues.append("Both wall sides could not be established.")
+    return issues
+
+
+def _skip_unchanged(run: AiRun, db: Session, sheet: Sheet, pending: list[WallInstance]) -> list[WallInstance]:
+    """A rescan pays Claude only for the marks it added or changed. The others that were never checked say so (so they
+    can still be reviewed, and reverified one at a time)."""
+    page = db.get(WallPage, sheet.id)
+    scope = _rescan_pending(page) if page else {}
+    if run.kind == REVERIFY or not (run.result or {}).get("rescan") or "changed" not in scope:
+        return pending
+    changed = set(scope["changed"])
+    for wall in pending:
+        if wall.id not in changed:
+            wall.verification = {"status": "needs_review", "reason": UNCHECKED, "issues": _own_issues(wall),
+                                 "confidence": None, "model": None, "processed_at": now().isoformat()}
+    db.commit()
+    return [wall for wall in pending if wall.id in changed]
+
+
 def _verify(run: AiRun, db: Session, sheet: Sheet, image: Image.Image, walls: list[WallInstance]) -> bool:
     pending = [wall for wall in walls if wall.verification is None or run.kind == REVERIFY]
+    pending = _skip_unchanged(run, db, sheet, pending)
     _stage(db, run, "claude_verification", progress={"completed": len(walls) - len(pending), "total": len(walls)})
     if pending and not configured("claude"):
         raise llm.AIError("Configure ANTHROPIC_API_KEY to continue with wall verification.")
@@ -794,16 +864,7 @@ def _verify(run: AiRun, db: Session, sheet: Sheet, image: Image.Image, walls: li
                 raise llm.AIError("Claude omitted a wall verification. Resume to retry the incomplete batch.")
             result = dict(answers[wall.id])
             effective = wall.review_type or wall.wall_type
-            issues = list(result.get("issues") or [])
-            if not effective:
-                issues.append("No wall type was supported by the source information.")
-            elif effective.get("conflicting_sources"):
-                issues.append("The source pages contain conflicting definitions for this tag.")
-            current_detection = wall.detection.get("rescan_evidence") or wall.detection
-            if current_detection.get("requires_review") and not wall.review_type:
-                issues.append("Jev flagged this wall identification for review.")
-            if len((wall.annotation or {}).get("boundaries") or []) < 2:
-                issues.append("Both wall sides could not be established.")
+            issues = [*(result.get("issues") or []), *_own_issues(wall)]
             if issues:
                 result["status"], result["issues"] = "needs_review", list(dict.fromkeys(issues))
             wall.verification = {**result, "model": usage.get("model"), "processed_at": now().isoformat()}
@@ -833,12 +894,16 @@ def _floor_job(run: AiRun, db: Session) -> None:
             page.red_ready_at = now()
         _stage(db, run, "red_detection")
         walls = db.query(WallInstance).filter_by(sheet_id=sheet.id).order_by(WallInstance.position).all()
-        walls = [wall for wall in walls if not _retired(wall)]  # no annotation or check is paid for a retired mark
+        stale = {row["id"] for row in _rescan_pending(page).get("retire") or []} if checkpoint.get("rescan") else set()
+        # No annotation or check is paid for a retired mark, or one this rescan is about to retire.
+        walls = [wall for wall in walls if not (_retired(wall) or wall.id in stale)]
         if run.kind == REVERIFY:
             walls = [wall for wall in walls if wall.id == (run.result or {}).get("wall_id")]
             if not walls or not walls[0].annotation:
                 raise llm.AIError("That wall has no saved annotation to reverify.")
         if (run.kind == REVERIFY or _annotate(run, db, sheet, image, walls)) and _verify(run, db, sheet, image, walls):
+            if run.kind != REVERIFY:
+                _finish_rescan(db, run, page)
             _stage(db, run, "estimator_review", progress={"completed": len(walls), "total": len(walls)})
 
 

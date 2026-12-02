@@ -24,9 +24,23 @@ A page is not a floor plan when its sheet title names an egress or life safety d
 details, sections or schedules with no "plan" in the title. A bare number that the same sheet's keynote list describes
 is not marked as a wall tag; if that note is about a wall, the mark is kept for review.
 
+Wall types drawn as titled section details (tag and name in large type with the drawing's scale under it, the
+construction in leader notes around the drawing) are read by `_detail_legend_candidates`: each title takes the notes
+printed in its own column above it, without scale lines, stamps or the general notes under the drawing; a board noted
+twice is on both faces, one board on a drawing that marks interior and exterior is on the side it is written on. A word
+and a size ("EXG 8\"") is not a tag, and a tag printed alone in several places on a page with no types heading is a
+callout, not a legend row.
+
+On a page with readable text, a tag only Jev reads from the picture is marked when both its scores are 0.75 or more,
+the page prints nothing else at that spot, and (beside tags the text does read) it does not look like symbol lettering
+("1C" and "IC"). A letter or number beside a sheet number that has other lone letters around it is an elevation marker.
+
 A rescan of a floor plan retires the marks nobody has reviewed whose tag left the wall-type list or that the page text
 no longer shows (they stay in the history and come back if read again), and takes a changed legend definition. Nothing
-is retired when the search was incomplete.
+is retired when the search was incomplete, when a callout was left out only by a Jev score within 0.2 of its floor, or
+before the whole run (annotation and verification) has succeeded: the list waits in the page's coverage
+(`rescan_pending`) and is applied at the end. Claude verifies only the marks the rescan added or changed; the others
+that were never checked get a "not checked" assessment and can be reverified one at a time.
 
 Stages 6 to 9 run once per PDF for the whole project, not per user. While they run, the project page shows the
 progress; a teammate who did not upload sees a slim notice.

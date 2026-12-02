@@ -1,13 +1,14 @@
 """A rescan of a floor plan replaces the marks the app can no longer support, and keeps what a person decided."""
 
 import pytest
+from PIL import Image
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.core.db import Base
 from app.models import AiRun, Organization, PlanFile, Project, Sheet, User, WallInstance, WallPage
-from app.services.ai import wall_workflow as workflow
+from app.services.ai import llm, wall_workflow as workflow
 
 BOXES = {"A1": [10, 10, 30, 22], "B1": [110, 10, 130, 22], "C1": [210, 10, 230, 22], "D1": [310, 10, 330, 22],
          "E1": [410, 10, 430, 22]}
@@ -61,6 +62,8 @@ def test_a_rescan_retires_stale_marks_and_takes_the_new_definition(project):
                 _mark("E1", source="jev")])                    # boxed on the picture: a second look may miss it
     db.commit()
     workflow._apply_detections(run, db, sheet, page, [_found("A1")], {"coverage": {}})
+    assert [wall.review_status for key, wall in sorted(_rows(db).items()) if key != "w-D1"] == ["pending"] * 4
+    workflow._finish_rescan(db, run, page)  # the whole run succeeded
     walls = _rows(db)
     assert {key: wall.review_status for key, wall in walls.items()} == {
         "w-A1": "pending", "w-B1": "removed", "w-C1": "removed", "w-D1": "kept", "w-E1": "pending"}
@@ -83,7 +86,73 @@ def test_nothing_is_retired_by_an_incomplete_search_or_a_first_marking(project, 
     db.add(_mark("B1"))
     db.commit()
     workflow._apply_detections(run, db, sheet, page, [], usage)
+    workflow._finish_rescan(db, run, page)
     assert _rows(db)["w-B1"].review_status == "pending"
+
+
+@pytest.mark.parametrize("probability,status", [(0.54, "pending"), (None, "pending"), (0.4, "pending"), (0.05, "removed")])
+def test_a_score_near_its_floor_never_retires_a_mark(project, probability, status):
+    db, sheet, page, run = project
+    db.add(_mark("B1"))
+    db.commit()
+    below = {"tag": "B1", "box": BOXES["B1"], "floor": 0.55, "probability": probability}
+    workflow._apply_detections(run, db, sheet, page, [], {"coverage": {"below_floor": [below]}})
+    workflow._finish_rescan(db, run, page)
+    assert _rows(db)["w-B1"].review_status == status
+
+
+def _scale(monkeypatch):
+    monkeypatch.setattr(workflow, "check_saved_pdf_scale", lambda db, sheet: None)
+    monkeypatch.setattr(workflow, "_verified_scale", lambda db, run, sheet: True)
+    monkeypatch.setattr(workflow, "_annotate", lambda *args: True)
+    monkeypatch.setattr(workflow, "_load_floor_plan",
+                        lambda run, db: (db.get(Sheet, "sheet"), db.get(WallPage, "sheet")))
+    monkeypatch.setattr(workflow, "configured", lambda provider=None: True)
+
+
+def test_marks_are_retired_only_when_the_run_succeeds_and_only_changed_marks_are_verified(project, monkeypatch, tmp_path):
+    """A rescan that fails in verification retires nothing; resumed, it retires the stale mark. Claude is asked only
+    about the mark the rescan added, never about the ones that were there and did not change."""
+    db, sheet, page, run = project
+    sheet.image_path = str(tmp_path / "sheet.png")
+    Image.new("RGB", (700, 500), "white").save(sheet.image_path)
+    unchanged = _mark("D1")
+    checked = _mark("E1")
+    checked.verification = {"status": "verified", "reason": "ok", "issues": [], "confidence": .9}
+    page.wall_types = [_entry("A1"), _entry("B1"), _entry("D1"), _entry("E1")]
+    unchanged.wall_type, checked.wall_type = _entry("D1"), _entry("E1")
+    db.add_all([unchanged, checked, _mark("B1")])
+    db.commit()
+    for wall in db.query(WallInstance):
+        wall.wall_type = next(entry for entry in workflow.catalog(db, sheet) if entry["tag"] == wall.detection["tag"])
+    db.commit()
+    _scale(monkeypatch)
+
+    def search(run_, db_, sheet_, page_, image):
+        workflow._apply_detections(run_, db_, sheet_, page_, [_found("A1"), _found("D1"), _found("E1")], {"coverage": {}})
+
+    monkeypatch.setattr(workflow, "_detect", search)
+    asked = []
+
+    def broken(run_, db_, sheet_, image, batch):
+        raise llm.AIError("Could not reach the Anthropic API.")
+
+    monkeypatch.setattr(workflow, "_review_batch", broken)
+    with pytest.raises(llm.AIError):
+        workflow._floor_job(run, db)
+    assert {wall.review_status for wall in db.query(WallInstance)} == {"pending"}  # nothing was retired
+
+    def review(run_, db_, sheet_, image, batch):
+        asked.extend(wall.detection["tag"] for wall in batch)
+        return {wall.id: {"status": "verified", "reason": "ok", "issues": [], "confidence": .9} for wall in batch}, {}
+
+    monkeypatch.setattr(workflow, "_review_batch", review)
+    run.result = {"rescan": True, "rescan_complete": True, "stage": "claude_verification"}  # resumed
+    workflow._floor_job(run, db)
+    walls = {wall.detection["tag"]: wall for wall in db.query(WallInstance)}
+    assert asked == ["A1"]
+    assert walls["B1"].review_status == "removed" and walls["B1"].history[-1]["action"] == workflow.STALE
+    assert walls["D1"].verification["reason"] == workflow.UNCHECKED and walls["E1"].verification["status"] == "verified"
 
 
 def test_a_mark_the_estimator_removed_is_not_brought_back(project):
