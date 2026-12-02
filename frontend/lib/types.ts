@@ -347,6 +347,27 @@ export interface WallPart {
   source: "estimator" | "legend" | "room" | "section";
 }
 
+/** One wall height the sections show for a wall type (POST/GET /sheets/{id}/section-heights). */
+export interface SectionHeightVariant {
+  top: "deck" | "ceiling" | "partial" | "unknown";
+  height_ft: number;
+  label: string;
+  method: "printed" | "computed" | "measured";
+  confidence: number;
+  sheet: string;
+  page: number | null;
+  note: string;
+  sources: { sheet: string; page: number | null; method: string; note: string }[];
+}
+
+export interface SectionHeightsReply {
+  tag: string;
+  variants: SectionHeightVariant[];
+  warnings: string[];
+  cached: boolean;
+  usage?: Record<string, unknown>;
+}
+
 export interface WallTakeoffNumbers {
   quantity: number;
   item_count: number;

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { parseFeet } from "@/lib/geometry";
 import type { WallTakeoffTag } from "@/lib/types";
+import { SectionChips, useSectionHeights, variantHeight } from "./SectionHeights";
 
 /** The heights the drawings print for this floor (GET /sheets/{id}/heights). */
 export interface FloorHeight {
@@ -117,6 +118,7 @@ export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, on
   const recolours = !!(chosen?.color && color && chosen.color.toLowerCase() !== color.toLowerCase());
   const name = mine ? mineName.trim().slice(0, 30) : tag;
   const ready = !!name && !!color && !!height && !saving;
+  const section = useSectionHeights(sheetId, mine ? null : tag);
 
   useEffect(() => search.current?.focus(), []);
 
@@ -222,6 +224,9 @@ export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, on
             </div>
           </div>
         ))}
+        <SectionChips state={section} tag={name && !mine ? name : null}
+          isOn={(v) => height !== null && height.label === variantHeight(v).label && Math.abs(height.feet - v.height_ft) < 0.01}
+          onPick={(v) => { chosenByHand.current = true; setHeight(variantHeight(v)); setTyped(""); }} />
         <div className="tp-typed">
           <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={`Or type it, for example 10'-0"`}
             aria-label="Wall height typed" />

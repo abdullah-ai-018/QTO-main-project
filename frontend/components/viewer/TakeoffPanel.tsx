@@ -128,7 +128,8 @@ export default function TakeoffPanel({ takeoff, hasHeight, floorName, selectedId
                               {run.parts.map((p, k) => (
                                 <li key={k} className="xs">
                                   Part {k + 1}: {n(p.length_ft)} ft × {n(p.height_ft, 2)} ft{p.height_label ? ` (${p.height_label})` : ""}
-                                  {p.source !== "estimator" ? <span className="muted"> · worked out by the system, check it</span> : null}
+                                  {p.source === "section" ? <span className="muted"> · worked out by the system from the sections, check it</span>
+                                    : p.source !== "estimator" ? <span className="muted"> · worked out by the system, check it</span> : null}
                                 </li>
                               ))}
                             </ul>

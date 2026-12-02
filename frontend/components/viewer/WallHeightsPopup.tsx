@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { parseFeet } from "@/lib/geometry";
 import type { WallPart } from "@/lib/types";
+import { SectionChips, useSectionHeights, variantHeight } from "./SectionHeights";
 import { groupHeights, heightOf, useFloorHeights, type WallHeight } from "./TagPicker";
 
 interface Props {
@@ -48,7 +49,8 @@ function startRows(parts: WallPart[], length: number, current: WallHeight | null
 export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, parts, current, onSave, onClear, onCancel }: Props) {
   const floorHeights = useFloorHeights(sheetId);
   const groups = useMemo(() => groupHeights(floorHeights), [floorHeights]);
-  const [rows, setRows] = useState<Row[]>(() => startRows(parts, lengthFt, current));
+  const section = useSectionHeights(sheetId, tag);
+  const [rows, setRows]= useState<Row[]>(() => startRows(parts, lengthFt, current));
   const [active, setActive] = useState(0);
   const [typed, setTyped] = useState("");
   const [saving, setSaving] = useState(false);
@@ -65,8 +67,8 @@ export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, parts,
     const ok = Number.isFinite(feet) && feet >= 0;
     setRows((rs) => rs.map((r, n) => (n === i ? { ...r, text, feet: ok ? Math.min(feet, lengthFt) : r.feet } : r)));
   }
-  function setHeight(i: number, height: WallHeight) {
-    setRows((rs) => rs.map((r, n) => (n === i ? { ...r, height, source: "estimator" } : r)));
+  function setHeight(i: number, height: WallHeight, source: WallPart["source"] = "estimator") {
+    setRows((rs) => rs.map((r, n) => (n === i ? { ...r, height, source } : r)));
   }
   function addPart() {
     if (rows.length >= MAX_PARTS) return;
@@ -144,6 +146,9 @@ export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, parts,
             </div>
           </div>
         ))}
+        <SectionChips state={section} tag={tag} withButton={false}
+          isOn={(v) => { const mine = rows[active]?.height; return !!mine && mine.label === variantHeight(v).label && Math.abs(mine.feet - v.height_ft) < 0.01; }}
+          onPick={(v) => { setHeight(active, variantHeight(v), "section"); setTyped(""); }} />
         <div className="tp-typed">
           <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={`Or type it, for example 4' or 10'-6"`} aria-label="Part height typed"
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); const f = parseFeet(typed); if (f) { setHeight(active, { feet: f, label: `Typed: ${typed.trim()}` }); setTyped(""); } } }} />
