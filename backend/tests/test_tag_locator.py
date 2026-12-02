@@ -224,6 +224,54 @@ def test_a_number_over_a_sheet_number_is_a_detail_bubble_not_a_wall_tag(monkeypa
     assert usage["coverage"]["excluded"]["detail_references"] == 1
 
 
+def test_a_letter_of_an_elevation_marker_is_not_a_wall_tag(monkeypatch):
+    """Views "A" to "D" around an elevation sheet number: the one to its left is beside it, not over or under it."""
+    monkeypatch.setattr(vp, "ask_jev", jev(.9))
+    lines = [line("A-8.0", 400, 400, 47, 20), line("D", 417, 332, 14, 20), line("C", 359, 389, 14, 20),
+             line("B", 417, 448, 14, 20), line("C", 200, 200, 14, 20),
+             line("C", 700, 600, 14, 20), line("A-9.0", 718, 600, 47, 20)]  # beside a sheet number but alone: a tag
+    found, usage = tl.locate_tags(IMAGE, lines, [{"tag": "C"}], "text")
+    assert [item["evidence"]["line_box"][0] for item in found] == [200, 700]
+    assert usage["coverage"]["excluded"]["detail_references"] == 1
+
+
+def picture(presence=.95, box_confidence=.9):
+    """Jev finds every tag it is asked about in the same place (160..240 x 240..270 of an 800 x 600 page)."""
+    def ask(state, questions, png):
+        answers = {}
+        for key, question in questions.items():
+            if question["type"] == "noul":
+                answers[key] = {"noul": presence if key.startswith("p") else .9}
+            else:
+                answers[key] = {"box": {"left": .2, "top": .4, "right": .3, "bottom": .45}, "confidence": box_confidence}
+        return answers, {"model": "jev-test", "calls": 1}
+    return ask
+
+
+@pytest.mark.parametrize("presence,box_confidence", [(.59, .39), (.58, .9), (.9, .44)])
+def test_an_unsure_picture_mark_is_not_shown_on_a_page_with_readable_text(monkeypatch, presence, box_confidence):
+    monkeypatch.setattr(vp, "ask_jev", picture(presence, box_confidence))
+    page = Image.new("RGB", (800, 600))
+    found, usage = tl.locate_tags(page, [line("UNIT 1", 10, 10)], [{"tag": "3E"}], "text")
+    assert found == [] and usage["coverage"]["excluded"]["unsupported_picture_marks"] == 1
+    found, _ = tl.locate_tags(page, [], [{"tag": "3E"}], None)  # a scan has nothing else to go on
+    assert len(found) == 1 and found[0]["requires_review"]
+
+
+def test_a_picture_mark_that_looks_like_a_symbol_or_sits_on_other_text_is_not_shown(monkeypatch):
+    monkeypatch.setattr(vp, "ask_jev", picture())
+    page = Image.new("RGB", (800, 600))
+    # "1C" is drawn like the intercom symbol "IC": beside tags the text does read, the picture alone is not enough.
+    found, _ = tl.locate_tags(page, [line("3A", 400, 400, 20)], [{"tag": "3A"}, {"tag": "1C"}], "text")
+    assert [item["tag"] for item in found] == ["3A"]
+    # Where the picture reads "2B", the page prints "EL".
+    found, _ = tl.locate_tags(page, [line("3A", 400, 400, 20), line("EL", 170, 242, 60, 26)],
+                              [{"tag": "3A"}, {"tag": "2B"}], "text")
+    assert [item["tag"] for item in found] == ["3A"]
+    found, _ = tl.locate_tags(page, [line("3A", 400, 400, 20)], [{"tag": "3A"}, {"tag": "2B"}], "text")
+    assert sorted(item["tag"] for item in found) == ["2B", "3A"]
+
+
 def _keynote_sheet(*plan):
     """A plan that prints a keynote list in its notes column, then bare numbers on the drawing."""
     return [line("PLAN KEYNOTE LEGEND", 820, 40, 140), line("1", 820, 60, 8), line("PATCH EXISTING SLAB", 840, 60, 120),

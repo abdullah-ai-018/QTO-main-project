@@ -9,7 +9,12 @@ itself, never a guessed wall run. Every catalog tag Jev extracted from the infor
 
 Jev then answers one yes/no question per located callout. For a lettered tag the probability only sets ``confidence``
 and ``requires_review``: a located tag is never dropped because of it. A bare number is dropped only when Jev finds
-it below NUMBER_FLOOR (a room number or grid bubble is far more likely than a wall tag printed alone).
+it below NUMBER_FLOOR (a room number or grid bubble is far more likely than a wall tag printed alone). Callouts left
+out by a score are listed in ``coverage["below_floor"]``, so a rescan does not retire a mark over score noise.
+
+A mark Jev alone reads from the picture has no printed text behind it, so on a page with readable text it is held to
+more: Jev must be sure, the spot must not print something else, and beside tags the text does read, a tag that looks
+like a symbol's lettering ("1C" and "IC") is not taken.
 """
 
 import re
@@ -74,6 +79,32 @@ def _detail_bubble(box: Box, lines: list[dict]) -> bool:
                and abs((other["box"][0] + other["box"][2]) / 2 - center) <= 2.5 * height
                and (-0.3 * height <= other["box"][1] - box[3] <= 1.6 * height or -0.3 * height <= box[1] - other["box"][3] <= 1.6 * height)
                for other in lines)
+
+
+LONE_MARK = re.compile(r"^(?:[A-Z]|\d{1,2})$")  # a view letter or number of a marker
+MARKER_REACH = 2.5  # the letters and numbers of one marker sit within this many text heights of its sheet number
+
+
+def _gap(a: Box, b: Box) -> float:
+    return max(a[0] - b[2], b[0] - a[2], a[1] - b[3], b[1] - a[3], 0)
+
+
+def _elevation_marker(box: Box, lines: list[dict]) -> bool:
+    """A letter or number beside a sheet number that has other lone letters and numbers around it too is a view of an
+    elevation or section marker ("A", "B", "C", "D" around "A-8.0"), whichever side of the sheet number it is on."""
+    for ref in lines:
+        text = (ref.get("text") or "").strip()
+        if not (_valid_box(ref.get("box")) and (wp.SHEET_NUMBER.match(text) or wp.SHEET_REFERENCE.match(text))):
+            continue
+        height = max(ref["box"][3] - ref["box"][1], 1)
+        reach = MARKER_REACH * height
+        if _gap(box, ref["box"]) > reach:
+            continue
+        others = sum(1 for line in lines if _valid_box(line.get("box")) and LONE_MARK.match((line.get("text") or "").strip())
+                     and _gap(line["box"], ref["box"]) <= reach and _iou(line["box"], box) < .5)
+        if others >= 2:
+            return True
+    return False
 
 
 def _keynotes(lines: list[dict]) -> dict[str, str]:
@@ -165,7 +196,7 @@ def _from_lines(lines: list[dict], tags: list[str], size: tuple[int, int], regio
             numeric = _numeric(tag)
             if numeric and not _numeric_callout(text, tag):
                 continue  # "101", "10'-0\"", "SEE 3/A-501": not a numbered wall tag
-            if numeric and _detail_bubble(box, lines):
+            if numeric and (_detail_bubble(box, lines) or _elevation_marker(box, lines)):
                 excluded["detail_references"] = excluded.get("detail_references", 0) + 1
                 continue  # "1" over "A-302": a section or detail reference, not a wall tag
             note = keynotes.get(wp.tag_key(tag)) if numeric else None
@@ -270,6 +301,40 @@ def _from_jev(image: Image.Image, tags: list[str], usage: dict, coverage: dict) 
     return found
 
 
+SYMBOL_LOOKALIKE = re.compile(r"^[10][a-z]$")  # "1C", "1D", "0D" are drawn like the lettering "IC", "ID", "OD"
+PRINTED_SHARE = .3  # printed text fills at least this much of a box when the box is on that text
+
+
+def _prints_other(box: Box, tag: str, lines: list[dict]) -> bool:
+    """Does the page text print something else exactly where the picture was read as `tag`?"""
+    area = max((box[2] - box[0]) * (box[3] - box[1]), 1)
+    pattern = _tag_pattern(tag)
+    for line in lines:
+        text, other = (line.get("text") or "").strip(), line.get("box")
+        if not text or not _valid_box(other) or not _inside(wp._center(other), box):
+            continue
+        if (other[2] - other[0]) * (other[3] - other[1]) >= PRINTED_SHARE * area and not (pattern and pattern.search(text)):
+            return True
+    return False
+
+
+def _picture_marks(items: list[dict], lines: list[dict], source: str | None, text_reads: bool,
+                   coverage: dict) -> list[dict]:
+    """The picture-only marks worth showing. A page without text (a scan) keeps them all, flagged by their scores."""
+    if source not in ("text", "ocr") or not lines:
+        return items
+    kept = []
+    for item in items:
+        evidence = item["evidence"]
+        unsure = source == "text" and min(evidence["presence_probability"], evidence["box_confidence"]) < wp.CONFIRMED
+        lookalike = text_reads and SYMBOL_LOOKALIKE.match(wp.tag_key(item["tag"]))
+        if unsure or lookalike or _prints_other(item["detection_box"], item["tag"], lines):
+            coverage["excluded"]["unsupported_picture_marks"] = coverage["excluded"].get("unsupported_picture_marks", 0) + 1
+        else:
+            kept.append(item)
+    return kept
+
+
 def _verify(image: Image.Image, found: list[dict], usage: dict, coverage: dict) -> None:
     """Ask Jev whether each located callout is a real wall-type tag. The answer never removes a tag."""
     pending = [item for item in found if not item["_verified"]]
@@ -328,7 +393,7 @@ def locate_tags(image: Image.Image, lines: list[dict], catalog: list[dict], sour
         found = _dedupe(_from_lines(lines, tags, image.size, regions or [], source, coverage))
         coverage["tier"] = source
     if tags and not found:
-        found = _dedupe(_from_jev(image, tags, usage, coverage))
+        found = _dedupe(_picture_marks(_from_jev(image, tags, usage, coverage), lines, source, False, coverage))
         coverage["tier"] = "jev"
     elif tags and found:
         # A page where the text layer found some tags can still hide others (outlined text, a tag drawn as a symbol).
@@ -338,7 +403,8 @@ def locate_tags(image: Image.Image, lines: list[dict], catalog: list[dict], sour
         coverage["missing_on_text"] = missing
         if missing:
             try:
-                extra = [item for item in _from_jev(image, missing, usage, coverage)
+                extra = [item for item in _picture_marks(_from_jev(image, missing, usage, coverage), lines, source, True,
+                                                         coverage)
                          if not any(_inside(wp._center(item["detection_box"]), region, REGION_PADDING) for region in regions or [])]
             except llm.AIError as exc:  # the text found the other tags: keep them, say which ones could not be searched
                 extra = []
@@ -358,10 +424,12 @@ def locate_tags(image: Image.Image, lines: list[dict], catalog: list[dict], sour
     # on small callouts to remove one (it scored real ones low), so it only sets the confidence and the review flag.
     # A bare number is also a room number, grid bubble or detail mark: it is marked when Jev finds it above NUMBER_FLOOR,
     # and flagged for review unless Jev is sure (CONFIRMED). Unverified bare numbers are not marked.
-    kept, numbers = [], 0
+    kept, numbers, coverage["below_floor"] = [], 0, []
     for item in found:
         if item.get("_numeric") and (not item["_verified"] or item["confidence"] < _floor(item["tag"])):
             numbers += 1
+            coverage["below_floor"].append({"tag": item["tag"], "box": item["detection_box"], "floor": _floor(item["tag"]),
+                                            "probability": item["confidence"] if item["_verified"] else None})
         else:
             kept.append(item)
     coverage["excluded"]["numbers_not_wall_tags"] = numbers

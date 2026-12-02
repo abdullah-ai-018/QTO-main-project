@@ -15,7 +15,7 @@ def _setting(settings: dict, key: str) -> float:
         return DEFAULT_PROJECT_SETTINGS[key]
 
 
-_RATED = r"TYPE\s*['\"‘’“”]?\s*X\s*['\"‘’“”]?"
+_RATED = r"(?:UL\s+)?TYPE\s*['\"‘’“”]?\s*(?:SC)?X(?![A-Za-z])\s*['\"‘’“”]?"  # TYPE X, TYPE 'X', UL TYPE SCX
 # 5/8" GWB, 5/8" TYPE X GYP. BD., 1/2" G.W.B., 5/8" GYPSUM WALLBOARD TYPE 'X', 1/2" CEMENT BOARD / CEMENTITIOUS BACKER
 # What a board is called besides its type: "ABUSE, MOLD AND MOISTURE RESISTANT", "FIRE-RESISTANT", "WATER RESISTANT".
 _QUALITY = r"(?:abuse|mold|mildew|moisture|water|fire|impact|sound|glass[\s-]?mat|paperless|fiberglass|faced|core|code|resistant|resistance|proof)"
@@ -36,6 +36,11 @@ def _board_matches(text: str) -> list[re.Match]:
     return with_thickness or found
 
 
+def has_board(text: str | None) -> bool:
+    """Does the text print a board (as opposed to studs, insulation or a liner's framing)?"""
+    return bool(_BOARD.search(text or ""))
+
+
 def _board_name(found: re.Match) -> str:
     thickness, rated, kind = found.group("t"), found.group("r1") or found.group("r2"), found.group("k").upper()
     words = [w.lower() for w in re.findall(r"[A-Za-z]+", found.group("q") or "") if w.lower() != "and"]
@@ -53,7 +58,8 @@ def legend_material(text: str | None) -> str | None:
     return _board_name(found[0]) if found else None
 
 
-_LAYER_BEFORE = re.compile(r"(one|two|three|single|double|triple|[123])\)?\s+(?:layers?|ply)\s+(?:of\s*)?$", re.I)
+_LAYER_BEFORE = re.compile(r"(one|two|three|single|double|triple|[123])\)?\s+(?:layers?|ply)\s+(?:of\s*)?$"
+                           r"|\((one|two|three|[123])\)\s*$", re.I)  # "(2) 5/8\" TYPE X GWB"
 _LAYER_N = {"one": 1, "two": 2, "three": 3, "single": 1, "double": 2, "triple": 3, "1": 1, "2": 2, "3": 3}
 # "ON EACH SIDE", "BOTH SIDES", "EA. SIDE", "EACH FACE": the board goes on both faces of the wall.
 _EACH_SIDE = re.compile(r"\b(?:each|both|either|two|ea\.?)\s+(?:sides?|faces?)\b", re.I)
@@ -80,6 +86,7 @@ def _clause_bounds(text: str, start: int, end: int) -> tuple[int, int]:
         return not (token in _ABBREVIATIONS or len(token) == 1)
 
     stops = [m.start() for m in re.finditer(r"\.(?=\s|$)", text) if ends_at(m.start())]
+    stops = sorted(stops + [m.start() for m in re.finditer(r";(?=\n|$)", text)])  # one note or clause per line
     before = max((s + 1 for s in stops if s < start), default=0)
     after = min((s for s in stops if s >= end), default=len(text))
     return before, after
@@ -87,7 +94,7 @@ def _clause_bounds(text: str, start: int, end: int) -> tuple[int, int]:
 
 def _layers_before(text: str, start: int) -> int:
     before = _LAYER_BEFORE.search(text[max(0, start - 30):start])
-    return _LAYER_N[before.group(1).lower()] if before else 1
+    return _LAYER_N[(before.group(1) or before.group(2)).lower()] if before else 1
 
 
 def legend_faces(text: str | None) -> list[dict] | None:
@@ -147,7 +154,9 @@ def legend_faces(text: str | None) -> list[dict] | None:
     if not named:
         # A chase wall, a furring or a liner with one board and no side named is built against another wall: the
         # board goes on its one open face ("PLUMBING CHASE ... w/ ONE LAYER OF 1/2" CEMENT BOARD ON TOP").
-        if len(boards) == 1 and re.search(r"\b(?:chase|furr(?:ing|ed)|liner)\b", text, re.I):
+        # A "chase partition", or a chase framed with two rows or pairs of studs, stands free and has two faces.
+        if len(boards) == 1 and re.search(r"\b(?:chase|furr(?:ing|ed)|liner)\b", text, re.I) and not re.search(
+                r"\bchase\s+partition\b|\b(?:pairs?|double\s+rows?)\s+of\b[^.]{0,30}\bstuds?\b", text, re.I):
             return [{"material": _board_name(boards[0]), "layers": _layers_before(text, boards[0].start())}]
         return None
     result = []

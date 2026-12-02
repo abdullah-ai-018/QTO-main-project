@@ -3,14 +3,17 @@
 import io
 import json
 import re
+from collections import Counter
 from collections.abc import Callable
 from math import ceil, isfinite
+from statistics import median
 from typing import Literal, TypedDict
 
 from PIL import Image, ImageDraw
 
 from app.core.config import settings
 from app.services.ai import llm, vision_providers as vp
+from app.services.takeoff.materials import has_board
 
 PAGE_KINDS = {
     "floor_plan": "An architectural floor plan with physical walls seen from above. Use this if a real floor plan and a legend share the page.",
@@ -198,10 +201,12 @@ def _region(bounds: Box, size: tuple[int, int], padding: float = 0) -> Box:
 # space, "WT 3", is two or three capital letters then the number.)
 NOT_A_TAG_WORD = (r"SEE|REF|PER|AT|TO|OF|IN|ON|AND|FOR|ALL|TYP|NOT|USE|NO|RM|FL|LVL|STE|PG|SHT|SH|DWG|REV|JOB|ADD|THE|ANY|"
                   r"EA|MIN|MAX|TEL|FAX|PH|SEC|DET|FIG|ITEM|NOTE|AREA|ROOM|UNIT|LEVEL|"
-                  r"UL|GA|WP|ASTM|ANSI|ICC|NFPA|ADA|IBC|IRC|CBC|ACI|AISI|TCNA|ISO|STC|FRT|OC")
+                  r"UL|GA|WP|ASTM|ANSI|ICC|NFPA|ADA|IBC|IRC|CBC|ACI|AISI|TCNA|ISO|STC|FRT|OC|NEW")
 LEGEND_TAG = re.compile(
     r"(?<![\w-])(?:[A-Z]{1,3}(?:\s*[-‑–—.]\s*)?\d{1,3}[A-Z]?(?:[.-]\d{1,2})?"
-    rf"|(?!(?:{NOT_A_TAG_WORD})\s)[A-Z]{{2,3}}\s+\d{{1,3}}[A-Z]?(?:[.-]\d{{1,2}})?|\d[A-Z]\d?|PW)(?![\w-])", re.I)
+    # A word and a size ("EXG 8\" CMU", "MIN 4'-0\"") is a dimension, not a tag printed with a space.
+    rf"|(?!(?:{NOT_A_TAG_WORD})\s)[A-Z]{{2,3}}\s+\d{{1,3}}[A-Z]?(?:[.-]\d{{1,2}})?(?!\s*[\"'”’″′/])"
+    r"|\d[A-Z]\d?|PW)(?![\w-])", re.I)
 SHEET_NUMBER = re.compile(r"^[A-Z]{1,2}-\d{3}(?:\.\d{1,2})?$", re.I)  # A-401, LP-101, Z-101.00; WT-10 stays a tag.
 # A-6.2, A117.1, S3.1, R11.4: a drawing, detail or code reference printed with a decimal, never a wall tag.
 SHEET_REFERENCE = re.compile(r"^[A-Z]{1,3}\s*[-.]?\s*\d{1,3}\.\d{1,3}$", re.I)
@@ -213,7 +218,8 @@ CONTACT_TEXT = re.compile(r"[\w.+-]+@[\w-]+\.[a-z]{2,}|\b\d{3}[.\-\s]\d{3}[.\-\s
 WALL_EVIDENCE = re.compile(
     r"\b(?:rated|partitions?|shaft|chase|furr(?:ed|ing)|studs?|gwb|gyp\w*|drywall|sheetrock|cmu|masonry|"
     r"fire[- ]?test|ga\s+file|ul\s+design|plaster|lath|hr\b|hours?|assembly|parapet|storefront|office\s?front|"
-    r"curtain\s?wall|privacy\s+wall|knee\s+wall|demising|fire\s?wall|party\s+wall)\b", re.I)
+    r"curtain\s?wall|privacy\s+wall|knee\s+wall|demising|fire\s?wall|party\s+wall|"
+    r"conc(?:rete|\.)?\s+(?:block|masonry|foundation|wall)|block\s+walls?)\b", re.I)
 WINDOW_SCHEDULE = re.compile(r"\b(?:LOW-E|CFM|U-?FACTOR|SHGC)\b|\bF=|\bC=", re.I)  # Checked on the joined row cells.
 DETAIL_TITLE = re.compile(r"\bN\.T\.S\b", re.I)  # Checked on the tag's own line only.
 
@@ -367,9 +373,10 @@ NUMERIC_ROW_WORDS = re.compile(r"\b(?:rated|partition|shaft|chase|furred|masonry
 CMU = re.compile(r"\b(?:cmu|masonry|block)\b", re.I)
 CONCRETE = re.compile(r"\bconcrete\b", re.I)
 DRYWALL = re.compile(r"\b(?:gwb|gypsum|drywall|sheetrock|shaft liner)\b", re.I)
-STUDS = re.compile(r"\b(?:metal|steel)\s+(?:studs?|framed)\b|\bsteel[- ]framed\b", re.I)
+STUDS = re.compile(r"\b(?:metal|steel)\s+(?:(?:C-?H|C-?T|I|J)[\s-]*)?(?:studs?|framed)\b|\bsteel[- ]framed\b", re.I)
 WOOD = re.compile(r"\b(?:wood studs?|plywood)\b", re.I)
 GLASS = re.compile(r"\bglass\b", re.I)
+NOT_RATED = re.compile(r"\b(?:non|un|not)[\s\-‑–—]*(?:fire[\s-]*)?rated\b", re.I)
 
 
 def wall_category(text: str) -> str | None:
@@ -389,7 +396,12 @@ def wall_category(text: str) -> str | None:
         return "wood-framed wall"
     if GLASS.search(text):
         return "glass wall"
-    return "rated partition (construction not printed)" if WALL_ROW_WORDS.search(text) else None
+    if not WALL_ROW_WORDS.search(text):
+        return None
+    # "NON RATED INTERIOR PARTITION" says the opposite of rated.
+    if NOT_RATED.search(text) and not re.search(r"\brated\b", NOT_RATED.sub(" ", text), re.I):
+        return "partition (construction not printed)"
+    return "rated partition (construction not printed)"
 
 
 ROW_GAP = 12.0     # text of one legend row never leaves a blank run wider than this many text heights
@@ -508,14 +520,205 @@ def _cell_legend_candidates(lines: list[dict]) -> list[dict]:
 
 
 def _all_legend_candidates(lines: list[dict]) -> list[dict]:
-    """The text-row candidates plus the tag-cell rows; a cell row replaces the shorter same-line candidate."""
+    """The text-row candidates plus the tag-cell rows; a cell row replaces the shorter same-line candidate. Wall types
+    drawn as titled details are read by their own layout, which replaces every other reading of those tags."""
     cells = _cell_legend_candidates(lines)
     # A legend uses one family of tags. When a page's partition legend is lettered (A, B, C ...), a numbered callout of
     # a detail on the same page is not a wall type.
     if sum(bool(LETTER_CELL.match(item["tag"])) for item in cells) >= 2:
         cells = [item for item in cells if LETTER_CELL.match(item["tag"])]
     taken = {id(item["lines"][0]) for item in cells}
-    return [item for item in _legend_candidates(lines) if id(item["lines"][0]) not in taken] + cells
+    rows = [item for item in _legend_candidates(lines) if id(item["lines"][0]) not in taken] + cells
+    details = _detail_legend_candidates(lines)
+    if details:
+        used = {id(line) for item in details for line in item["lines"]}
+        drawn = {tag_key(item["tag"]) for item in details}
+        rows = [item for item in rows if tag_key(item["tag"]) not in drawn and id(item["lines"][0]) not in used]
+    return rows + details
+
+
+# ---------------------------------------------------------------- wall types drawn as titled details
+# Many sets show each wall type as a section drawing: its tag and name in large type under the drawing ("3B  2-HR RATED
+# INTERIOR WALL", often with the drawing's SCALE below), and what it is built of in leader notes around the drawing.
+_TITLE_TAG = r"(?:[A-Z]{1,3}-?\d{1,3}[A-Z]?|\d{1,2}[A-Z]\d?)"
+INLINE_TITLE = re.compile(rf"^\s*({_TITLE_TAG})(?:\s*[=:–—]\s*|\s+-\s+|\s+)(?=.*[A-Za-z]{{2}})", re.I)
+LONE_TAG = re.compile(rf"^(?:{_TITLE_TAG}|[A-Z])$", re.I)
+TITLE_SIZE = 1.4      # a drawing title is at least this much taller than the page's ordinary text
+TITLE_ANCHORS = 3     # a page draws its wall types this way when it prints at least this many tagged titles
+SCALE_LINE = re.compile(r"^\s*SCALE\s*[:=]", re.I)
+SIDE_LABEL = re.compile(r"^\s*(INTERIOR|EXTERIOR)(?:\s+SIDE)?\s*$", re.I)
+# A leader note that says what the wall is built of ...
+BUILD_NOTE = re.compile(r"\b(?:gypsum|gyp|gwb|drywall|sheetrock|sheathing|board|studs?|furring|channels?|cmu|block|concrete|"
+                        r"masonry|liner|insulation|stucco)\b", re.I)
+# ... as opposed to its fittings, sealants and the surrounding construction.
+FITTING_NOTE = re.compile(r"\b(?:brace|bracing|sealant|anchors?|screws?|clips?|brackets?|clamps?|mesh|barrier|flashing)\b",
+                          re.I)
+# The construction the wall meets, which a note drawn close under another can run into.
+SURROUNDINGS = re.compile(r"\b(?:underside\s+of\s+(?:the\s+)?(?:structure|deck|slab)(?:\s+above)?|"
+                          r"(?:existing\s+)?(?:floor|roof)\s+construction)\b", re.I)
+ASIDE = re.compile(r"\((?:USE|SEE|REFER)\b[^)]*\)?", re.I)  # "(USE CEMENT BOARD AT ALL AREAS TO RECEIVE TILE)"
+
+
+def _printable(text: str) -> str:
+    """Some PDF fonts have no Unicode map and give figures as control characters (a fixed glyph offset of 29)."""
+    return "".join(chr(ord(char) + 29) if "\x03" <= char <= "\x1f" and char not in "\t\n\r" else char for char in text)
+
+
+def _title_anchors(lines: list[dict], normal: float) -> list[dict]:
+    big = [line for line in lines if line["box"][3] - line["box"][1] >= TITLE_SIZE * normal]
+    anchors = []
+    for line in big:
+        found = INLINE_TITLE.match(line["text"])
+        if found and not SCALE_LINE.match(line["text"]):
+            anchors.append({"tag": found.group(1).upper(), "line": line, "name": line["text"][found.end():].strip()})
+    if not anchors:
+        return []
+    for line in lines:  # a tag bubble on its own beside a large name, level with the other titles
+        text = line["text"].strip()
+        box = line["box"]
+        if not LONE_TAG.match(text) or box[3] - box[1] < normal or SHEET_NUMBER.match(text):
+            continue
+        if any(other is not line and not INLINE_TITLE.match(other["text"]) and -normal <= other["box"][0] - box[2] <= 3 * normal
+               and min(box[3], other["box"][3]) - max(box[1], other["box"][1]) > 0 for other in big):
+            anchors.append({"tag": text.upper(), "line": line, "name": ""})
+    return anchors
+
+
+def _blocks(lines: list[dict], normal: float) -> list[list[dict]]:
+    """Leader notes: lines that follow each other at the same left edge are one note."""
+    blocks: list[list[dict]] = []
+    for line in sorted(lines, key=lambda item: (item["box"][1], item["box"][0])):
+        for block in blocks:
+            last = block[-1]["box"]
+            if abs(line["box"][0] - block[0]["box"][0]) <= normal and -normal <= line["box"][1] - last[3] <= 0.5 * normal:
+                block.append(line)
+                break
+        else:
+            blocks.append([line])
+    return blocks
+
+
+def _build_notes(region: list[dict], normal: float, title: str) -> tuple[list[str], list[dict]]:
+    """The construction printed around one drawn detail, one entry per note, and the lines they came from."""
+    labels = {SIDE_LABEL.match(line["text"]).group(1).upper(): _center(line["box"])[0]
+              for line in region if SIDE_LABEL.match(line["text"])}
+    notes, used = [], []
+    for block in _blocks([line for line in region if not SIDE_LABEL.match(line["text"])], normal):
+        text = " ".join(_printable(line["text"]).strip() for line in block)
+        if re.match(r"^\s*(?:NOTES?\b|\d{1,2}\.\s)", text, re.I):
+            continue  # general notes under the drawing ("1. USE M.R. BOARD AT WET LOCATIONS") are not its construction
+        text = " ".join(SURROUNDINGS.sub(" ", ASIDE.sub(" ", text)).split())
+        if BUILD_NOTE.search(text) and not FITTING_NOTE.search(text):
+            notes.append((text, _center(block[0]["box"])[0] + (block[0]["box"][2] - block[0]["box"][0]) / 2))
+            used.extend(block)
+    boards = [(text, x) for text, x in notes if has_board(text)]
+    # A section drawing notes each face it boards: the same board noted twice is on both faces, and a single board note
+    # in a drawing that marks its interior and exterior is on the side it is written on.
+    both = {text.casefold() for text, _ in boards if sum(other.casefold() == text.casefold() for other, _ in boards) >= 2}
+    side = None
+    if len(boards) == 1 and len(labels) == 2 and not re.search(r"\b(?:side|face)s?\b", boards[0][0], re.I):
+        side = min(labels, key=lambda name: abs(labels[name] - boards[0][1])).lower()
+    result = []
+    for text, _ in notes:
+        if text.casefold() in both and not re.search(r"\beach\s+side\b|\bboth\s+sides\b", text, re.I):
+            text = f"{text} EACH SIDE"
+        elif side and has_board(text):
+            text = f"{text} ON {side.upper()} SIDE"
+        text = f"{text.rstrip(' ;')};"  # each note is a clause of its own, so a side is read for its own board only
+        if text not in result and text[:-1].casefold() not in title.casefold():
+            result.append(text)
+    return result, used
+
+
+def _scaled_title(box: Box, lines: list[dict], normal: float) -> bool:
+    """Is a drawing scale printed just under this title?"""
+    from app.services.documents.pdf_processing import printed_scales
+
+    height = box[3] - box[1]
+    return any(-normal <= line["box"][1] - box[3] <= 2 * height and abs(line["box"][0] - box[0]) <= 6 * normal
+               and (SCALE_LINE.match(line["text"]) or printed_scales(line["text"])) for line in lines)
+
+
+# A detail of an opening or a part of a wall ("JAMB DETAIL AT CMU WALL") is not a wall type.
+PART_DETAIL = re.compile(r"\b(?:detail|elevation|head|jamb|sill|sign(?:age)?|door|window)\b", re.I)
+
+
+def _detail_legend_candidates(lines: list[dict]) -> list[dict]:
+    """Wall types drawn as titled details: the tag and name from the title, the construction from the notes drawn above
+    it, each taken only from the title's own column (up to the next title on the row)."""
+    usable = [line for line in lines if (line.get("text") or "").strip()]
+    if not usable:
+        return []
+    normal = max(median(line["box"][3] - line["box"][1] for line in usable), 1)
+    anchors = _title_anchors(usable, normal)
+    if len({tag_key(anchor["tag"]) for anchor in anchors}) < TITLE_ANCHORS:
+        return []
+    # These are drawings only where their titles carry drawing scales ("SCALE: 1\" = 1'-0\""); large type alone is also a
+    # legend table with big headings, which the table readers handle.
+    if sum(_scaled_title(anchor["line"]["box"], usable, normal) for anchor in anchors) < TITLE_ANCHORS:
+        return []
+    rows: list[list[dict]] = []
+    for anchor in sorted(anchors, key=lambda item: _center(item["line"]["box"])[1]):
+        y = _center(anchor["line"]["box"])[1]
+        height = anchor["line"]["box"][3] - anchor["line"]["box"][1]
+        if rows and y - _center(rows[-1][0]["line"]["box"])[1] <= max(height, 2 * normal):
+            rows[-1].append(anchor)
+        else:
+            rows.append([anchor])
+    for row in rows:
+        row.sort(key=lambda item: item["line"]["box"][0])
+    widths = [b["line"]["box"][0] - a["line"]["box"][0] for row in rows for a, b in zip(row, row[1:])]
+    width = median(widths) if widths else 35 * normal
+
+    found, floor = [], 0.0
+    for row in rows:
+        title_height = max(item["line"]["box"][3] - item["line"]["box"][1] for item in row)
+        bottom = floor
+        for index, anchor in enumerate(row):
+            box = anchor["line"]["box"]
+            left = box[0] - normal
+            right = row[index + 1]["line"]["box"][0] - normal if index + 1 < len(row) else box[0] + width
+            column = [line for line in usable if left <= line["box"][0] < right]
+            title = [line for line in column if line is not anchor["line"] and not SCALE_LINE.match(line["text"])
+                     and not SIDE_LABEL.match(line["text"]) and line["box"][3] - line["box"][1] >= 1.15 * normal
+                     and box[1] - 1.5 * title_height <= _center(line["box"])[1] <= box[3] + 2 * title_height]
+            scales = [line for line in column if SCALE_LINE.match(line["text"]) and box[3] - normal <= line["box"][1]
+                      <= box[3] + 2 * title_height]
+            parts = sorted([*title, anchor["line"]], key=lambda line: (line["box"][1], line["box"][0]))
+            names = [anchor["name"] if line is anchor["line"] else _printable(line["text"]).strip() for line in parts]
+            name = "\n".join(dict.fromkeys(part for part in names if part and tag_key(part) != tag_key(anchor["tag"])))
+            top = min(line["box"][1] for line in parts)
+            region = [line for line in usable if left <= _center(line["box"])[0] < right
+                      and floor < _center(line["box"])[1] < top and not SCALE_LINE.match(line["text"])
+                      and (line["box"][3] - line["box"][1] < 1.3 * normal or SIDE_LABEL.match(line["text"]))]
+            notes, used = _build_notes(region, normal, name)
+            bottom = max([bottom, *(line["box"][3] for line in [*parts, *scales])])
+            text = "\n".join(part for part in [name, *notes] if part)
+            if name and wall_evidence(text) and not (PART_DETAIL.search(name) or _opening_row(anchor["tag"], name)):
+                found.append({"tag": anchor["tag"], "lines": [anchor["line"], *title, *used], "text": text,
+                              "cell": True, "detail": True})
+        floor = bottom
+    # Two or more of the titles must describe walls: a sheet of window or equipment details is not a wall type chart.
+    return found if len(found) >= 2 else []
+
+
+# Lines that are never part of a wall's description: drawing scales and the stamps of the building department.
+NOISE_LINE = re.compile(
+    r"^\s*(?:SCALE\s*[:=].*|N\.?\s?T\.?\s?S\.?|.*\bDEPT\.?\s+OF\s+BUILDINGS\b.*|DEPARTMENT\s+OF\s+BUILDINGS|APPROVED|"
+    r"APPROVED\s+(?:BY|FOR|PLANS?)\b.*|AUDIT\s+ACCEPTED|ACCEPTED|PROFESSIONAL\s+SEAL\s*:?|REVIEWED\s+FOR\b.*|"
+    r"FOR\s+(?:DOB|OFFICIAL|CITY|DEPARTMENT)\s+USE\b.*|DATE\s*:?|(?:DATE\s*:?\s*)?\d{1,2}/\d{1,2}/\d{2,4}|"
+    r"(?:WALL|PARTITION)\s+TYPES?(?:\s+PARTITIONS?)?)\s*$", re.I)
+INLINE_SCALE = re.compile(r"\bSCALE\s*[:=]\s*(?:N\.?T\.?S\.?|\d[\d /\"'”’.\-]*(?:=\s*\d[\d /\"'”’.\-]*)?)", re.I)
+
+
+def _clean_description(item: dict) -> str:
+    """The row's text without scale and approval-stamp lines (the first line, which carries the tag, always stays)."""
+    kept = []
+    for index, part in enumerate(item["text"].split("\n")):
+        part = INLINE_SCALE.sub("", _printable(part)).strip()
+        if part and (index == 0 or not NOISE_LINE.match(part)):
+            kept.append(part)
+    return "\n".join(kept)
 
 
 # The heading of a schedule or legend of something other than walls: "DOOR SCHEDULE", "ACCESS PANEL SCHEDULE",
@@ -597,9 +800,12 @@ def extract_wall_types(image: Image.Image, lines: list[dict], page_number: int, 
         return [], total
     headings = [line for line in lines if len(line["text"].strip()) <= 40 and TYPE_HEADING.search(line["text"])]
     captions = _symbol_captions(lines)
+    alone_printed = Counter(tag_key(line["text"].strip()) for line in lines)
     result = []
     for item in candidates:
-        text = item["text"]
+        if not headings and not item.get("detail") and alone_printed[tag_key(item["tag"])] >= 2:
+            continue  # no types heading, and the tag stands on its own in several places: callouts on a drawing
+        text = _clean_description(item)
         if not item.get("cell") and _under_other_schedule(item, lines) and not (
                 MATERIAL.search(text) or STUD_WORD.search(text) or TEST_EVIDENCE.search(text) or THICKNESS.search(text)):
             continue  # a row of a door, access panel or toilet accessory schedule that names no board or studs
