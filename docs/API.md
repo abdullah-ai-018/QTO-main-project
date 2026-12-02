@@ -130,8 +130,8 @@ Interactive documentation with request and response shapes is served by the back
 
 | Method | Path | What it does |
 |---|---|---|
-| DELETE | `/items/{item_id}/double-trace` | Back to one trace: the second face is removed and the wall keeps both faces' materials. |
-| POST | `/items/{item_id}/double-trace` | Make a wall two traces, one per face, so each face can have its own materials. |
+| DELETE | `/items/{item_id}/double-trace` | Back to one trace: the second face is removed and the wall keeps both faces' materials. If neither face was changed, the wall returns to exactly what it had before. |
+| POST | `/items/{item_id}/double-trace` | Make a wall two traces, one per face, so each face can have its own materials. A face the wall type leaves bare stays bare. Optional body `{"twin_id": ...}` brings back this wall's removed second trace (undo and redo). |
 | PUT | `/items/{item_id}/wall-build` | What goes on each side of a traced wall. The estimator says which materials; the app count |
 | PATCH | `/projects/{project_id}/wall-tags/{tag}/color` | Change the colour remembered for a wall type; every wall already traced as that type takes |
 | POST | `/sheets/{sheet_id}/wall-runs` | Trace a wall as a legend wall type (colour and points) |

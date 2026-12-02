@@ -22,6 +22,7 @@ import WallBuildPopup, { type BuildSave } from "@/components/viewer/WallBuildPop
 import { needsWallReview } from "@/components/viewer/WallReview";
 import { api, API_URL, useAuthedImage, useRequireAuth } from "@/lib/api";
 import { formatQty, parseFeet, polylineLength, SCALE_PRESETS } from "@/lib/geometry";
+import { keysBelongToPopup } from "@/lib/keyboard";
 import type { Classification, Kind, Point, Sheet, SheetMarkup, TakeoffItem, WallBuildReply, WallPart, WallReviewAction, WallRunReply, WallTakeoff, WallWorkflow, WorkflowWall } from "@/lib/types";
 
 const Viewer = dynamic(() => import("@/components/viewer/Viewer"), {
@@ -166,9 +167,17 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     setItems((xs) => xs.map((x) => (x.id === id ? it : x)));
     return it;
   };
+  /** A wall may have been double traced since it was drawn or pasted (also by a teammate): its second face goes with it. */
+  const withSecondFaces = async (ids: string[]) => {
+    const all = await api<TakeoffItem[]>(`/sheets/${sheetId}/items`);
+    const faces = all.filter((x) => ids.includes(x.evidence?.twin_of || "") && !ids.includes(x.id));
+    return [...ids, ...faces.map((x) => x.id)];
+  };
   const recordCreate = (label: string, created: TakeoffItem[]) => {
     const ids = created.map((c) => c.id);
-    if (ids.length) record({ label, undo: () => removeItems(ids), redo: () => restoreItems(ids) });
+    if (!ids.length) return;
+    let removed = ids; // what the last undo took away, so redo brings the same pair back
+    record({ label, undo: async () => { removed = await withSecondFaces(ids); await removeItems(removed); }, redo: () => restoreItems(removed) });
   };
   async function step(dir: "undo" | "redo") {
     if (historyBusy.current) return;
@@ -192,6 +201,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     const onKey = (e: KeyboardEvent) => {
       const el = document.activeElement;
       if (el && ["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName)) return;
+      if (keysBelongToPopup(e)) return;
       if (!(e.metaKey || e.ctrlKey)) return;
       const k = e.key.toLowerCase();
       if (k === "z") {
@@ -637,6 +647,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     const onKey = (e: KeyboardEvent) => {
       const el = document.activeElement;
       if (el && ["INPUT", "SELECT", "TEXTAREA"].includes(el.tagName)) return;
+      if (keysBelongToPopup(e)) return;
       if (e.metaKey || e.ctrlKey || e.altKey) return;
       const t = ALL_TOOLS.find((x) => x.key === e.key.toLowerCase());
       if (t) chooseTool(t.id);
@@ -696,20 +707,40 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     }
   }
 
+  /** The two directions of a double trace, shared by the menus and undo/redo. With `twinId` the same second trace
+   * comes back (not a new one), so the other steps of the history still find it. */
+  async function addSecondFace(id: string, twinId?: string) {
+    const reply = await api<WallBuildReply & { twin: TakeoffItem }>(`/items/${id}/double-trace`,
+      { method: "POST", body: twinId ? { twin_id: twinId } : undefined });
+    setItems((xs) => byOrder([...xs.filter((x) => x.id !== reply.item.id && x.id !== reply.twin.id), reply.item, reply.twin]));
+    return reply;
+  }
+  async function removeSecondFace(id: string) {
+    const reply = await api<WallBuildReply & { removed: string | null }>(`/items/${id}/double-trace`, { method: "DELETE" });
+    setItems((xs) => xs.filter((x) => x.id !== reply.removed).map((x) => (x.id === reply.item.id ? reply.item : x)));
+    setSelectedId((sel) => (sel && sel === reply.removed ? reply.item.id : sel));
+    return reply;
+  }
+
   /** Right-click, "Double trace": the wall becomes two traces (face A and face B), each with its own materials. */
   async function doubleTrace(id: string) {
     setWallMenu(null);
     setError("");
     try {
-      const reply = await api<WallBuildReply & { twin: TakeoffItem }>(`/items/${id}/double-trace`, { method: "POST" });
-      setItems((xs) => [...xs.map((x) => (x.id === reply.item.id ? reply.item : x)), reply.twin]);
+      const reply = await addSecondFace(id);
+      const first = reply.item.id, second = reply.twin.id;
+      record({ label: "double trace", undo: async () => { await removeSecondFace(first); }, redo: async () => { await addSecondFace(first, second); } });
       setSelectedId(reply.item.id);
       setBuildClosed(null);
       setQuietId(null);
       // Each face takes its board from the legend by itself. The materials are only asked for when a side has none.
       const run = reply.takeoff.rows.flatMap((r) => r.runs).find((r) => r.id === reply.item.id);
       if (run?.needs_material) setBuildFor(reply.item.id);
-      else say(`Both sides are set from the legend: ${run?.sides_detail.map((d) => `${d.side.replace("Side ", "")}: ${d.material || "no board"}${d.layers ? ` × ${d.layers}` : ""}`).join(" · ") || "done"}.`);
+      else if (run && !run.board_applies) say("Double traced. Neither side takes drywall board.");
+      else say(`Both sides are set: ${["Side A", "Side B"].map((side) => {
+        const d = run?.sides_detail.find((x) => x.side === side);
+        return `${side.replace("Side ", "")}: ${d ? `${d.material || "board"} × ${d.layers}` : "no board"}`;
+      }).join(" · ")}.`);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -719,8 +750,10 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     setWallMenu(null);
     setError("");
     try {
-      const reply = await api<WallBuildReply & { removed: string | null }>(`/items/${id}/double-trace`, { method: "DELETE" });
-      setItems((xs) => xs.filter((x) => x.id !== reply.removed).map((x) => (x.id === reply.item.id ? reply.item : x)));
+      const reply = await removeSecondFace(id);
+      const first = reply.item.id, second = reply.removed;
+      // With no second face left to bring back (it was deleted on its own) there is nothing to undo.
+      if (second) record({ label: "back to one trace", undo: async () => { await addSecondFace(first, second); }, redo: async () => { await removeSecondFace(first); } });
       setSelectedId(reply.item.id);
       setBuildClosed(null);
       setQuietId(null);
@@ -1275,7 +1308,8 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         )}
 
         {showBuild && buildItem && buildCond && (
-          <WallBuildPopup key={buildItem.id} item={buildItem} condition={buildCond}
+          // A double trace (or its undo) changes which sides the form is for, so it starts again.
+          <WallBuildPopup key={`${buildItem.id}:${(buildItem.evidence as { face?: string } | null)?.face || ""}`} item={buildItem} condition={buildCond}
             lengthFt={buildItem.quantity} heightFt={(buildItem.evidence as { height_ft?: number } | null)?.height_ft ?? sheet?.wall_height_ft ?? null}
             activeSide={buildSide} onActiveSide={setBuildSide} onSave={saveBuild}
             onClose={() => { setBuildFor(null); setBuildClosed(buildItem.id); }} />
@@ -1458,7 +1492,7 @@ function Gallery({ sheets, currentId, projectId, onClose }: { sheets: Sheet[]; c
     return () => { window.removeEventListener("pointerdown", away); window.removeEventListener("keydown", esc); };
   }, [onClose]);
   return (
-    <div className="gallery" ref={box} role="dialog" aria-label="All plans">
+    <div className="gallery" ref={box} role="dialog" aria-label="All plans" data-modal>
       <div className="gallery-head"><b>Plans</b><span>{sheets.length}</span>
         <button type="button" className="side-min" onClick={onClose} aria-label="Close the gallery"><Icon name="close" size={15} /></button>
       </div>

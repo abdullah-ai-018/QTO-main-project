@@ -97,7 +97,7 @@ export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, parts,
   }
 
   return (
-    <div className="tp wh" role="dialog" aria-label={`Split wall ${tag} into heights`}
+    <div className="tp wh" role="dialog" aria-label={`Split wall ${tag} into heights`} tabIndex={-1} data-modal
       onKeyDown={(e) => { if (e.key === "Escape") onCancel(); }}>
       <div className="tp-head">
         <strong><span className="swatch" style={{ background: color, marginRight: 6 }} />{tag} wall: split into heights</strong>

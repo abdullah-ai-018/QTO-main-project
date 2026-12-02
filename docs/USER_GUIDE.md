@@ -83,6 +83,9 @@ Other keys: `0` fit the sheet, `[` and `]` make the selected wall or area 10% sm
 `Ctrl+V` copy and paste, `Ctrl+D` duplicate, `Del` delete, `Ctrl+Z` and `Ctrl+Shift+Z` undo and redo, `?` shows
 all of them, Shift keeps a line straight.
 
+While a box or menu is open (a question box, the shortcuts list, a right-click menu, the wall-type picker, the heights
+split, the plan gallery), or while the focus is inside a materials popup, these keys do nothing to the plan.
+
 **Right panel (Height and walls)**, with an arrow to minimise it:
 
 
@@ -152,7 +155,10 @@ Board GWB, gypsum board, "GYP. BD.", G.W.B. and cement board are read, with thei
 - **A different board on each side:** the wall carries a red "Double sided" mark on the plan and "double sided" in
   the panel. Right-click it and choose **Double trace (two sides)**: the wall becomes two traces, one per face,
   and each face takes its board from the legend by itself. A popup asks for a material only when a side has none.
-  "Back to one trace" undoes it.
+  "Back to one trace" goes back. Undo and Redo cover both.
+- **One trace or two count the same board.** A one-sided wall type double traced has its board on side A only and
+  nothing on side B; a concrete or masonry wall takes board on neither. Both faces use the length and height of the
+  first trace. Undoing a drawn or pasted wall that was double traced later removes both faces, and Redo brings both back.
 
 ### Right-click menus
 

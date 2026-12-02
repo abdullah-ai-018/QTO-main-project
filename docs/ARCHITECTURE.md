@@ -92,7 +92,8 @@ A traced wall is a `takeoff_items` row of kind `linear` that points at a wall ty
 comes from the points and the sheet scale, the area from the floor's wall height. `materials.build_of` decides what
 goes on each side: the wall's own choice, else the wall type's, else what the legend prints (`legend_sides` reads
 "on each side" and "one side" statements and the layers). `materials.summarize` counts a double-traced wall once
-(length, area and studs from face A, board from each face). `wall_runs.sheet_takeoff` returns the floor and project
+(length, area and studs from face A, board from each face, both faces at face A's length and height), so one trace and
+two give the same board. A face's own build is kept even when it is empty. `wall_runs.sheet_takeoff` returns the floor and project
 totals, and for each wall `needs_double` (different board per side, not yet double traced) and `needs_material`
 (a side takes board but no material is known).
 

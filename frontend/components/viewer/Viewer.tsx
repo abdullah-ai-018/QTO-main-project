@@ -7,6 +7,7 @@ import Icon from "@/components/layout/Icon";
 import PlanLoading from "@/components/viewer/PlanLoading";
 import { dist, formatQty, offsetPolyline, polygonArea, polylineLength, SIDE_COLORS } from "@/lib/geometry";
 import { floodRoom } from "@/lib/floorfill";
+import { keysBelongToPopup } from "@/lib/keyboard";
 import type { Classification, Point, SheetMarkup, TakeoffItem } from "@/lib/types";
 
 /** segment: lines that are measured but are not walls. pen, highlight, note: markups on the plan (no quantity). */
@@ -262,7 +263,8 @@ export default function Viewer(props: Props) {
   // Keyboard: Enter finish, Esc cancel, Backspace undo point / delete selection, Shift ortho, Space pan.
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (isTyping()) return;
+      // A popup keeps its keys: Delete must not remove the wall behind it, and Space must still press its buttons.
+      if (isTyping() || keysBelongToPopup(e)) return;
       if (e.key === "Shift") setShift(true);
       if (e.key === " ") {
         setSpace(true);

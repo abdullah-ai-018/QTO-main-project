@@ -143,7 +143,7 @@ export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, on
   }
 
   return (
-    <div className="tp" role="dialog" aria-label="Which wall is this?"
+    <div className="tp" role="dialog" aria-label="Which wall is this?" tabIndex={-1} data-modal
       onKeyDown={(e) => { if (e.key === "Escape") onCancel(); if (e.key === "Enter" && ready) void save(); }}>
       <div className="tp-head">
         <strong>Which wall is this?</strong>

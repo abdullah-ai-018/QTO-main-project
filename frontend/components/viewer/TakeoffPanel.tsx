@@ -107,7 +107,7 @@ export default function TakeoffPanel({ takeoff, hasHeight, floorName, selectedId
                         <li key={run.id} className={`tk-run ${selectedId === run.id || selectedId === run.twin_id ? "on" : ""}`}>
                           <div className="tk-run-head">
                             <button className="tk-pick" onClick={() => onSelectRun(run.id)} aria-label={`Select wall ${index + 1} of ${row.tag}`}>
-                              Wall {index + 1} · {n(run.length_ft)} ft × {run.parts?.length ? run.height_label || `${run.parts.length} heights` : `${n(run.height_ft ?? 0)} ft${run.height_label ? ` (${run.height_label})` : ""}`}{run.double ? " · 2 sides" : ""}
+                              Wall {index + 1} · {n(run.length_ft)} ft × {run.parts?.length ? run.height_label || `${run.parts.length} heights` : `${n(run.height_ft ?? 0)} ft${run.height_label ? ` (${run.height_label})` : ""}`}{run.double ? (run.sides_detail.length === 1 ? " · double traced" : " · 2 sides") : ""}
                               {run.needs_double ? <span className="tk-warn"> ⚠ double sided</span> : null}
                             </button>
                             {onSplitHeights && (
@@ -120,7 +120,7 @@ export default function TakeoffPanel({ takeoff, hasHeight, floorName, selectedId
                             && run.sides_detail[0].material === run.sides_detail[1].material && run.sides_detail[0].layers === run.sides_detail[1].layers && (
                             <p className="tk-same">Same board on both sides · counted as one wall</p>
                           )}
-                          {!run.double && run.board_applies && run.sides_detail.length === 1 && (
+                          {run.board_applies && run.sides_detail.length === 1 && (
                             <p className="tk-same">One-sided wall · board on one face only</p>
                           )}
                           {run.parts && run.parts.length > 0 && (

@@ -173,9 +173,12 @@ def build_of(item, c) -> dict:
     "explicit" is true when the estimator chose it (layers of zero then mean no board at all on that side).
     """
     printed = legend_material(getattr(c, "notes", None))
-    for source in ((getattr(item, "evidence", None) or {}).get("build"), getattr(c, "build", None)):
+    evidence = getattr(item, "evidence", None) or {}
+    for source in (evidence.get("build"), getattr(c, "build", None)):
         if isinstance(source, dict) and source.get("sides"):
-            if printed and not any(side.get("material") for side in source["sides"][:2]):
+            # A face of a double-traced wall keeps its own build even with no material on it (the bare face of a
+            # one-faced wall type): reading the legend there instead would board that one face a second time.
+            if printed and not evidence.get("face") and not any(side.get("material") for side in source["sides"][:2]):
                 continue  # saved with no material at all: not a real choice, so the legend's reading stands
             framing = source.get("framing") if isinstance(source.get("framing"), dict) else {}
             # A side that takes board but was saved without a material gets the board the legend prints for it, so a
@@ -321,21 +324,29 @@ def summarize(classifications: list[Classification], items: list[TakeoffItem], s
         board = 0.0
         if c.kind == "linear":
             floor_height = height_by_sheet or {}
-            heights = [(i, item_height(i, floor_height, c)) for i in all_its if i.quantity]
-            wall_area = sum(i.quantity * height for i, height in heights if not second_face(i, ids))
-            used = sorted({round(p["height_ft"], 2) for i, _ in heights for p in item_parts(i, floor_height, c)})
+            # The second face of a double-traced wall takes its length and height from the first trace: its own line is
+            # drawn a little way off, so it is not exactly as long as the wall.
+            first = {getattr(i, "id", None): i for i in all_its}
+            walls = [(i, first[i.evidence["twin_of"]] if second_face(i, ids) else i) for i in all_its]
+            heights = [(i, wall, item_height(wall, floor_height, c)) for i, wall in walls if wall.quantity]
+            wall_area = sum(wall.quantity * height for i, wall, height in heights if not second_face(i, ids))
+            used = sorted({round(p["height_ft"], 2) for _, wall, _ in heights for p in item_parts(wall, floor_height, c)})
             row["heights_ft"] = used
             row["height_ft"] = used[0] if len(used) == 1 else None
-            row["height_from_floor"] = all(item_height_is_set(i, floor_height) for i, _ in heights)
+            row["height_from_floor"] = all(item_height_is_set(wall, floor_height) for _, wall, _ in heights)
             # Each run counts its own build when it has one, else its wall type's: per side, the layers of board.
             gross, studs, track, detail, applies_any = 0.0, 0, 0.0, {}, False
-            for i, height in heights:
+            counted = []
+            for i, wall, height in heights:
                 build = build_of(i, c)
                 faces = sum(side["layers"] for side in build["sides"])
-                applies = faces > 0 if build["explicit"] else row["board_applies"]
-                if not applies:
+                counted.append((i, wall, height, build, faces, faces > 0 if build["explicit"] else row["board_applies"]))
+            # A wall boarded only on its second face is still a boarded wall: its first trace carries the framing.
+            boarded_behind = {i.evidence["twin_of"] for i, *_, applies in counted if applies and second_face(i, ids)}
+            for i, wall, height, build, faces, applies in counted:
+                if not applies and getattr(i, "id", None) not in boarded_behind:
                     continue
-                applies_any, area = True, i.quantity * height
+                applies_any, area = True, wall.quantity * height
                 # The board is exactly what the sides carry (the same numbers the per-side detail shows), so a
                 # one-sided wall counts one face and a wall with board on both faces counts two.
                 gross += area * faces

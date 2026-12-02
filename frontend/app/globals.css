@@ -1045,3 +1045,12 @@ button.primary:active:not(:disabled) { transform: translateY(1px); }
   .gallery { left: 0 !important; top: 47px; max-width: 100%; }
 }
 @media screen and (max-width: 420px) { .viewer-toolbar .vt-search input { width: 90px; } }
+
+/* The status bar wraps onto more lines instead of cutting off the sheet and item counts. */
+@media screen and (max-width: 900px) {
+  .statusbar { flex-wrap: wrap; height: auto; min-height: 26px; gap: 2px 14px; padding: 3px 8px; }
+  .statusbar .scale-ctl { flex-wrap: wrap; max-width: 100%; }
+  .statusbar .scale-ctl select { min-width: 0; max-width: 100%; }
+}
+/* a phone has no keyboard for the hint to describe */
+@media screen and (max-width: 520px) { .statusbar .hint, .statusbar .spacer { display: none; } }

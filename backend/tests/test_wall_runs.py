@@ -11,9 +11,10 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.auth import get_current_user
 from app.core.db import Base, get_db
-from app.models import Organization, PlanFile, Project, Sheet, User, WallPage
+from app.models import Organization, PlanFile, Project, Sheet, TakeoffItem, User, WallPage
 from app.routers import items, wall_takeoff
 from app.services.takeoff import wall_runs
+from app.services.takeoff.geometry import compute_quantity
 from app.services.takeoff.materials import summarize
 
 TWO_LAYER = ("2 HOUR RATED PARTITION w/ TWO LAYERS OF 5/8\" TYPE 'X' GWB ON EACH SIDE OF 3 5/8\" METAL STUDS @ 24\" O.C.")
@@ -411,6 +412,116 @@ def test_different_boards_raise_the_signal_and_double_trace_counts_the_same_boar
     assert doubled["runs"][0]["needs_double"] is False and doubled["runs"][0]["double"] is True
     assert {(d["side"], d["material"]) for d in doubled["sides_detail"]} == {
         ("Side A", '5/8" Type X GWB'), ("Side B", '1/2" cement board')}
+
+
+# ---- one trace or two, the same wall type takes the same board ----
+
+L_WALL = [[0, 0], [100, 0], [100, 100]]  # a corner: the offset second trace is not exactly as long as the first
+COUNTED = ("quantity", "wall_sqft", "board_sqft", "board_sheets", "studs", "track_lf", "board_applies")
+
+
+@pytest.mark.parametrize("tag", ["1S", "2A", "3B", "4D", "7"])
+def test_one_trace_or_two_gives_the_same_board_and_studs_for_every_wall_type(api, tag):
+    client, sessions = api
+    _add_legend_rows(sessions)
+    body = _post(client, "s0", tag, [[0, 0], [100, 0]]).json()
+    single = {k: body["takeoff"]["rows"][0][k] for k in COUNTED}
+    doubled = client.post(f"/items/{body['item']['id']}/double-trace").json()["takeoff"]["rows"][0]
+    assert {k: doubled[k] for k in COUNTED} == single
+    back = client.delete(f"/items/{body['item']['id']}/double-trace").json()["takeoff"]["rows"][0]
+    assert {k: back[k] for k in COUNTED} == single
+
+
+def test_a_one_faced_type_double_traced_is_boarded_on_side_a_only(api):
+    client, sessions = api
+    _add_legend_rows(sessions)
+    item = _post(client, "s0", "1S", [[0, 0], [100, 0]]).json()["item"]["id"]
+    row = client.post(f"/items/{item}/double-trace").json()["takeoff"]["rows"][0]
+    expected = [{"side": "Side A", "material": '5/8" Type X GWB', "layers": 1, "sqft": 100.0}]
+    assert row["board_sqft"] == 100 and row["sides_detail"] == expected
+    assert row["runs"][0]["sides_detail"] == expected and row["runs"][0]["needs_material"] is False
+
+
+def test_a_face_saved_without_a_material_still_counts_that_face_only(api):
+    client, sessions = api
+    _add_legend_rows(sessions)
+    item = _post(client, "s0", "3B", [[0, 0], [100, 0]]).json()["item"]["id"]
+    client.post(f"/items/{item}/double-trace")
+    row = client.put(f"/items/{item}/wall-build",
+                     json={"sides": [{"name": "Side A", "material": None, "layers": 1}]}).json()["takeoff"]["rows"][0]
+    assert row["board_sqft"] == 200                                    # still one face each, never three
+    assert sorted(d["side"] for d in row["sides_detail"]) == ["Side A", "Side B"]
+
+
+def test_a_double_traced_wall_with_board_on_side_b_only_keeps_its_studs(api):
+    client, sessions = api
+    _add_legend_rows(sessions)
+    item = _post(client, "s0", "3B", [[0, 0], [100, 0]]).json()["item"]["id"]
+    single = client.put(f"/items/{item}/wall-build", json={"sides": [
+        {"name": "Side A", "layers": 0}, {"name": "Side B", "material": "cement board", "layers": 1}],
+        "scope": "run"}).json()["takeoff"]["rows"][0]
+    row = client.post(f"/items/{item}/double-trace").json()["takeoff"]["rows"][0]
+    assert {k: row[k] for k in COUNTED} == {k: single[k] for k in COUNTED}
+    assert row["board_sqft"] == 100 and row["studs"] > 0 and [d["side"] for d in row["sides_detail"]] == ["Side B"]
+
+
+def test_the_second_face_takes_the_length_of_the_wall_not_of_its_offset_line(api):
+    """The second trace is drawn a little way off, so after a corner its own line is not as long as the wall: when the
+    scale is set again both faces must still use the wall's length."""
+    client, sessions = api
+    _add_legend_rows(sessions)
+    body = _post(client, "s0", "3B", L_WALL).json()
+    twin = client.post(f"/items/{body['item']['id']}/double-trace").json()["twin"]["id"]
+    with sessions() as db:
+        second = db.get(TakeoffItem, twin)
+        second.quantity = compute_quantity("linear", second.points, 10.0)  # what a scale change does to every item
+        assert second.quantity != pytest.approx(20.0)
+        db.commit()
+    row = client.get("/sheets/s0/wall-takeoff").json()["rows"][0]
+    assert row["board_sqft"] == body["takeoff"]["rows"][0]["board_sqft"] == 400
+    assert {d["sqft"] for d in row["sides_detail"]} == {200.0}
+
+
+def _item(sessions, item_id):
+    with sessions() as db:
+        return db.get(TakeoffItem, item_id)
+
+
+def test_undoing_a_double_trace_leaves_the_wall_as_it_was_and_redo_brings_back_the_same_second_face(api):
+    client, sessions = api
+    item = _traced(client)
+    twin = client.post(f"/items/{item}/double-trace").json()["twin"]["id"]
+    assert client.delete(f"/items/{item}/double-trace").json()["removed"] == twin
+    assert "build" not in _item(sessions, item).evidence            # still follows its wall type, as before
+    again = client.post(f"/items/{item}/double-trace", json={"twin_id": twin})
+    assert again.status_code == 201, again.text
+    assert again.json()["twin"]["id"] == twin and _item(sessions, twin).deleted_at is None
+    assert again.json()["takeoff"]["rows"][0]["board_sqft"] == 400
+    assert client.post(f"/items/{item}/double-trace", json={"twin_id": twin}).status_code == 409
+
+
+def test_undoing_back_to_one_trace_gives_each_face_its_own_choice_again(api):
+    client, _ = api
+    item = _traced(client)
+    twin = client.post(f"/items/{item}/double-trace").json()["twin"]["id"]
+    client.put(f"/items/{item}/wall-build", json={"sides": [{"material": "Type X", "layers": 1}]})
+    before = client.put(f"/items/{twin}/wall-build", json={"sides": [
+        {"layers": 0}, {"material": "cement board", "layers": 2}]}).json()["takeoff"]["rows"][0]
+    one = client.delete(f"/items/{item}/double-trace").json()["takeoff"]["rows"][0]
+    assert one["board_sqft"] == before["board_sqft"] == 300
+    two = client.post(f"/items/{item}/double-trace", json={"twin_id": twin}).json()["takeoff"]["rows"][0]
+    assert two["sides_detail"] == before["sides_detail"] and two["board_sqft"] == 300
+
+
+def test_only_a_removed_second_face_of_the_same_wall_can_be_brought_back(api):
+    client, _ = api
+    first, second = _traced(client), _traced(client, points=[[0, 0], [0, 100]])
+    twin = client.post(f"/items/{first}/double-trace").json()["twin"]["id"]
+    assert client.post(f"/items/{second}/double-trace", json={"twin_id": twin}).status_code == 409
+    client.delete(f"/items/{first}/double-trace")
+    for other in (second, "nope"):
+        assert client.post(f"/items/{first}/double-trace", json={"twin_id": other}).status_code == 409
+    assert client.post(f"/items/{second}/double-trace", json={"twin_id": twin}).status_code == 409
 
 
 def test_the_tag_list_says_what_each_legend_puts_on_each_side(api):

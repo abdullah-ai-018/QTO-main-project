@@ -246,12 +246,17 @@ def _face_build(start: dict, keep: int) -> dict:
             "framing": {"include": start["include_framing"], "spacing_in": start["stud_spacing_in"]}}
 
 
+class DoubleTraceIn(BaseModel):
+    twin_id: str | None = None  # undo and redo: bring back this wall's removed second trace instead of making a new one
+
+
 @router.post("/items/{item_id}/double-trace", status_code=201)
-def double_trace(item_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)):
+def double_trace(item_id: str, body: DoubleTraceIn | None = None, db: Session = Depends(get_db),
+                 user: User = Depends(require_editor)):
     """Make a wall two traces, one per face, so each face can have its own materials.
 
     The first trace keeps side A and carries the wall's length, area and framing; the second (a copy a little way off)
-    carries side B's board only, so nothing is counted twice.
+    carries side B's board only, so nothing is counted twice. A face the wall type leaves bare stays bare.
     """
     item = get_item(db, item_id, user)
     if item.kind != "linear" or item.deleted_at or (item.evidence or {}).get("kind") != "wall_run":
@@ -262,19 +267,35 @@ def double_trace(item_id: str, db: Session = Depends(get_db), user: User = Depen
     project = get_project(db, sheet.project_id, user)
     condition = db.get(Classification, item.classification_id)
     start = build_of(item, condition)
-    now = datetime.now(timezone.utc).isoformat()
-    distance = max(0.6 * float(sheet.pixels_per_foot or 0), 10.0)
-    twin = TakeoffItem(
-        sheet_id=sheet.id, classification_id=condition.id, kind="linear", created_by=user.id,
-        points=wall_runs.offset_points(item.points, distance), quantity=item.quantity,
-        evidence={**(item.evidence or {}), "face": "B", "twin_of": item.id, "build": _face_build(start, 1),
-                  "approved_by": user.email, "approved_at": now,
-                  "history": [{"at": now, "by": user.email, "action": "second face of a double-traced wall"}]})
+    if not start["explicit"] and condition.is_drywall is False:
+        # Concrete or masonry: one trace counts no board, so neither face may either.
+        start = {**start, "sides": [{**side, "material": None, "layers": 0} for side in start["sides"]]}
+    faces = [_face_build(start, 0), _face_build(start, 1)]
     evidence = dict(item.evidence or {})
-    evidence.update({"face": "A", "build": _face_build(start, 0)})
+    twin = None
+    if body and body.twin_id:
+        twin = db.get(TakeoffItem, body.twin_id)
+        if twin is None or not twin.deleted_at or (twin.evidence or {}).get("twin_of") != item.id:
+            raise HTTPException(409, "That second trace cannot be brought back")
+        kept = (twin.evidence or {}).get("kept_faces")
+        if kept and kept["single"] == evidence.get("build"):  # nothing chosen since: each face gets its own choice back
+            faces = kept["faces"]
+    now = datetime.now(timezone.utc).isoformat()
+    if twin is None:
+        distance = max(0.6 * float(sheet.pixels_per_foot or 0), 10.0)
+        twin = TakeoffItem(sheet_id=sheet.id, classification_id=condition.id, kind="linear", created_by=user.id,
+                           points=wall_runs.offset_points(item.points, distance))
+        db.add(twin)
+    history = (twin.evidence or {}).get("history", [])
+    twin.deleted_at, twin.quantity = None, item.quantity
+    twin.evidence = {**evidence, "face": "B", "twin_of": item.id, "build": faces[1], "approved_by": user.email,
+                     "approved_at": now,
+                     "history": [*history, {"at": now, "by": user.email, "action": "second face of a double-traced wall"}]}
+    # What the wall had before, so "back to one trace" leaves no trace of a double trace nobody changed.
+    evidence["before_double"] = {"build": evidence.get("build"), "faces": faces}
+    evidence.update({"face": "A", "build": faces[0]})
     evidence["history"] = [*evidence.get("history", []), {"at": now, "by": user.email, "action": "double-traced (faces A and B)"}]
     item.evidence = evidence
-    db.add(twin)
     db.commit()
     return {"item": ItemOut.model_validate(item), "twin": ItemOut.model_validate(twin),
             "classification": ClassificationOut.model_validate(condition),
@@ -296,14 +317,27 @@ def single_trace(item_id: str, db: Session = Depends(get_db), user: User = Depen
     condition = db.get(Classification, item.classification_id)
     build = dict(evidence.get("build") or {})
     sides = [dict(side) for side in build.get("sides", [])]
+    before = evidence.pop("before_double", None)
+    chosen = [evidence.get("build"), (twin.evidence or {}).get("build") if twin else None]
+    untouched = bool(twin and before and before["faces"] == chosen)
     if twin:
-        other = ((twin.evidence or {}).get("build") or {}).get("sides", [])
+        other = (chosen[1] or {}).get("sides", [])
         if len(sides) == 2 and len(other) == 2:
             sides[1] = other[1]
         twin.deleted_at = datetime.now(timezone.utc)
     evidence.pop("face", None)
-    if sides:
+    if untouched:  # neither face was changed: the wall goes back to exactly what it had (its type's materials, or its own)
+        if before["build"] is None:
+            evidence.pop("build", None)
+        else:
+            evidence["build"] = before["build"]
+    elif sides:
         evidence["build"] = {**build, "sides": sides}
+    if twin:  # kept on the removed second trace, for undo
+        kept = {k: v for k, v in (twin.evidence or {}).items() if k != "kept_faces"}
+        if not untouched:
+            kept["kept_faces"] = {"faces": chosen, "single": evidence.get("build")}
+        twin.evidence = kept
     evidence["history"] = [*evidence.get("history", []),
                            {"at": datetime.now(timezone.utc).isoformat(), "by": user.email, "action": "back to a single trace"}]
     item.evidence = evidence

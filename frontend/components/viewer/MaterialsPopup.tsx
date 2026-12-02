@@ -18,7 +18,7 @@ const SIDE_NAME: Record<string, string> = { "Side A": "Side A (inner)", "Side B"
 /** The materials the app counted for one traced wall (read only). "Change materials" opens the editor. */
 export default function MaterialsPopup({ tag, color, run, onEdit, onClose }: Props) {
   return (
-    <div className="tp" role="dialog" aria-label={`Materials of this ${tag} wall`} onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+    <div className="tp" role="dialog" aria-label={`Materials of this ${tag} wall`} tabIndex={-1} onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
       <div className="tp-head">
         <strong><span className="swatch" style={{ background: color, marginRight: 6 }} />{tag} wall{run.double ? " · double traced" : ""} — materials</strong>
         <span className="xs muted">{n(run.length_ft)} ft · {n(run.wall_sqft, 0)} sq ft of wall</span>

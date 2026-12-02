@@ -29,8 +29,9 @@ const MATERIALS = [
 
 /** What goes on each side when the estimator has not chosen: the wall type's layers and sides. */
 function startingBuild(item: TakeoffItem, c: Classification): WallBuild {
-  const own = (item.evidence as { build?: WallBuild } | null | undefined)?.build;
-  if (own?.sides?.some((s) => s.material)) return own;
+  const { build: own, face } = (item.evidence || {}) as { build?: WallBuild; face?: "A" | "B" };
+  // One face of a double-traced wall shows its own build, also when it carries no board.
+  if (own && (face || own.sides?.some((s) => s.material))) return own;
   if (c.build?.sides?.some((s) => s.material)) return c.build;
   // Nothing chosen yet: start from what the legend prints for each side (board, layers, one or two faces).
   if (c.legend_build?.sides?.length) return c.legend_build;
@@ -78,7 +79,7 @@ export default function WallBuildPopup({ item, condition, lengthFt, heightFt, ac
   }
 
   return (
-    <div className="tp" role="dialog" aria-label={`Materials of wall ${condition.tag}`}
+    <div className="tp" role="dialog" aria-label={`Materials of wall ${condition.tag}`} tabIndex={-1}
       onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
       <div className="tp-head">
         <strong><span className="swatch" style={{ background: condition.color, marginRight: 6 }} />{condition.tag} wall — {face ? `side ${face} materials` : "materials"}</strong>
@@ -155,7 +156,7 @@ export default function WallBuildPopup({ item, condition, lengthFt, heightFt, ac
       </div>}
 
       <p className="xs muted" style={{ margin: 0 }}>
-        {faces === 0 ? "No board on either side: the wall is measured only."
+        {faces === 0 ? (face ? `No board on side ${face}.` : "No board on either side: the wall is measured only.")
           : area !== null ? `Each face is ${area.toFixed(0)} sq ft of wall. Board: ${sides.map((s, n) => (only === null || n === only) && s.layers ? `${"AB"[n]} ${s.layers} × ${area.toFixed(0)} = ${(s.layers * area).toFixed(0)}` : "").filter(Boolean).join(" + ")} = ${(area * faces).toFixed(0)} sq ft.` : ""}
       </p>
 

@@ -130,7 +130,8 @@ def duplicate_item(item_id: str, body: DuplicateIn, db: Session = Depends(get_db
     move = lambda pts: [[p[0] + body.dx, p[1] + body.dy] for p in pts]  # noqa: E731
     points, holes = move(src.points), [move(h) for h in (src.holes or [])]
     _check(src.kind, points)
-    evidence = {k: v for k, v in (src.evidence or {}).items() if k not in ("face", "twin_of", "history")}
+    paired = ("face", "twin_of", "before_double", "kept_faces")  # what ties a trace to its other face
+    evidence = {k: v for k, v in (src.evidence or {}).items() if k not in (*paired, "history")}
     if (src.evidence or {}).get("face"):
         evidence.pop("build", None)  # a face-only build would leave the pasted wall with one side
     now = _now()
