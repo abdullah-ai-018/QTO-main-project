@@ -8,6 +8,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from collections import Counter
+from dataclasses import dataclass, field
 from fractions import Fraction
 
 from datetime import datetime, timezone
@@ -137,27 +138,194 @@ def joined_sheet_number(spans: list[tuple[float, str, float, float]]) -> str:
     return joined if SHEET_NUMBER.match(joined) else ""
 
 
-def guess_sheet_info(page: "fitz.Page") -> tuple[str, str]:
-    """Look in the title block (bottom-right) for the biggest sheet-number-like text and a title."""
-    w, h = page.rect.width, page.rect.height  # visible (rotated) size
+# Printed names of title block fields: never a title themselves.
+FIELD_LABEL = re.compile(
+    r"[:#]$|^(?:SHEET|DRAWING|DWG\.?|PROJECT|PROJ\.?|PAGE|DATE|SCALE|DRAWN|CHECKED|CHK|APPROVED|DESIGNED|REVISIONS?|"
+    r"SEAL|JOB)\s*(?:NO\.?|NUMBER|TITLE|NAME|BY|DATE|&.*)?\s*(?::.*)?$", re.IGNORECASE)
+TITLE_LABEL = re.compile(r"^(?:SHEET|DRAWING|DWG\.?)\s+(?:TITLE|NAME)\s*(?::\s*(.*))?$", re.IGNORECASE)
+INDEX_HEADING = re.compile(r"\b(?:(?:LIST|INDEX)\s+OF\s+(?:DRAWINGS|SHEETS)|(?:DRAWING|SHEET)\s+(?:LIST|INDEX))\b", re.I)
+INDEX_ROW = re.compile(r"^([A-Z]{1,3}[-.]?\d{1,3}(?:\.\d{1,3})?[A-Z]?)(?:\s*[=:|–—]\s*|\s+-\s+|\s+)(.*[A-Za-z]{3}.*)$")
+TRADE_LINE = re.compile(r"^(?:GENERAL|ARCHITECTURAL|STRUCTURAL|CIVIL|LANDSCAPE|MECHANICAL|ELECTRICAL|PLUMBING|"
+                        r"FIRE(?: PROTECTION| ALARM)?|INTERIORS?|TELECOM|TECHNOLOGY)$", re.IGNORECASE)
+INDEX_PAGES = 5  # a drawing list is printed at the front of a set
+
+
+@dataclass
+class SheetContext:
+    """What only the whole set can tell about one page's title block."""
+    repeated: frozenset = frozenset()  # text printed on most title blocks (project, address, firm): never a title
+    index: dict = field(default_factory=dict)  # sheet number key -> name, from the printed drawing list
+
+
+def _number_key(number: str) -> str:
+    return re.sub(r"\.0+$", "", number.upper()).replace("-", "").replace(".", "").replace(" ", "")
+
+
+def _plain(text: str) -> str:
+    return " ".join(text.upper().split())
+
+
+def _clean_line(text: str) -> str:
+    """Drop the separators and unreadable bubble numbers some exports print in front of a name."""
+    return " ".join(re.sub(r"^[\x00-\x20=|_~•·–—-]+", "", re.sub(r"[\x00-\x1f]", " ", text)).split())
+
+
+def _visible_lines(page: "fitz.Page") -> list[dict]:
+    """Text lines in visible-page coordinates."""
     rot = page.rotation_matrix  # text coordinates are unrotated; map them to the visible sheet
-    spans = []
+    out = []
     for block in page.get_text("dict", flags=TEXT_FLAGS).get("blocks", []):
         for line in block.get("lines", []):
-            for span in line.get("spans", []):
-                t = fix_text(span["text"], inline=True).strip()
-                if not t:
-                    continue
-                r = fitz.Rect(span["bbox"]) * rot if page.rotation else fitz.Rect(span["bbox"])
-                x0, y0 = r.x0, r.y0
-                if x0 > w * 0.6 and y0 > h * 0.6:
-                    spans.append((span["size"], t, x0, y0))
-    spans.sort(key=lambda s: -s[0])
-    number = next((t for _, t, _, _ in spans if SHEET_NUMBER.match(t)), "") or joined_sheet_number(spans)
-    texts = [t for _, t, _, _ in spans if t != number and len(t) > 4 and re.search(r"[A-Za-z]{3}", t)
-             and not SHEET_NUMBER.match(t)]
-    # Prefer text that reads like a drawing title over the (often larger) project name.
-    title = next((t for t in texts if TITLE_WORDS.search(t)), texts[0] if texts else "")
+            spans = []
+            for sp in line.get("spans", []):
+                text = fix_text(sp["text"], inline=True)
+                if text.strip():
+                    box = fitz.Rect(sp["bbox"]) * rot if page.rotation else fitz.Rect(sp["bbox"])
+                    spans.append((sp["size"], text, box))
+            if not spans:
+                continue
+            r = fitz.Rect(line["bbox"]) * rot if page.rotation else fitz.Rect(line["bbox"])
+            out.append({"text": _clean_line("".join(t for _, t, _ in spans)), "size": max(size for size, _, _ in spans),
+                        "x0": r.x0, "y0": r.y0, "x1": r.x1, "y1": r.y1,
+                        "spans": [(size, t.strip(), box) for size, t, box in spans]})
+    return out
+
+
+def _in_corner(line: dict, page: "fitz.Page") -> bool:
+    return line["x0"] > page.rect.width * 0.6 and line["y0"] > page.rect.height * 0.6
+
+
+def drawing_list(lines: list[dict]) -> dict[str, str]:
+    """{number key: sheet name} from a page that prints the set's list of drawings."""
+    if not any(INDEX_HEADING.search(line["text"]) for line in lines):
+        return {}
+    found: dict[str, str] = {}
+    for line in lines:
+        row = INDEX_ROW.match(line["text"])
+        if row:
+            number, name = row.group(1), row.group(2)
+        elif SHEET_NUMBER.match(line["text"]):  # number and name in two table cells of one row
+            number, height = line["text"], line["y1"] - line["y0"]
+            beside = [o for o in lines if o is not line and abs(o["y0"] - line["y0"]) < 0.5 * height
+                      and 0 <= o["x0"] - line["x1"] < 20 * height and re.search(r"[A-Za-z]{3}", o["text"])]
+            if not beside:
+                continue
+            name = min(beside, key=lambda o: o["x0"])["text"]
+        else:
+            continue
+        found.setdefault(_number_key(number), name.strip()[:255])
+    return found if len(found) >= 5 else {}
+
+
+def sheet_context(document: "fitz.Document") -> SheetContext:
+    """Read once per PDF. Any trouble leaves the context empty: each page can still be read on its own."""
+    try:
+        seen: Counter = Counter()
+        index: dict[str, str] = {}
+        pages = 0
+        for i, page in enumerate(document):
+            lines = _visible_lines(page)
+            if i < INDEX_PAGES:
+                for key, name in drawing_list(lines).items():
+                    index.setdefault(key, name)
+            corner = {_plain(line["text"]) for line in lines if _in_corner(line, page)}
+            if corner:
+                pages += 1
+                seen.update(corner)
+        needed = max(3, pages // 2 + 1)
+        return SheetContext(frozenset(t for t, n in seen.items() if n >= needed) if pages >= 4 else frozenset(), index)
+    except Exception:  # noqa: BLE001 - titles are a nicety; never fail the upload on them
+        log.exception("Could not read the set's title blocks and drawing list")
+        return SheetContext()
+
+
+def _title_line(line: dict) -> bool:
+    text = line["text"]
+    wide = line["x1"] - line["x0"] >= line["y1"] - line["y0"]  # a title reads across, not up the edge of the sheet
+    return bool(wide and re.search(r"[A-Za-z]{2}|&", text) and not FIELD_LABEL.search(text) and not SHEET_NUMBER.match(text)
+                and "COPYRIGHT" not in text.upper())
+
+
+def _grouped(lines: list[dict]) -> list[dict]:
+    """Join the lines of one title printed over several lines: same type size, one under the other."""
+    groups: list[list[dict]] = []
+    for line in sorted(lines, key=lambda s: (s["y0"], s["x0"])):
+        height = line["y1"] - line["y0"]
+        for group in groups:
+            last = group[-1]
+            if (abs(last["size"] - line["size"]) <= 0.05 * last["size"] and len(group) < 6
+                    and -0.5 * height <= line["y0"] - last["y1"] <= 0.9 * height
+                    and min(line["x1"], last["x1"]) > max(line["x0"], last["x0"])):
+                group.append(line)
+                break
+        else:
+            groups.append([line])
+    # A trade name over the title ("MECHANICAL" over "AIR DISTRIBUTION PLAN") is the sheet's category, not its name.
+    groups = [g[1:] if len(g) > 1 and TRADE_LINE.match(g[0]["text"]) else g for g in groups]
+    return [{"text": " ".join(s["text"] for s in g), "size": g[0]["size"], "x0": min(s["x0"] for s in g),
+             "x1": max(s["x1"] for s in g), "y0": g[0]["y0"], "y1": g[-1]["y1"]} for g in groups]
+
+
+def _labelled_title(corner: list[dict], blocks: list[dict], width: float) -> str:
+    """The title printed under (or beside) a "SHEET TITLE:" / "DRAWING TITLE:" field name."""
+    named = [b for b in blocks if re.search(r"[A-Za-z]{3}", b["text"])]
+    for label in corner:
+        match = TITLE_LABEL.match(label["text"])
+        if not match:
+            continue
+        if match.group(1) and re.search(r"[A-Za-z]{3}", match.group(1)):
+            return match.group(1)
+        height = label["y1"] - label["y0"]
+        below = [b for b in named if -0.3 * height <= b["y0"] - label["y1"] <= 5 * height
+                 and b["x1"] > label["x0"] and b["x0"] < label["x0"] + 0.1 * width]
+        beside = [b for b in named if abs(b["y0"] - label["y0"]) <= height and 0 <= b["x0"] - label["x1"] < 0.1 * width]
+        if below or beside:
+            return min(below or beside, key=lambda b: (b["y0"], b["x0"]))["text"]
+    return ""
+
+
+def _sheet_number(page: "fitz.Page", spans: list[tuple[float, str, float, float]]) -> str:
+    """The largest number-like text of the title block, whole or printed in pieces. The PDF's own page label decides
+    between candidates when it names one of them."""
+    singles = [(size, t) for size, t, _, _ in spans if SHEET_NUMBER.match(t)]
+    joined = joined_sheet_number(spans)
+    candidates = [t for _, t in singles]
+    if joined and (not singles or spans[0][0] > singles[0][0] * 1.25):
+        candidates.insert(0, joined)  # a small tag or drawing reference never beats a much larger split number
+    elif joined:
+        candidates.append(joined)
+    try:
+        label = page.get_label()
+    except Exception:  # noqa: BLE001 - a damaged label table
+        label = ""
+    named = {_number_key(t) for t in re.split(r"[\s\x00]+|(?<=[A-Za-z])-(?=[A-Z]{1,2}-?\d)", label or "")
+             if SHEET_NUMBER.match(t)}
+    return next((c for c in candidates if _number_key(c) in named), candidates[0] if candidates else "")
+
+
+def guess_sheet_info(page: "fitz.Page", context: SheetContext | None = None) -> tuple[str, str]:
+    """Sheet number and title from the title block (bottom-right). `context` (see sheet_context) says what the rest of
+    the set shows; without it the page is read on its own.
+
+    Title, most reliable first: the text under a printed title field name; the set's drawing list; the largest text of
+    the title block that reads like a drawing title."""
+    context = context or SheetContext()
+    w = page.rect.width
+    corner = [line for line in _visible_lines(page) if _in_corner(line, page)]
+    spans = sorted(((size, t, r.x0, r.y0) for line in corner for size, t, r in line["spans"]
+                    if r.x0 > w * 0.6 and r.y0 > page.rect.height * 0.6), key=lambda s: -s[0])
+    number = _sheet_number(page, spans)
+    blocks = _grouped([line for line in corner if _title_line(line) and _plain(line["text"]) not in context.repeated
+                       and line["text"] != number])
+    title = _labelled_title(corner, blocks, w) or context.index.get(_number_key(number), "")
+    if not title:
+        # Text repeated on every sheet marks where the title block is: drawing labels left of it are not titles.
+        edges = [line["x0"] for line in corner if _plain(line["text"]) in context.repeated]
+        inside = [b for b in blocks if not edges or (b["x0"] + b["x1"]) / 2 >= min(edges) - 0.01 * w]
+        texts = [b["text"] for b in sorted(inside or blocks, key=lambda b: -b["size"])
+                 if len(b["text"]) > 4 and re.search(r"[A-Za-z]{3}", b["text"])]
+        # Prefer text that reads like a drawing title over the (often larger) project name.
+        title = next((t for t in texts if TITLE_WORDS.search(t)), texts[0] if texts else "")
     return number[:50], title[:255]
 
 
@@ -315,7 +483,7 @@ def _title_from_corner(page: "fitz.Page", image_path: str, width: int, height: i
 
 
 def _add_page(db, f: PlanFile, page: "fitz.Page", i: int, out_dir: str, start_order: int, planned: dict, rendered: dict,
-              capture_context: bool) -> bool:
+              capture_context: bool, context: "SheetContext | None" = None) -> bool:
     """Save one page as a sheet: image, thumbnail, number, title, scale and its saved text. Returns whether context
     capture is still on."""
     file_id = f.id
@@ -336,7 +504,7 @@ def _add_page(db, f: PlanFile, page: "fitz.Page", i: int, out_dir: str, start_or
     else:
         width, height, dpi = _render(page, img, settings.max_render_px, settings.render_dpi, thumb)
 
-    number, title = guess_sheet_info(page)
+    number, title = guess_sheet_info(page, context)
     text = page_text(page)
     words = None
     if is_scanned(page, text):
@@ -400,6 +568,7 @@ def process_file(file_id: str) -> None:
             f.page_count = doc.page_count
             db.commit()
             capture_context = _start_context_capture(db, f, doc)
+            context = sheet_context(doc)  # repeated title block text and the drawing list need the whole set
             planned: dict[int, str] = {}
             rendered: dict[int, tuple[int, int, float]] = {}
             ahead = None  # the next batch, being rendered in other processes while this one is saved
@@ -428,7 +597,8 @@ def process_file(file_id: str) -> None:
                     if f is None:  # the file was deleted while it was being processed
                         return
                     try:
-                        capture_context = _add_page(db, f, doc[i], i, out_dir, start_order, planned, rendered, capture_context)
+                        capture_context = _add_page(db, f, doc[i], i, out_dir, start_order, planned, rendered, capture_context,
+                                                    context)
                     except Exception:  # noqa: BLE001 - one damaged page must not lose the other pages
                         db.rollback()
                         log.exception("Page %s of %s could not be processed", i + 1, file_id)
