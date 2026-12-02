@@ -42,7 +42,9 @@ Gotchas seen while developing:
 
 - `docker compose restart` does not re-read `.env`; use `up -d --force-recreate`.
 - Recreating a container loses `pip install -r requirements-dev.txt`; install again before testing.
-- The worker does not hot-reload; restart it after a backend change.
+- The workers (`worker`, `indexer`) do not hot-reload; restart them after a backend change.
+- A task that reads text or runs OCR belongs on the `indexing` queue (`INDEXING_TASKS` in `worker.py`), served by
+  `indexer`; a worker started without `-Q` serves only the default `celery` queue.
 - In Git Bash prefix Docker commands that take Linux paths with `MSYS_NO_PATHCONV=1`.
 - The `.test` email domain is rejected by the email validator; use `example.com` for test accounts.
 - A Celery prefork worker cannot start multiprocessing children; page rendering therefore starts independent

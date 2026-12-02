@@ -41,7 +41,7 @@ whose materials the server counts. A chatbot answers from the saved evidence onl
 | `services/ai/vision_providers.py`, `llm.py`, `pricing.py` | Provider clients (retrying), shared errors, cost estimates |
 | `services/takeoff/` | `materials.py` (board, studs, track, screws, tape, mud; legend per side), `wall_runs.py` (traced walls and their takeoff), `markup_pdf.py` (annotated PDF), `export.py`, `geometry.py` |
 | `services/detection/` | Vector wall geometry (`tag_walls.py`, `floor_walls.py`), tag symbol filter (`tag_symbols.py`), raster and room detection |
-| `worker.py` | Celery tasks: process a file, index its context, run an AI job |
+| `worker.py` | Celery tasks: process a file, run an AI job (queue `celery`); index a file's text and embed it (queue `indexing`, its own `indexer` worker) |
 
 ### Frontend (`frontend`)
 

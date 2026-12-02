@@ -37,13 +37,14 @@ The database tables are created, and new columns added, when the backend starts 
 |---|---|---|
 | `frontend` | 3000 | Next.js app |
 | `backend` | 8000 | FastAPI |
-| `worker` | none | Celery: renders pages, indexes page text, runs the analysis |
+| `worker` | none | Celery: renders pages, runs the analysis |
+| `indexer` | none | Celery: saves page text for the assistant and search (queue `indexing`), so it never delays analysis |
 | `db` | 5432 | PostgreSQL for the application data |
 | `context-db` | internal | A separate PostgreSQL for the saved page text |
 | `redis` | internal | Job queue |
 
 The backend and frontend folders are mounted into their containers, so edits to the code reload by themselves.
-The worker does not reload: restart it after a backend change (`docker compose restart worker backend`).
+The workers do not reload: restart them after a backend change (`docker compose restart worker indexer backend`).
 Uploaded files live in the `storage` Docker volume (`/data/storage`).
 
 ## Logins
@@ -100,7 +101,7 @@ Container commands lose `pip install` after a container is recreated, so install
 
 | Problem | What to do |
 |---|---|
-| A changed `.env` value has no effect | `docker compose up -d --force-recreate backend worker` (`restart` does not re-read `.env`) |
+| A changed `.env` value has no effect | `docker compose up -d --force-recreate backend worker indexer` (`restart` does not re-read `.env`) |
 | Analysis does not start after a code change | Restart the worker |
 | The login page or a stylesheet looks old | Hard refresh (Ctrl+Shift+R) or an incognito window |
 | "This PDF is password protected" / "could not be read" | The upload was refused on purpose; remove the password or re-export the PDF |

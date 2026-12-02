@@ -12,7 +12,7 @@ and counted openings keep the lighter treatment.
 
 import fitz
 
-from app.services.takeoff.materials import UNITS
+from app.services.takeoff.materials import UNITS, item_parts, second_face
 
 ROW_H = 17          # one line of the type table
 PAD = 9
@@ -38,18 +38,30 @@ def _qty(q: float | None, unit: str) -> str:
 
 def _ft_in(h: float) -> str:
     """9.25 -> 9'-3\""""
-    whole = int(h)
-    return f"{whole}'-{round((h - whole) * 12)}\""
+    whole, inches = divmod(round(h * 12), 12)
+    return f"{whole}'-{inches}\""
 
 
-def _type_label(c) -> str:
-    """'A1 - Wall A @ 10'-0" HT' — tag and condition name."""
+MAX_LISTED_HEIGHTS = 3
+
+
+def _height_text(heights: list[float]) -> str:
+    """The heights of a type's walls on this sheet: one, a short list, or the lowest to the highest."""
+    texts = list(dict.fromkeys(_ft_in(h) for h in sorted(heights, reverse=True)))
+    if len(texts) <= MAX_LISTED_HEIGHTS:
+        return " / ".join(texts)
+    return f"{texts[-1]} TO {texts[0]}"
+
+
+def _type_label(c, heights: list[float] | None = None) -> str:
+    """'A1 - Wall A @ 10'-0" HT': tag and condition name, with the heights the traced walls really use (a wall split
+    into parts lists each height); the wall type's own height only when no wall height is known."""
     tag = (getattr(c, "tag", "") or "").strip()
     name = getattr(c, "name", "") or "Wall type"
     base = f"{tag} - {name}" if tag and not name.startswith(tag) else name
     base = base if len(base) <= 50 else base[:47] + "..."
-    h = getattr(c, "height_ft", None)
-    return f"{base} @ {_ft_in(h)} HT" if h else base
+    used = heights or [h for h in [getattr(c, "height_ft", None)] if h]
+    return f"{base} @ {_height_text(used)} HT" if used else base
 
 
 LABEL_PT, MIN_LABEL_PT = 8.6, 6.4
@@ -106,6 +118,9 @@ def build_markup_pdf(project_name: str, sheets: list, paths: dict[str, str], ite
             M = fitz.Matrix(72 / s.dpi, 72 / s.dpi) * page.derotation_matrix
             pt = lambda p: fitz.Point(p[0], p[1]) * M  # noqa: E731
             totals: dict[str, float | None] = {}
+            heights: dict[str, set[float]] = {}
+            floor = {s.id: getattr(s, "wall_height_ft", None)}
+            ids = {getattr(i, "id", None) for i in its}
             for it in its:
                 c = classes.get(it.classification_id)
                 if not c or not it.points:
@@ -113,6 +128,8 @@ def build_markup_pdf(project_name: str, sheets: list, paths: dict[str, str], ite
                 col = _rgb(c.color)
                 if it.kind == "linear" and len(it.points) >= 2:
                     _draw_wall(page, it, col, pt, s)
+                    heights.setdefault(c.id, set()).update(
+                        round(p["height_ft"], 4) for p in item_parts(it, floor, c) if p["height_ft"])
                 elif it.kind == "area" and len(it.points) >= 3:
                     sh = page.new_shape()
                     for ring in [it.points, *(it.holes or [])]:
@@ -127,9 +144,11 @@ def build_markup_pdf(project_name: str, sheets: list, paths: dict[str, str], ite
                     sh.commit()
                 else:
                     continue
+                if second_face(it, ids):  # the other face of a double-traced wall is drawn, its length is not added
+                    continue
                 prev = totals.get(c.id, 0.0)
                 totals[c.id] = None if prev is None or it.quantity is None else prev + it.quantity
-            _legend(page, project_name, s, totals, classes)
+            _legend(page, project_name, s, totals, classes, heights)
         if not len(out):
             raise ValueError("Nothing has been measured yet")
         return out.tobytes(garbage=3, deflate=True)
@@ -162,7 +181,7 @@ def _wall_glyph(page: fitz.Page, x: float, y: float, col, derot) -> None:
                        color=(1, 1, 1), width=0.9)
 
 
-def _legend(page: fitz.Page, project_name: str, sheet, totals: dict, classes: dict) -> None:
+def _legend(page: fitz.Page, project_name: str, sheet, totals: dict, classes: dict, heights: dict) -> None:
     """Estimator's type table, top-left: glyph + type + height, then that type's total and colour swatch."""
     rows = [(classes[cid], q) for cid, q in totals.items() if cid in classes]
     if not rows:
@@ -184,7 +203,7 @@ def _legend(page: fitz.Page, project_name: str, sheet, totals: dict, classes: di
         col = _rgb(c.color)
         _wall_glyph(page, box.x0 + PAD, y + 1, col, derot)
 
-        label, size = _fit_label(_type_label(c), NAME_W - 2)  # textbox keeps a small inner margin
+        label, size = _fit_label(_type_label(c, list(heights.get(c.id) or [])), NAME_W - 2)  # textbox keeps a small inner margin
         page.insert_textbox(
             fitz.Rect(box.x0 + PAD + GLYPH_W + 2, y + 1,
                       box.x0 + PAD + GLYPH_W + 2 + NAME_W, y + 1 + ROW_H) * derot,

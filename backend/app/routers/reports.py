@@ -9,7 +9,7 @@ from app.core.auth import get_current_user
 from app.core.db import get_db
 from app.core.deps import get_project
 from app.models import AiRun, Classification, PlanFile, Sheet, TakeoffItem, User
-from app.services.takeoff.export import build_workbook
+from app.services.takeoff.export import build_workbook, item_quantity
 from app.services.takeoff.markup_pdf import build_markup_pdf
 from app.services.takeoff.materials import UNITS, summarize
 
@@ -46,10 +46,10 @@ def export_xlsx(project_id: str, db: Session = Depends(get_db), user: User = Dep
     sheets = {s.id: s for s in db.query(Sheet).filter(Sheet.project_id == p.id, Sheet.archived_at.is_(None))}
     cmap = {c.id: c for c in classes}
     rows = []
+    ids = {i.id for i in items}
     for it in sorted(items, key=lambda i: (sheets[i.sheet_id].sort_order, i.created_at)):
         s, c = sheets[it.sheet_id], cmap.get(it.classification_id)
-        rows.append([s.number, s.title, c.name if c else "", it.kind,
-                     round(it.quantity, 2) if it.quantity is not None else "No scale", UNITS[it.kind]])
+        rows.append([s.number, s.title, c.name if c else "", it.kind, item_quantity(it, ids), UNITS[it.kind]])
 
     data = build_workbook(p, summary, rows)
     return Response(

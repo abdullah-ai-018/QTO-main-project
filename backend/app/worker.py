@@ -9,6 +9,11 @@ from app.core.config import settings
 celery_app = Celery("drywall", broker=settings.redis_url)
 celery_app.conf.task_acks_late = True
 celery_app.conf.worker_prefetch_multiplier = 1
+# Reading a PDF's text for the assistant can OCR pages for many minutes. It has its own queue, served by its own
+# worker (see docker-compose.yml), so it never holds a slot that page rendering or wall analysis is waiting for.
+INDEXING_QUEUE = "indexing"
+INDEXING_TASKS = ("index_document_context", "embed_document_context", "purge_document_context")
+celery_app.conf.task_routes = {name: {"queue": INDEXING_QUEUE} for name in INDEXING_TASKS}
 log = logging.getLogger(__name__)
 
 

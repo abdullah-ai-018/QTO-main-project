@@ -4,8 +4,18 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import get_column_letter
 
+from app.services.takeoff.materials import second_face
+
 HEADER_FILL = PatternFill("solid", fgColor="1F2937")
 HEADER_FONT = Font(bold=True, color="FFFFFF")
+
+
+def item_quantity(item, ids: set):
+    """The Quantity cell of one traced item. A double-traced wall is listed twice (one row per face) but its length
+    belongs to the first face only, so the column adds up to the real length."""
+    if second_face(item, ids):
+        return "Counted with the first face"
+    return round(item.quantity, 2) if item.quantity is not None else "No scale"
 
 
 def _sheet(ws, headers: list[str], rows: list[list]):

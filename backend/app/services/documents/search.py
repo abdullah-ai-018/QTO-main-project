@@ -1,18 +1,23 @@
 """Find text on sheets: wall tags, notes, room names, details.
 
-Each sheet's text lines, in sheet-image pixels, are read once and cached next to the sheet image:
-from the PDF text layer (garbled fonts repaired) on vector sheets, from the OCR cache on scans.
+Each sheet's text lines are in sheet-image pixels. The lines saved when the PDF was processed (the context
+database) answer a search at once. A sheet that is not saved there is read from its PDF text layer (garbled fonts
+repaired), or from the OCR cache on a scan, and cached next to the sheet image. A search never runs OCR.
 """
 
 import json
+import logging
 import os
 import uuid
 
 import fitz
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.services.documents.ocr import sheet_ocr
-from app.services.documents.pdf_processing import fix_text
+from app.services.documents.pdf_processing import TEXT_FLAGS, fix_text
 
+log = logging.getLogger(__name__)
 MAX_HITS = 300
 
 
@@ -24,13 +29,38 @@ def page_lines(page: fitz.Page, dpi: float) -> list[dict]:
     """[{text, box: [x0, y0, x1, y1]}] per PDF text line, in the sheet image's pixels (as seen on screen)."""
     m = page.rotation_matrix * fitz.Matrix(dpi / 72, dpi / 72)
     out = []
-    for block in page.get_text("dict").get("blocks", []):
+    # Without TEXT_FLAGS every picture on the page is decoded too, which doubles the time on a drawing sheet.
+    for block in page.get_text("dict", flags=TEXT_FLAGS).get("blocks", []):
         for line in block.get("lines", []):
             text = "".join(fix_text(sp["text"], inline=True) for sp in line.get("spans", [])).strip()
             if text:
                 r = fitz.Rect(line["bbox"]) * m
                 out.append({"text": text, "box": [round(r.x0, 1), round(r.y0, 1), round(r.x1, 1), round(r.y1, 1)]})
     return out
+
+
+def saved_lines(sheet_ids: list[str]) -> dict[str, list[dict]]:
+    """{sheet id: lines} saved by upload processing, in the same sheet-image pixels. Empty when the context database
+    is not configured or cannot be read; a sheet with no saved lines is left out."""
+    from app.core.context_db import ContextSessionLocal, init_context_database
+    from app.services.context.models import ContextText
+
+    try:
+        if not sheet_ids or not init_context_database():
+            return {}
+        with ContextSessionLocal() as context:
+            rows = context.execute(select(ContextText.page_id, ContextText.text, ContextText.box)
+                                   .where(ContextText.page_id.in_(sheet_ids),
+                                          ContextText.kind.notin_(("word", "table_row")))
+                                   .order_by(ContextText.page_id, ContextText.position))
+            found: dict[str, list[dict]] = {}
+            for page_id, text, box in rows:
+                if box:
+                    found.setdefault(page_id, []).append({"text": text, "box": box})
+            return found
+    except SQLAlchemyError as exc:
+        log.warning("Search could not read the saved page text (%s)", type(exc).__name__)
+        return {}
 
 
 def sheet_lines(sheet, pdf_path: str, doc_cache: dict) -> list[dict]:
@@ -64,9 +94,10 @@ def search_sheets(sheets: list, paths: dict[str, str], query: str) -> list[dict]
     """Case-insensitive match of the query inside each text line (spaces collapsed). Hits in sheet order."""
     q = " ".join(query.lower().split())
     hits, docs = [], {}
+    saved = saved_lines([s.id for s in sheets])
     try:
         for s in sheets:
-            for ln in sheet_lines(s, paths[s.file_id], docs):
+            for ln in saved.get(s.id) or sheet_lines(s, paths[s.file_id], docs):
                 if q in " ".join(ln["text"].lower().split()):
                     hits.append({"sheet_id": s.id, "number": s.number, "title": s.title, **ln})
                     if len(hits) >= MAX_HITS:
