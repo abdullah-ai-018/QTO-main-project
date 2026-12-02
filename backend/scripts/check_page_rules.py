@@ -24,7 +24,7 @@ from PIL import Image  # noqa: E402
 
 from app.services.ai import wall_pipeline_providers as wp  # noqa: E402
 from app.services.ai.local_page_kind import classify_page_from_text, demote_non_wall_sheet  # noqa: E402
-from app.services.documents.pdf_processing import guess_sheet_info  # noqa: E402
+from app.services.documents.pdf_processing import guess_sheet_info, sheet_context  # noqa: E402
 from app.services.documents.search import page_lines  # noqa: E402
 
 DPI = 150
@@ -47,9 +47,10 @@ def main() -> None:
     blank = Image.new("RGB", (8, 8), "white")
     rows, tags = [], Counter()
     with fitz.open(args.pdf) as document:
+        context = sheet_context(document)
         for index in page_range(args.pages, document.page_count):
             page = document[index]
-            number, title = guess_sheet_info(page)
+            number, title = guess_sheet_info(page, context)
             lines = page_lines(page, DPI)
             outcome = classify_page_from_text(lines, number or None, title or None)
             outcome = demote_non_wall_sheet(outcome, title or None) if outcome else None  # as the workflow does

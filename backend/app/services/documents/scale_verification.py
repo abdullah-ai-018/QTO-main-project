@@ -13,7 +13,7 @@ from app.services.documents.search import page_lines
 from app.services.takeoff.geometry import compute_quantity
 
 PLAN_LABEL = re.compile(r"\b(?:floor|cellar|basement|ground level|level \d+)\s+plan\b", re.I)
-DETAIL_LABEL = re.compile(r"\b(?:detail|elevation|section|enlarged)\b", re.I)
+DETAIL_LABEL = re.compile(r"\b(?:detail|elevation|section)\b", re.I)
 PLAN_MAX_INCHES_PER_FOOT = 1.0  # 1" = 1'-0" (1:12); anything larger is a detail scale
 UNSPECIFIED = re.compile(r"\b(?:not to scale|n\.?\s*t\.?\s*s\.?|scale\s*[:=]?\s*as (?:indicated|shown))\b", re.I)
 
@@ -57,7 +57,10 @@ def _scale_context(line: dict, captions: list[tuple[str, list[float]]]) -> str |
         height = max(y1 - y0, bottom - top, 1)
         gap = y0 - bottom
         overlap = min(x1, right) - max(x0, left)
-        if -0.2 * height <= gap <= 1.4 * height and overlap >= 0.5 * min(x1 - x0, right - left):
+        # A view title with its large bubble number has a tall box that overlaps the scale printed under it, so
+        # "under" means: the scale's middle is below the title's middle.
+        under = y0 + y1 > top + bottom and gap >= y0 - y1
+        if under and gap <= 1.4 * height and overlap >= 0.5 * min(x1 - x0, right - left):
             nearby.append((abs(gap), kind))
     return min(nearby)[1] if nearby else None
 
