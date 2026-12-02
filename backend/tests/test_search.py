@@ -42,3 +42,14 @@ def test_rotated_sheet_boxes_are_in_screen_pixels(tmp_path):
     x0, y0, x1, y1 = hit["box"]
     # A 600 x 400 page turned 90 degrees is 400 wide on screen; the text runs down the screen.
     assert 0 <= x0 < x1 <= 400 * DPI / 72 and y1 - y0 > x1 - x0
+
+
+def test_saved_page_text_answers_a_search_without_reading_the_pdf(tmp_path, monkeypatch):
+    from app.services.documents import search
+
+    sheet, _ = make_sheet(tmp_path, "CORRIDOR")
+    saved = {sheet.id: [{"text": "FIRE RATED WALL", "box": [1, 2, 3, 4]}]}
+    monkeypatch.setattr(search, "saved_lines", lambda ids: saved)
+    monkeypatch.setattr(search, "sheet_lines", lambda *a: pytest.fail("the PDF must not be read"))
+    (hit,) = search.search_sheets([sheet], {sheet.file_id: "missing.pdf"}, "fire rated")
+    assert hit["number"] == "A-101" and hit["box"] == [1, 2, 3, 4]

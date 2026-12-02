@@ -21,6 +21,7 @@ from app.services.ai import wall_workflow
 from app.services.ai.assistant_traced import traced_evidence
 from app.services.ai.wall_pipeline_providers import tag_key
 from app.services.context import store
+from app.services.context.extract import CEILING_WORDS
 from app.services.context.models import ContextEntity, ContextPage, ContextReference, ContextText
 
 
@@ -37,6 +38,7 @@ class Evidence(TypedDict):
     tag: str  # wall_definition: the wall tag
     uncertain: str  # wall_definition: why the definition may be wrong ("" when it is clear)
     options: list  # height candidates behind a page_entities block (kind, value, from, to, sheet, page)
+    legend: str  # wall_definition: the wall type's text exactly as the app saved it
 
 
 PAGE_CAP = 3000  # characters of one page's snippet
@@ -238,7 +240,52 @@ def _ranked_sources(entry: dict) -> list[dict]:
     return ranked[:MAX_DEFINITION_SOURCES]
 
 
-def _definition_evidence(entry: dict, sheets: _Sheets) -> dict:
+CALLOUT_CAP = 700  # characters of the callouts read from a wall type's own drawing
+SCALE_WORD = re.compile(r"(?<![A-Za-z])SCALE(?![A-Za-z])", re.I)
+
+
+def _drawing_callouts(context: Session | None, entry: dict) -> str:
+    """The material callouts of a wall type that is defined by a drawing title ("3B = 2 HR RATED WALL" with its scale
+    under it) rather than by a legend row: the notes printed in that drawing, above its title and between the titles
+    beside it. Empty when the type is not defined that way or nothing there names a material."""
+    lines = (entry.get("evidence") or {}).get("lines") or []
+    title = lines[0].get("box") if lines and isinstance(lines[0], dict) else None
+    if context is None or not title or not entry.get("sheet_id"):
+        return ""
+    try:
+        rows = [(_clean(text), box) for text, box in context.execute(select(ContextText.text, ContextText.box).where(
+            ContextText.page_id == entry["sheet_id"], ContextText.kind.notin_(("word", "table_row")))) if box]
+    except SQLAlchemyError:
+        return ""
+    tall = max(title[3] - title[1], 1)
+    scales = [box for text, box in rows if SCALE_WORD.search(text)]
+
+    def has_scale_under(box) -> bool:
+        return any(box[1] < s[1] <= box[3] + tall and s[0] < box[2] and s[2] > box[0] for s in scales)
+
+    if not has_scale_under(title):
+        return ""
+    # The other drawing titles on the same row bound this drawing's column.
+    mates = sorted(box[0] for text, box in rows if abs(box[1] - title[1]) <= tall / 2 and abs(box[0] - title[0]) > tall
+                   and not SCALE_WORD.search(text) and has_scale_under(box))
+    left = title[0] - tall
+    after = [x for x in mates if x > title[0]]
+    before = [x for x in mates if x < title[0]]
+    width = (title[0] - before[-1]) if before else 2 * (title[2] - title[0])
+    right = (after[0] if after else title[0] + width) - tall
+    # The drawing above in the same column ends where this one starts: at its scale line or its title (text as large
+    # as this title).
+    above = [box for text, box in rows if box[3] < title[1] - tall and box[0] < right and box[2] > left
+             and (SCALE_WORD.search(text) or (box[3] - box[1] >= 0.65 * tall and box[2] - box[0] > box[3] - box[1]))]
+    top = max((box[3] for box in above), default=title[1] - 25 * tall)
+    inside = sorted(((box[1], box[0], text) for text, box in rows
+                     if top < box[1] < title[1] - tall / 2 and left <= (box[0] + box[2]) / 2 <= right
+                     and re.search(r"[A-Za-z]{3}", text) and not SCALE_WORD.search(text)))
+    found = " / ".join(" ".join(text.split()) for _, _, text in inside)
+    return _clip(found, CALLOUT_CAP) if SPEC_WORDS.search(found) else ""
+
+
+def _definition_evidence(entry: dict, sheets: _Sheets, context: Session | None = None) -> dict:
     source = sheets.by_id.get(entry.get("sheet_id") or "")
     number = source.number if source else ""
     title = sheets.title_of(source) if source else ""
@@ -247,9 +294,16 @@ def _definition_evidence(entry: dict, sheets: _Sheets) -> dict:
              f"Printed description: \"{_one_line(entry.get('description') or '', 700)}\"."]
     details = [f"{label}: {_one_line(str(entry[field]), 200)}" for label, field in
                (("Material", "material"), ("Thickness", "thickness"), ("Assembly", "assembly")) if entry.get(field)]
-    parts.append(". ".join(details) + "." if details else
-                 "No material, thickness or assembly could be read for this type.")
-    if entry.get("category"):
+    callouts = "" if details else _drawing_callouts(context, entry)
+    if details:
+        parts.append(". ".join(details) + ".")
+    elif callouts:
+        parts.append("The wall type list itself gives no material. The drawing of this wall type on the same sheet prints "
+                     f"these callouts (read from the page around its title): \"{callouts}\".")
+    else:
+        parts.append("The saved wall type text gives no material, thickness or assembly. They may still be drawn on the "
+                     "sheet: check it before saying they are not printed.")
+    if entry.get("category") and "not printed" not in str(entry["category"]):
         parts.append(f"Kind of wall: {entry['category']} (judged only from the materials printed with the tag).")
     from app.services.takeoff.wall_runs import describe_faces
 
@@ -263,6 +317,8 @@ def _definition_evidence(entry: dict, sheets: _Sheets) -> dict:
     parts.append("It is treated as a wall type because the drawing prints it as a wall or partition type in a legend, "
                  "schedule or type list.")
     uncertain = []
+    if callouts:
+        uncertain.append("its materials were read from the callouts drawn around its title, not from a legend row")
     if entry.get("requires_review"):
         uncertain.append("its specification was not clearly printed next to the tag")
         parts.append("This definition is flagged for review because its specification was not clearly printed next to the tag.")
@@ -273,7 +329,8 @@ def _definition_evidence(entry: dict, sheets: _Sheets) -> dict:
     box = lines[0].get("box") if lines and isinstance(lines[0], dict) else None
     return {"kind": "wall_definition", "text": _clip(" ".join(parts), FIXED_CAP), "sheet_id": entry.get("sheet_id"),
             "file_id": entry.get("file_id"), "page_number": page, "sheet_number": number or "",
-            "title": title or "", "box": box, "tag": entry["tag"], "uncertain": "; ".join(uncertain)}
+            "title": title or "", "box": box, "tag": entry["tag"], "uncertain": "; ".join(uncertain),
+            "legend": _one_line(entry.get("description") or "", 400)}
 
 
 def _marks_evidence(display: str, key: str, marks: list[tuple[WallInstance, Sheet]], current: Sheet | None,
@@ -437,9 +494,14 @@ MAX_ENTITY_LINES = 30
 STRUCTURED_SHARE = 0.4  # of the page-evidence budget
 
 
+FLOOR_RANGE = re.compile(rf"(?<![a-z0-9])({'|'.join(ORDINALS)})\s*(?:thru|through|-|–)\s*({'|'.join(ORDINALS)})(?![a-z0-9])")
+
+
 def _floor_key(value: str) -> set[int]:
     """Floor numbers a title or question names: first / 1st / level 1 / floor 01 all mean 1."""
     text, found = _fold(value), set()
+    for first, last in FLOOR_RANGE.findall(text):  # "second thru fourth floor" is floors 2, 3 and 4
+        found.update(range(ORDINALS[first], ORDINALS[last] + 1))
     for word, number in ORDINALS.items():
         if re.search(rf"(?<![a-z0-9]){word}(?![a-z0-9])", text):
             found.add(number)
@@ -488,16 +550,112 @@ HEIGHT_KINDS = {"floor_height": "floor_to_floor", "floor_dimension": "other_vert
                 "clear_height": "clear_height", "labeled_height": "labeled", "computed_height": "computed"}
 
 
-def _height_options(context: Session, page_id: str, sheet_number: str, page_number: int) -> list[dict]:
+# Words that make a dimension about the building or the site, not about one floor or wall.
+NOT_A_STOREY = re.compile(r"(?<![a-z])(?:bulkhead|parapet|overall|total\s+height|building\s+height|height\s+of\s+(?:the\s+)?"
+                          r"building|zoning|property\s+line|lot\s+line|max(?:imum|\.)?\s+(?:building\s+)?height)(?![a-z])")
+NOT_A_ROOM = re.compile(r"(?<![a-z])(?:building|property|adjacent|neighbou?r\w*|street|sidewalk|yard|grade)(?![a-z])")
+MIN_STOREY_FT, MAX_STOREY_FT = 7.0, 40.0
+HEIGHT_SLACK_FT = 0.25  # a height inside a storey may exceed the printed floor-to-floor by this much (rounding)
+
+
+def _level_rank(label: str) -> int | None:
+    """Where a level mark stands in the building (cellar 0, first floor 1, roof 100); None when it cannot be told."""
+    text = _fold(label)
+    if re.search(r"(?<![a-z])(?:sub[\s-]?cellar|sub[\s-]?basement)(?![a-z])", text):
+        return -1
+    if re.search(r"(?<![a-z])(?:cellar|basement)(?![a-z])", text):
+        return 0
+    if "roof" in text:
+        return 100
+    numbers = _floor_key(text)
+    return min(numbers) if len(numbers) == 1 else None
+
+
+def _implausible(option: dict) -> bool:
+    """A dimension that cannot be the height of a floor or a wall: it runs to a bulkhead or parapet line, spans more
+    than one floor or runs downwards, is the height of the whole building, or is a mounting height and no ceiling."""
+    kind = option["kind"]
+    if NOT_A_STOREY.search(_fold(f"{option.get('line', '')} {option.get('label', '')}")):
+        return True
+    if kind == "ceiling_note":
+        return not CEILING_WORDS.search(option.get("line") or "")  # "9'-0\" A.F.F." alone is where a thing is mounted
+    if kind not in ("floor_to_floor", "other_vertical", "clear_height"):
+        return False
+    start, end = option.get("from") or "", option.get("to") or ""
+    if NOT_A_STOREY.search(_fold(f"{start} {end}")) or NOT_A_ROOM.search(_fold(option.get("room") or "")):
+        return True
+    low, high = _level_rank(start), _level_rank(end)
+    if low is not None and high is not None and not (high > low and (high - low == 1 or high == 100)):
+        return True
+    if kind == "floor_to_floor":
+        value = _feet(option["value"])
+        return value is not None and not MIN_STOREY_FT <= value <= MAX_STOREY_FT
+    return False
+
+
+def storey_heights(options: list[dict]) -> tuple[list[dict], dict[tuple, float]]:
+    """The options that fit the storeys the drawings agree on, and those storeys {(from, to): feet}.
+
+    A floor-to-floor value printed once that is far from what several sheets print for the same two floors is dropped,
+    and so is a clear or other height taller than the storey it is drawn in."""
+    sheets: dict[tuple, set] = defaultdict(set)
+    for option in options:
+        value = _feet(option["value"])
+        if option["kind"] == "floor_to_floor" and value is not None:
+            sheets[(_fold(option["from"]), _fold(option["to"]), round(value, 3))].add(option["sheet"] or option["page"])
+    storeys: dict[tuple, float] = {}
+    support: dict[tuple, int] = {}
+    for (start, end, value), where in sorted(sheets.items(), key=lambda item: (-len(item[1]), item[0][2])):
+        storeys.setdefault((start, end), value)
+        support.setdefault((start, end), len(where))
+    tallest = max(storeys.values(), default=None)
+    by_start = {start: value for (start, _), value in storeys.items()}
+    kept = []
+    for option in options:
+        value = _feet(option["value"])
+        if value is not None and option["kind"] == "floor_to_floor":
+            pair = (_fold(option["from"]), _fold(option["to"]))
+            best = storeys.get(pair)
+            fewer = len(sheets[(*pair, round(value, 3))]) < support.get(pair, 0)
+            if best and fewer and support[pair] >= 2 and not best / 1.5 < value < best * 1.5:
+                continue
+        elif value is not None and option["kind"] in ("clear_height", "other_vertical"):
+            limit = by_start.get(_fold(option["from"]), tallest)
+            if limit is not None and value > limit + HEIGHT_SLACK_FT:
+                continue
+        kept.append(option)
+    return kept, storeys
+
+
+def document_options(context: Session, plan_ids: list[str]) -> tuple[list[dict], int]:
+    """Every height candidate of the project's saved pages, and how many were left out as impossible."""
+    page_ids = context.scalars(select(ContextEntity.page_id).join(ContextPage, ContextPage.id == ContextEntity.page_id)
+                               .where(ContextPage.document_id.in_(plan_ids), ContextEntity.kind.in_(tuple(HEIGHT_KINDS)))
+                               .distinct()).all()
+    pages = context.scalars(select(ContextPage).options(defer(ContextPage.full_text))
+                            .where(ContextPage.id.in_(page_ids))).all()
+    options, dropped = [], 0
+    for page in sorted(pages, key=lambda page: (page.document_id, page.page_number)):
+        found = _height_options(context, page.id, page.sheet_number or "", page.page_number, keep_all=True)
+        good = [option for option in found if not _implausible(option)]
+        dropped += len(found) - len(good)
+        options += good
+    kept, _ = storey_heights(options)
+    return kept, dropped + len(options) - len(kept)
+
+
+def _height_options(context: Session, page_id: str, sheet_number: str, page_number: int, *,
+                    keep_all: bool = False) -> list[dict]:
     """Every height candidate this page prints, bottom of the building first. A floor has two kinds of height
     (floor to floor, and floor to ceiling) and a drawing rarely says which dimension is which, so all are kept."""
     rows = context.execute(select(ContextEntity.kind, ContextEntity.value, ContextEntity.details, ContextEntity.box)
                            .where(ContextEntity.page_id == page_id, ContextEntity.kind.in_(tuple(HEIGHT_KINDS)))).all()
     ordered = sorted(rows, key=lambda row: (-((row.box or [0, 0, 0, 0])[1]), row.kind))
-    return [{"kind": HEIGHT_KINDS[row.kind], "value": row.value, "from": (row.details or {}).get("from_level", ""),
+    options = [{"kind": HEIGHT_KINDS[row.kind], "value": row.value, "from": (row.details or {}).get("from_level", ""),
              "to": (row.details or {}).get("to_level", ""), "line": (row.details or {}).get("line", ""),
              "room": (row.details or {}).get("room", ""), "label": (row.details or {}).get("label", ""),
              "sheet": sheet_number, "page": page_number} for row in ordered]
+    return options if keep_all else [option for option in options if not _implausible(option)]
 
 
 def _option_line(option: dict) -> str:
@@ -640,7 +798,8 @@ def _name_clear_heights(options: list[dict]) -> None:
     for option in options:
         if option["kind"] == "clear_height":
             full, value = storey.get(option["from"]), _feet(option["value"])
-            option["role"] = "deck" if full and value is not None and value >= full - DECK_MARGIN_FT else "ceiling"
+            option["role"] = ("deck" if full and value is not None and full - DECK_MARGIN_FT <= value <= full + HEIGHT_SLACK_FT
+                              else "ceiling")
 
 
 def height_options(question: str, evidence: list[dict]) -> list[dict]:
@@ -648,6 +807,7 @@ def height_options(question: str, evidence: list[dict]) -> list[dict]:
     options = [dict(option) for item in evidence for option in item.get("options") or []]
     # A height is a length in feet. "5/8\" CLG" is the thickness of a ceiling board, not a ceiling height.
     options = [option for option in options if option["kind"] != "ceiling_note" or "'" in option["value"]]
+    options, _ = storey_heights(options)
     floors = _floor_key(question)
     if floors:  # a note is not tied to one floor, so it stays
         options = [option for option in options if option["kind"] in ("ceiling_note", "computed") or _floor_key(option["from"]) & floors
@@ -682,28 +842,62 @@ def _floors(text: str) -> set[int]:
     return found
 
 
+TITLE_NOT_A_PLAN = re.compile(r"(?<![a-z])(?:see|refer|per|key\s+plan|notes?|shall|revis\w*)(?![a-z])")
+
+
+def _drawing_title_floors(context: Session, page_id: str) -> set[int]:
+    """Floors named by the plan titles drawn on a sheet. A drawing title has its scale printed right under it, which
+    keeps notes that only mention a floor out."""
+    rows = [(_clean(text), box) for text, box in context.execute(select(ContextText.text, ContextText.box).where(
+        ContextText.page_id == page_id, ContextText.kind.notin_(("word", "table_row")))) if box]
+    scales = [box for text, box in rows if re.search(r"(?<![a-z])scale(?![a-z])", _fold(text))]
+    found: set[int] = set()
+    for text, box in rows:
+        folded = _fold(text)
+        if len(folded) > 90 or not re.search(r"(?<![a-z])(?:plans?|enlarged)(?![a-z])", folded) or TITLE_NOT_A_PLAN.search(folded):
+            continue
+        tall = max(box[3] - box[1], 1)
+        if any(box[1] < s[1] <= box[3] + 2 * tall and s[0] < box[2] and s[2] > box[0] for s in scales):
+            found |= _floors(folded)
+    return found
+
+
+def sheet_floors(db: Session, context: Session, sheet: Sheet) -> tuple[set[int], str]:
+    """The floors a sheet shows and where that was read: "drawing_titles", "sheet_title" or "" (not known). Plan titles
+    drawn on the sheet come first, because a title-block name is often just "PLANS" or the street address."""
+    drawn = _drawing_title_floors(context, sheet.id)
+    if drawn:
+        return drawn, "drawing_titles"
+    from app.models import WallPage
+
+    page = db.get(WallPage, sheet.id)
+    titles = (((page.classification if page else None) or {}).get("evidence") or {}).get("plan_title") or []
+    for title in [*[t for t in titles if isinstance(t, str)], f"{sheet.title or ''} {sheet.number or ''}"]:
+        found = _floors(title)
+        if found:
+            return found, "sheet_title"
+    return set(), ""
+
+
 def floor_height_list(db: Session, context: Session, project_id: str, sheet: Sheet) -> dict:
     """Every height the sections and notes print for the floor this plan shows, with no model call: floor to floor,
     floor to deck, floor to ceiling, and any height the drawing names itself (deck to deck, ceiling to ceiling, floor
-    to high roof...). The same value printed on several sheets is listed once, with all its sheets."""
+    to high roof...). The same value printed on several sheets is listed once, with all its sheets. Dimensions that
+    cannot be a floor or wall height are left out, and the note says what is uncertain."""
     plans = [plan.id for plan in _plans(db, project_id)]
-    floor = _floors(f"{sheet.title or ''} {sheet.number or ''}")
     if not plans:
-        return {"floor": sorted(floor), "heights": []}
-    page_ids = context.scalars(select(ContextEntity.page_id).join(ContextPage, ContextPage.id == ContextEntity.page_id)
-                               .where(ContextPage.document_id.in_(plans), ContextEntity.kind.in_(tuple(HEIGHT_KINDS)))
-                               .distinct()).all()
-    pages = context.scalars(select(ContextPage).options(defer(ContextPage.full_text)).where(ContextPage.id.in_(page_ids))).all()
-    options = []
-    for page in sorted(pages, key=lambda page: (page.document_id, page.page_number)):
-        found = _height_options(context, page.id, page.sheet_number or "", page.page_number)
-        _name_clear_heights(found)
-        options += found
+        return {"floor": [], "heights": [], "floor_from": "", "note": ""}
+    floor, floor_from = sheet_floors(db, context, sheet)
+    options, dropped = document_options(context, plans)
+    _name_clear_heights(options)
+    storeys = {(o["from"], o["to"], _fold(o["value"])) for o in options if o["kind"] == "floor_to_floor"}
     merged: dict[tuple, dict] = {}
     for option in options:
         value = _feet(option["value"])
         if value is None or not 6 <= value <= 60:
             continue  # a board thickness, a door height or a misread number, not a storey height
+        if option["kind"] == "other_vertical" and (not floor or (option["from"], option["to"], _fold(option["value"])) in storeys):
+            continue  # an unexplained dimension: only worth showing beside the heights of a known floor
         named = _floors(f"{option['from']} {option['line'] if option['kind'] in ('labeled', 'ceiling_note') else ''}")
         if floor and named and not (named & floor):
             continue  # printed for another floor
@@ -721,8 +915,19 @@ def floor_height_list(db: Session, context: Session, project_id: str, sheet: She
         if source not in entry["sources"]:
             entry["sources"].append(source)
     order = {name: n for n, (name, _) in enumerate(HEIGHT_GROUPS)}
-    heights = sorted(merged.values(), key=lambda h: (order[h["group"]], not h["for_this_floor"], -h["feet"]))
-    return {"floor": sorted(floor), "heights": heights[:60]}
+    # The value most sheets agree on comes first: it is the one offered as the usual answer.
+    heights = sorted(merged.values(), key=lambda h: (order[h["group"]], not h["for_this_floor"], -len(h["sources"]), -h["feet"]))
+    notes = []
+    if not floor:
+        notes.append("Which floor this sheet shows could not be read, so heights of every floor are listed. Check which applies.")
+    elif floor_from == "drawing_titles":
+        notes.append("The floor was read from the plan titles on this sheet. Check it.")
+    if dropped:
+        notes.append("Some dimensions were left out because they cannot be one floor's height (overall building, "
+                     "bulkhead or parapet lines, mounting heights, or taller than the storey).")
+    if not any(h["group"] in ("floor_to_floor", "deck", "ceiling", "labeled", "computed") for h in heights):
+        notes.append("No floor, deck or ceiling height that can be relied on was found; read it on the drawing and type it.")
+    return {"floor": sorted(floor), "heights": heights[:60], "floor_from": floor_from, "note": " ".join(notes)}
 
 
 def verification_note(question: str, evidence: list[dict]) -> str:
@@ -899,7 +1104,7 @@ def gather_evidence(db: Session, context: Session | None, project_id: str, *, sh
     fixed = []
     for display, key in wanted:
         if key in by_key:
-            fixed.extend(_definition_evidence(source, sheets) for source in _ranked_sources(by_key[key]))
+            fixed.extend(_definition_evidence(source, sheets, context) for source in _ranked_sources(by_key[key]))
     for display, key in wanted:
         evidence = _marks_evidence(display, key, marks, current, sheets)
         if evidence:

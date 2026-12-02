@@ -1,0 +1,25 @@
+"""Slow text reading and OCR run on their own queue, and the compose file runs a worker for every queue."""
+
+from pathlib import Path
+
+import pytest
+
+from app import worker
+
+
+def test_indexing_tasks_never_share_the_analysis_queue():
+    routes = worker.celery_app.conf.task_routes
+    for name in ("index_document_context", "embed_document_context", "purge_document_context"):
+        assert routes[name] == {"queue": worker.INDEXING_QUEUE}
+        assert name in worker.celery_app.tasks
+    assert "process_file" not in routes and "run_ai_job" not in routes
+
+
+def test_compose_serves_both_queues():
+    compose = Path(__file__).resolve().parents[2] / "docker-compose.yml"
+    if not compose.is_file():  # inside the backend container only the backend folder is mounted
+        pytest.skip("docker-compose.yml is not available here")
+    commands = [row.split("command:", 1)[1] for row in compose.read_text(encoding="utf-8").splitlines()
+                if "command:" in row and " celery " in row]
+    queues = [command.split(" -Q ", 1)[1].split()[0] for command in commands]
+    assert sorted(queues) == ["celery", worker.INDEXING_QUEUE]

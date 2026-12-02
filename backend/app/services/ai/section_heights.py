@@ -2,9 +2,11 @@
 
 A wall type such as A3 runs to the deck in one place, to the ceiling in another and 4'-0" high in a third, and the
 legend rarely says where. The sections do. This service finds at most three pages that show the wall, reads the
-heights they print (no model), and only when a page shows the wall without printing its top does it ask one cheap
-Gemini call about one image crop. Every variant says how it was found (printed, computed from level marks, or
-measured by the system), so the estimator can check it.
+heights printed beside its tag (no model), and only when no page prints one does it ask one cheap Gemini call about
+one image crop. A height is only reported when the page names the wall type and the value can be that wall's height:
+overall building, bulkhead and parapet dimensions are left out, and so is anything taller than a storey (or drawn on
+an exterior detail) for an interior partition. Nothing is better than a wrong number. Every variant says how it was
+found (printed, computed from level marks, or measured by the system), so the estimator can check it.
 """
 
 import logging
@@ -18,7 +20,10 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models import AiRun, Sheet
 from app.services.ai import vision_providers as vp
-from app.services.ai.assistant_retrieval import _feet, _plans, _section_links
+from app.services.ai import wall_workflow
+from app.services.ai.assistant_retrieval import (HEIGHT_SLACK_FT, NOT_A_ROOM, NOT_A_STOREY, _feet, _fold, _plans,
+                                                 _section_links, document_options, storey_heights)
+from app.services.ai.wall_pipeline_providers import tag_key
 from app.services.ai.llm import AIError
 from app.services.ai.pricing import estimate_cost
 from app.services.context.extract import AFF_WORDS, CEILING_WORDS, DIMENSION, EXTRACTOR_VERSION, LABELED_HEIGHT, height_label
@@ -28,15 +33,21 @@ from app.services.documents.pdf_processing import printed_scales
 log = logging.getLogger(__name__)
 
 MAX_PAGES = 3                   # cost control: pages looked at per wall type
+MAX_MODEL_CALLS = 1             # cost and time control: image measurements per request
 MIN_HEIGHT_FT, MAX_HEIGHT_FT = 3.0, 60.0
-NEAR_TAG_IN = 8.0               # printed text this close (paper inches) to the tag belongs to its wall
+NEAR_TAG_IN = 3.0               # printed text this close (paper inches) to the tag belongs to its wall
 TITLE_NEAR_IN = 12.0            # a drawing title this close to the tag names the drawing the tag sits in
 CROP_WIDTH_IN, CROP_HEIGHT_IN = 10.0, 16.0   # section crop around the tag, in paper inches
 CROP_LONG_SIDE = 1600           # pixels sent to the model
 MAX_OUTPUT_TOKENS = 800
 PARTIAL_MAX_FT = 7.0            # a dimension printed beside the wall up to this is a partial-height wall
 SAME_HEIGHT_FT = 1 / 96         # heights closer than an eighth of an inch are the same variant
-LOGIC_VERSION = 1
+LOGIC_VERSION = 2               # bump when the rules change: older saved answers are worked out again
+NO_STOREY_LIMIT_FT = 30.0       # the tallest partition believed when the set prints no floor-to-floor height
+EXTERIOR = re.compile(r"(?<![a-z])(?:exterior|store\s?front|curtain\s?wall|parapet|facade|siding|eifs|veneer|cladding|"
+                      r"roof(?:ing)?|foundation|retaining)(?![a-z])")
+EXTERIOR_PAGE = re.compile(r"(?<![a-z])(?:exterior|store\s?front|curtain\s?wall|parapet|facade|eifs|roof(?:ing)?|"
+                           r"foundation|retaining)(?![a-z])")
 TOPS = ("deck", "ceiling", "partial")
 TOP_WORDS = {"deck": "Floor to deck", "ceiling": "Floor to ceiling", "partial": "Partial height",
              "unknown": "Height"}
@@ -81,9 +92,16 @@ def _tag_pattern(tag: str) -> re.Pattern:
     """The tag as printed: "A3" also matches "A-3", but never the start of "A-301" or "A30"."""
     runs = re.findall(r"[A-Za-z]+|\d+", tag)
     body = r"[\s\-‑–—.]*".join(re.escape(run) for run in runs)
-    if tag.strip().isdigit():  # a bare number is everywhere on a drawing: only "TYPE 2" or a line that is just "2"
-        return re.compile(rf"^\s*(?:(?:WALL|PARTITION)?\s*TYPE\s*)?{body}\s*$", re.I)
+    if _ambiguous_tag(tag):  # "2" or "C" alone is also a grid, detail or keynote bubble: the line must say it is a type
+        return re.compile(rf"(?<![A-Za-z])(?:(?:WALL|PARTITION|PARTN?\.?)\s*TYPE|TYPE|WALL|PARTITION)\s*[\"'#]?\s*{body}"
+                          rf"(?![A-Za-z0-9\-]|'\s*-?\s*\d)", re.I)
     return re.compile(rf"(?<![A-Za-z0-9]){body}(?![A-Za-z0-9])", re.I)
+
+
+def _ambiguous_tag(tag: str) -> bool:
+    """A bare number or a single letter."""
+    text = tag.strip()
+    return text.isdigit() or (len(text) == 1 and text.isalpha())
 
 
 def _centre(box) -> tuple[float, float] | None:
@@ -96,8 +114,11 @@ def _distance(first, second) -> float | None:
 
 
 def _is_near(box, anchors: list, limit_px: float) -> bool:
-    """A line with no saved position cannot be judged and is kept; so is a page with no anchor to measure from."""
-    if not anchors or box is None:
+    """A line with no saved position cannot be judged and is kept. A page that does not name the wall (no anchor) has
+    nothing near it."""
+    if not anchors:
+        return False
+    if box is None:
         return True
     return any((d := _distance(box, anchor)) is None or d <= limit_px for anchor in anchors)
 
@@ -188,13 +209,13 @@ def _scale_near(lines: list[dict], anchors: list) -> float | None:
 
 def printed_variants(lines: list[dict], entities: list, anchors: list, dpi: float) -> list[dict]:
     """Heights the page prints for the wall: floor-to-deck or floor-to-ceiling labels, a ceiling or clear height
-    dimension, and a partial height printed beside the wall. With the tag on the page only text near it counts."""
+    dimension, and a partial height printed beside the wall. Only text near the wall's tag counts."""
     limit = NEAR_TAG_IN * (dpi or 100)
     out = []
     for row in lines:
         text, box = row["text"], row["box"]
         dim = _dimension(text)
-        if not dim or not _is_near(box, anchors, limit):
+        if not dim or not _is_near(box, anchors, limit) or NOT_A_STOREY.search(_fold(text)):
             continue
         labeled = LABELED_HEIGHT.search(text)
         if labeled:
@@ -203,8 +224,6 @@ def printed_variants(lines: list[dict], entities: list, anchors: list, dpi: floa
             if top:
                 out.append({"top": top, "height_ft": dim[1], "method": "printed", "confidence": 0.9,
                             "note": f"printed: {text}"})
-            continue
-        if not anchors:  # general notes of a building section are not about this wall
             continue
         if CEILING_WORDS.search(text):
             top = "deck" if DECK_WORDS.search(text) else "ceiling"
@@ -217,8 +236,8 @@ def printed_variants(lines: list[dict], entities: list, anchors: list, dpi: floa
         if not _is_near(entity.box, anchors, limit):
             continue
         value = _feet(entity.value)
-        if value is not None:
-            room = (entity.details or {}).get("room") or ""
+        room = (entity.details or {}).get("room") or ""
+        if value is not None and not NOT_A_ROOM.search(_fold(room)):
             out.append({"top": "unknown", "height_ft": value, "method": "printed", "confidence": 0.8,
                         "note": f"printed vertical dimension {entity.value}" + (f" at {room}" if room else "")
                                 + "; the drawing does not say which level it reaches"})
@@ -348,6 +367,44 @@ def _add_usage(total: dict, usage: dict | None) -> None:
         total["calls"] += int(usage.get("calls") or 0)
 
 
+def wall_limits(db: Session, context: Session, plans: list[str], sheet: Sheet, tag: str) -> dict:
+    """What a height of this wall type may be: whether it is an interior partition (its legend text names nothing
+    exterior) and the tallest height believed for it (the tallest storey the set prints)."""
+    entry = next((e for e in wall_workflow.catalog(db, sheet) if tag_key(e["tag"]) == tag_key(tag)), None) or {}
+    interior = not EXTERIOR.search(_fold(f"{entry.get('description') or ''} {entry.get('category') or ''}"))
+    options, _ = document_options(context, plans) if plans else ([], 0)
+    storeys = storey_heights(options)[1]
+    tallest = max(storeys.values(), default=None)
+    if not interior:
+        limit = MAX_HEIGHT_FT
+    else:
+        limit = tallest + HEIGHT_SLACK_FT if tallest else NO_STOREY_LIMIT_FT
+    return {"interior": interior, "limit": limit, "tallest": tallest}
+
+
+def _believable(variants: list[dict], limits: dict, warnings: list[str], label: str) -> list[dict]:
+    kept = []
+    for variant in variants:
+        if variant["height_ft"] <= limits["limit"]:
+            kept.append(variant)
+            continue
+        why = (f"taller than any floor-to-floor height of the set ({feet_inches(limits['tallest'])})"
+               if limits["tallest"] else "too tall for an interior partition")
+        warnings.append(f"{label}: {feet_inches(variant['height_ft'])} was left out, it is {why}, so it is not "
+                        "the height of this wall")
+    return kept
+
+
+def _exterior_context(page: ContextPage, lines: list[dict], anchors: list) -> bool:
+    """The drawing around the wall's tag is an exterior one (a storefront, parapet or roof detail)."""
+    title = _fold(page.title or "")
+    if EXTERIOR_PAGE.search(title) and "interior" not in title:
+        return True
+    limit = NEAR_TAG_IN * (page.dpi or 100) / 2
+    return bool(anchors) and any(EXTERIOR_PAGE.search(_fold(row["text"])) and row["box"] and _is_near(row["box"], anchors, limit)
+                                 for row in lines)
+
+
 def measure_page(item: dict, tag: str, ask: Ask, load_image, usage: dict, warnings: list[str], label: str) -> list[dict]:
     """One image crop around the tag to the model; at most one variant back."""
     page, lines = item["page"], item["lines"]
@@ -431,25 +488,51 @@ def find_section_heights(db: Session, context: Session, project_id: str, sheet: 
         warnings.append("No wall type was given.")
         return result
     found: list[dict] = []
+    plans = [plan.id for plan in _plans(db, project_id)]
+    limits = wall_limits(db, context, plans, sheet, tag)
+    named: list[tuple[dict, str]] = []  # pages that name the wall and may be measured, best first
     for item in candidate_pages(db, context, project_id, sheet, tag):
         page = item["page"]
         label = f"{page.sheet_number or 'page'} (page {page.page_number})"
         lines = item["lines"]
         anchors = _tag_boxes(lines, tag)
+        result["pages"].append({"sheet": page.sheet_number, "page": page.page_number, "reason": item["reason"]})
+        if not anchors:
+            warnings.append(f"{label}: does not name wall type {tag}, so none of its dimensions is taken for this wall")
+            continue
+        if limits["interior"] and _exterior_context(page, lines, anchors):
+            warnings.append(f"{label}: this is an exterior detail and {tag} is not described as an exterior wall, "
+                            "so nothing was taken from it")
+            continue
         entities = list(context.scalars(select(ContextEntity).where(ContextEntity.page_id == page.id,
                                                                     ContextEntity.kind == "clear_height")))
-        variants = [*printed_variants(lines, entities, anchors, page.dpi), *computed_variants(level_marks(lines))]
-        if not any(v["method"] == "printed" for v in variants) and item["has_tag"] and ask is not None:
-            variants += measure_page(item, tag, ask, load_image, usage, warnings, label)
-        elif not any(v["method"] == "printed" for v in variants) and item["has_tag"]:
-            warnings.append(f"{label}: shows the wall with no printed height; the model was not used")
-        if not variants:
-            warnings.append(f"{label}: no height for this wall could be found")
-        result["pages"].append({"sheet": page.sheet_number, "page": page.page_number, "reason": item["reason"]})
+        near = [row for row in lines if _is_near(row["box"], anchors, TITLE_NEAR_IN * (page.dpi or 100))]
+        variants = [*printed_variants(lines, entities, anchors, page.dpi), *computed_variants(level_marks(near))]
+        variants = _believable(variants, limits, warnings, label)
+        if not any(v["method"] == "printed" for v in variants):
+            named.append((item, label))
         for variant in variants:
             found.append({**variant, "sheet": page.sheet_number, "page": page.page_number})
+    # One measurement at most, and only when no page prints the height beside the wall.
+    if named and not any(v["method"] == "printed" for v in found):
+        if ask is None:
+            warnings.extend(f"{label}: shows the wall with no printed height; the model was not used" for _, label in named)
+        else:
+            for item, label in named[:MAX_MODEL_CALLS]:
+                measured = measure_page(item, tag, ask, load_image, usage, warnings, label)
+                page = item["page"]
+                found += [{**variant, "sheet": page.sheet_number, "page": page.page_number}
+                          for variant in _believable(measured, limits, warnings, label)]
+            others = ", ".join(label for _, label in named[MAX_MODEL_CALLS:])
+            if others:
+                warnings.append(f"Only one section is measured per check. Also showing the wall: {others}.")
     if not result["pages"]:
         warnings.append("No section or wall section of this set shows this wall type.")
+    if not found:
+        advice = f"No height could be tied to wall type {tag}. Pick one from the floor heights or read it on the drawing."
+        if _ambiguous_tag(tag):
+            advice += f" A bare \"{tag}\" is also a grid or detail bubble, so only a line such as WALL TYPE {tag} counts."
+        warnings.insert(0, advice)
     _adopt_tops(found)
     result["variants"] = _merge(found)
     return result
