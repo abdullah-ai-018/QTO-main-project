@@ -13,7 +13,8 @@ import re
 
 from app.core.config import settings
 from app.services.ai import llm, vision_providers as vp, wall_pipeline_providers as wp
-from app.services.ai.local_page_kind import PLAN_MAX_INCHES_PER_FOOT, SCALE_TEXT, has_printed_plan_scale, heading
+from app.services.ai.local_page_kind import (PLAN_MAX_INCHES_PER_FOOT, SAFETY_SHEET, SCALE_TEXT, has_printed_plan_scale,
+                                                heading)
 from app.services.documents.pdf_processing import printed_scales
 
 # The drawings of a page, as the model names them. These are plan views of walls (what drywall takeoff measures).
@@ -127,7 +128,8 @@ def classification_from_answer(answer: dict, lines: list[dict], page_number: int
                 for d in raw_drawings[:30] if isinstance(d, dict) and d.get("type") in DRAWING_TYPES]
     confidence = answer.get("confidence")
     confidence = max(0.0, min(1.0, float(confidence))) if isinstance(confidence, (int, float)) else 0.0
-    wall_plans = [d for d in drawings if d["type"] in WALL_PLAN_TYPES]
+    # An egress or life safety plan shows exit paths, not the walls to build, whatever type the model gave it.
+    wall_plans = [d for d in drawings if d["type"] in WALL_PLAN_TYPES and not SAFETY_SHEET.search(d["title"])]
     reason = _text(answer.get("reason"), 200) or "Read from the page text."
     if wall_plans:
         kind = "floor_plan"

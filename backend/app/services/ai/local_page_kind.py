@@ -20,7 +20,7 @@ PLAN_TITLE = re.compile(
     r"(?:\s+[A-Z0-9&/.-]+){0,3}\s+PLANS?\b")
 # A line that merely mentions a plan, or a plan of another trade, is not a wall plan title.
 NOT_A_PLAN = re.compile(r"\b(?:LIGHTING|REFLECTED|CEILING|SITE|AREA|ZONING|KEY\s+PLAN|KEY NOTES|LEGEND|SCHEDULE|"
-                        r"ROOF|FRAMING|STRUCTURAL|FOUNDATION|SLAB|SPRINKLER|SECURITY|CONDUIT|CABLING|HVAC|PIPING|"
+                        r"EGRESS|LIFE\s+SAFETY|ROOF|FRAMING|STRUCTURAL|FOUNDATION|SLAB|SPRINKLER|SECURITY|CONDUIT|CABLING|HVAC|PIPING|"
                         r"AIR\s+DISTRIBUTION|GRADING|LANDSCAP\w*|EROSION|UTILIT\w*|DRAINAGE|PLUMBING|ELECTRICAL|"
                         r"MECHANICAL|POWER|FIRE\s+ALARM|FIRE\s+PROTECTION|DIAGRAMS?|PHOTOS?)\b")
 # Words that make a line a sentence ("SHOWN IN ROOF PLAN", "SEE FLOOR PLAN"), not the title of a drawing.
@@ -45,7 +45,7 @@ NOT_A_TITLE = re.compile(r"^[A-Z]{1,2}-\d{3}|\b(?:REFER|SEE|NOTES?)\b|[():;,]")
 # A drawing title has its scale printed beside it: 1/8" = 1'-0", SCALE: ..., N.T.S., 1:100.
 SCALE_TEXT = re.compile(r"\bSCALE\b|\d\s*\"?\s*=\s*\d+\s*['’]|\bN\.?T\.?S\b|\bNOT\s+TO\s+SCALE\b|\b1\s*:\s*\d{2,4}\b", re.I)
 # Sheets of other trades: a plan on them is a mechanical, electrical, plumbing, structural or site plan.
-OTHER_TRADE_SHEET = re.compile(r"^(?:E|M|P|S|F|FA|FP|C|L|G|T|LP|EL|ME|PL|MP)[-.\s]?\d", re.I)
+OTHER_TRADE_SHEET = re.compile(r"^(?:E|M|P|S|F|FA|FP|C|L|G|T|LP|EL|ME|PL|MP|EG|LS)[-.\s]?\d", re.I)  # EG: egress, LS: life safety
 # The title block says the sheet is notes, details, sections, schedules ...: a "plan" named on it is a mention.
 NOT_A_PLAN_SHEET = re.compile(r"\b(?:NOTES?|DETAILS?|SECTIONS?|ELEVATIONS?|SCHEDULES?|SPECIFICATIONS?|ANALYSIS|DIAGRAMS?|"
                               r"LEGEND|INDEX|COVER|MATRIX|SYMBOLS|ABBREVIATIONS)\b", re.I)
@@ -69,6 +69,32 @@ def require_printed_scale(classification: dict, lines: list[dict]) -> dict:
             "reason": "No scale is printed on this page, so it cannot be measured as a floor plan.",
             "evidence": {**(classification.get("evidence") or {}), "printed_scale": False,
                          "was": "floor_plan", "was_decided_by": classification.get("model") or "page text"}}
+
+
+# A sheet whose title block names an egress or life safety drawing: its plans show exit paths, not the walls to be built.
+SAFETY_SHEET = re.compile(r"\b(?:EGRESS|LIFE\s+SAFETY)\b", re.I)
+
+
+def demote_non_wall_sheet(classification: dict, title: str | None) -> dict:
+    """The rule for every way a page can be classified: the sheet's own title says what its plans are.
+
+    - An egress or life safety sheet ("CELLAR TO ROOF EGRESS PLANS") is not a wall plan, whoever decided it.
+    - A sheet titled details, sections, elevations, notes or schedules, with no "plan" in the title, is not a floor plan
+      when only a model read it (a plan title with its scale printed beside it, found in the text, is stronger evidence).
+    The page keeps its wall-types flag (a legend may still be printed on it). Only the page kind changes."""
+    if classification.get("kind") != "floor_plan" or not title:
+        return classification
+    source = (classification.get("evidence") or {}).get("source")
+    if SAFETY_SHEET.search(title):
+        kind, why = "other", "an egress or life safety sheet"
+    elif source != "page_text" and NOT_A_PLAN_SHEET.search(title) and not re.search(r"\bPLANS?\b", title, re.I):
+        kind, why = "detail", "a sheet of details, sections, elevations, notes or schedules"
+    else:
+        return classification
+    return {**classification, "kind": kind,
+            "reason": f"The sheet title ({title.strip()[:60]}) says this is {why}, not a floor plan of walls.",
+            "evidence": {**(classification.get("evidence") or {}), "was": "floor_plan",
+                         "was_decided_by": classification.get("model") or "page text", "sheet_title": title.strip()[:80]}}
 
 
 def plan_title(text: str) -> bool:

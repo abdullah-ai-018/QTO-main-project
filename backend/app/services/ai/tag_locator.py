@@ -39,6 +39,10 @@ _SEPARATOR = r"[\s\-‑–—]*"
 # What may surround a numbered tag printed as a callout: "(3)", "#3", "TYPE 3", "WT 3".
 _NUMERIC_WRAP = re.compile(
     r"^(?:\(|\[|#|type\s+|wall\s+type\s+|wt\.?\s*|ptn\.?\s*)?\s*(\d{1,3}[a-z]?|[a-z])\s*(?:\)|\])?(?:\s*(?:typ\.?|typical))?$", re.I)
+# The heading of a list of keyed notes: "KEYNOTES", "KEY NOTES", "PLAN KEYNOTE LEGEND", "SHEET NOTES", "CODED NOTES".
+KEYNOTE_HEADING = re.compile(r"\b(?:KEY[\s-]?NOTES?|KEYED\s+(?:PLAN\s+)?NOTES?|CODED\s+NOTES?|(?:PLAN|SHEET)\s+NOTES)\b", re.I)
+KEYNOTE_ENTRY = re.compile(r"^\(?(\d{1,3})\)?(?:[.:)\-]?\s+(\S.*))?[.:)]?$")  # "3", "3.", "3  PROVIDE BLOCKING"
+KEYNOTE_GAP = 8.0  # the list ends at a blank run of more than this many heading heights
 # Words that make a tag a mention, not a callout: "SEE A1", "REFER TO 2A", "PER WT-3", "DETAIL 3".
 _MENTION_BEFORE = re.compile(r"\b(?:see|refer(?:\s+to)?|ref\.?|per|detail|det\.?|section|sheet|note|notes|no\.?|at|to|and|of)\s*$", re.I)
 
@@ -70,6 +74,41 @@ def _detail_bubble(box: Box, lines: list[dict]) -> bool:
                and abs((other["box"][0] + other["box"][2]) / 2 - center) <= 2.5 * height
                and (-0.3 * height <= other["box"][1] - box[3] <= 1.6 * height or -0.3 * height <= box[1] - other["box"][3] <= 1.6 * height)
                for other in lines)
+
+
+def _keynotes(lines: list[dict]) -> dict[str, str]:
+    """The numbers of the keynote lists printed on this sheet, with what each note says.
+
+    A plan that prints a "KEYNOTES" list marks its notes with the bare number (in a circle or hexagon, which the text
+    layer cannot show). The list is the numbered lines under such a heading, at its left edge, up to the first wide gap.
+    A "GENERAL NOTES" list is not one: it numbers sentences that the plan does not point to."""
+    usable = [line for line in lines if _valid_box(line.get("box")) and (line.get("text") or "").strip()]
+    notes: dict[str, str] = {}
+    for head in usable:
+        label = head["text"].strip()
+        if len(label) > 50 or not KEYNOTE_HEADING.search(label):
+            continue
+        x0, y0, x1, y1 = head["box"]
+        height = max(y1 - y0, 1)
+        left = x0 - max(4 * height, x1 - x0)  # a centred title can start well right of its numbers
+        column = sorted((line for line in usable if line is not head and left <= line["box"][0] <= x0 + 12 * height
+                         and line["box"][1] >= y1 - 0.5 * height), key=lambda line: line["box"][1])
+        bottom = y1
+        for line in column:
+            if line["box"][1] - bottom > KEYNOTE_GAP * height:
+                break
+            bottom = max(bottom, line["box"][3])
+            found = KEYNOTE_ENTRY.match(line["text"].strip())
+            if not found:
+                continue
+            box = line["box"]
+            beside = [other["text"].strip() for other in usable if other is not line
+                      and 0 <= other["box"][0] - box[2] <= 12 * height
+                      and abs(wp._center(other["box"])[1] - wp._center(box)[1]) <= 0.8 * height]
+            text = " ".join([found.group(2) or "", *beside]).strip()
+            if text:  # a number with nothing said about it is not a note
+                notes[found.group(1)] = text
+    return notes
 
 
 def _tag_pattern(tag: str) -> re.Pattern | None:
@@ -117,6 +156,7 @@ def _from_lines(lines: list[dict], tags: list[str], size: tuple[int, int], regio
     heights = [line["box"][3] - line["box"][1] for line in lines if _valid_box(line.get("box"))]
     normal = median(heights) if heights else 0  # the height of ordinary text on this page
     main, right = [], []
+    keynotes = _keynotes(lines) if any(wp.tag_key(tag).isdigit() for tag in tags) else {}
     for line in lines:
         text, box = line.get("text") or "", line.get("box")
         if not text.strip() or not _valid_box(box):
@@ -128,6 +168,10 @@ def _from_lines(lines: list[dict], tags: list[str], size: tuple[int, int], regio
             if numeric and _detail_bubble(box, lines):
                 excluded["detail_references"] = excluded.get("detail_references", 0) + 1
                 continue  # "1" over "A-302": a section or detail reference, not a wall tag
+            note = keynotes.get(wp.tag_key(tag)) if numeric else None
+            if note is not None and not wp.WALL_ROW_WORDS.search(note):
+                excluded["keynotes"] = excluded.get("keynotes", 0) + 1
+                continue  # this sheet's keynote list says what "3" in a circle means: a note, not wall type 3
             if len(wp.tag_key(tag)) == 1 and normal and box[3] - box[1] > GRID_LETTER_RATIO * normal:
                 excluded["grid_bubbles"] = excluded.get("grid_bubbles", 0) + 1
                 continue  # a lone letter in larger type than the text around it is a grid bubble, not a wall tag
@@ -159,6 +203,9 @@ def _from_lines(lines: list[dict], tags: list[str], size: tuple[int, int], regio
                                  "candidate_tag": tag,
                                  "mapping_reason": "The printed tag was found at this position on the floor plan."},
                 }
+                if note is not None:  # the note of that number talks about a wall: it may be the tag, an estimator looks
+                    item["requires_review"] = item["_force_review"] = True
+                    item["evidence"]["note"] = f"The sheet's keynote list also has a note {tag}: {note[:120]}"
                 (right if center[0] > RIGHT_COLUMN * size[0] else main).append(item)
     # The right-hand column holds the notes, legends and title block: a tag printed there is not a wall on the plan.
     excluded["right_column"] += len(right)

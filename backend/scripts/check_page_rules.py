@@ -23,7 +23,7 @@ import fitz  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from app.services.ai import wall_pipeline_providers as wp  # noqa: E402
-from app.services.ai.local_page_kind import classify_page_from_text  # noqa: E402
+from app.services.ai.local_page_kind import classify_page_from_text, demote_non_wall_sheet  # noqa: E402
 from app.services.documents.pdf_processing import guess_sheet_info  # noqa: E402
 from app.services.documents.search import page_lines  # noqa: E402
 
@@ -52,6 +52,7 @@ def main() -> None:
             number, title = guess_sheet_info(page)
             lines = page_lines(page, DPI)
             outcome = classify_page_from_text(lines, number or None, title or None)
+            outcome = demote_non_wall_sheet(outcome, title or None) if outcome else None  # as the workflow does
             kind = outcome["kind"] if outcome else "Jev"
             types = []
             if outcome and outcome["has_wall_types"]:

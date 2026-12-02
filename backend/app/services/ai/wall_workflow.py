@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models import AiRun, PlanFile, Project, Sheet, User, WallInstance, WallPage, WallTypeColor
 from app.services.ai import llm, page_analysis
-from app.services.ai.local_page_kind import classify_page_from_text, require_printed_scale
+from app.services.ai.local_page_kind import classify_page_from_text, demote_non_wall_sheet, require_printed_scale
 from app.services.ai.pricing import estimate_cost
 from app.services.ai.wall_pipeline_providers import same_detection_box, tag_key
 from app.services.documents import ocr_fallback
@@ -419,6 +419,7 @@ def _catalog_job(run: AiRun, db: Session) -> None:
                         raise answer
                     outcome, usage = answer
                 outcome = require_printed_scale(outcome, lines_of[sheet.id])  # no printed scale: not a floor plan
+                outcome = demote_non_wall_sheet(outcome, sheet.title)  # an egress sheet or a details sheet is not one either
                 page.classification = {**outcome, "model": usage.get("model"), "processed_at": now().isoformat()}
                 if outcome["kind"] == FLOOR_PLAN:
                     db.refresh(sheet, with_for_update=True)
@@ -538,12 +539,50 @@ def _detect(run: AiRun, db: Session, sheet: Sheet, page: WallPage, image: Image.
     _apply_detections(run, db, sheet, page, detections, usage)
 
 
+STALE = "stale_on_rescan"
+DEFINITION_FIELDS = ("description", "material", "thickness", "assembly", "category")
+
+
+def _untouched(wall: WallInstance) -> bool:
+    """A mark no person has decided anything about: the app may refresh or retire it on a rescan."""
+    return (wall.review_status == "pending" and not wall.review_type
+            and not any(event.get("user_id") for event in wall.history or []))
+
+
+def _retired(wall: WallInstance) -> bool:
+    """A mark a rescan retired (not one the estimator removed)."""
+    return wall.review_status == "removed" and bool(wall.history) and wall.history[-1].get("action") == STALE
+
+
+def _retire_stale(walls: list[WallInstance], found: set[int], by_tag: dict, usage: dict) -> None:
+    """After a rescan, marks the plan no longer supports are retired: the tag left the wall-type list, or a callout read
+    from the page text is not read any more. Nothing is retired when the search was incomplete or there is no wall-type
+    list to compare with, and a mark a person reviewed is never touched."""
+    coverage = usage.get("coverage") or {}
+    if not by_tag or coverage.get("verification_warning") or coverage.get("search_warning"):
+        return
+    for wall in walls:
+        if id(wall) in found or not _untouched(wall):
+            continue
+        tag = (wall.wall_type or {}).get("tag") or wall.detection.get("tag")
+        listed = tag_key(tag) in by_tag
+        # A mark the model boxed on the picture may simply be missed on a second look, so it goes only with its tag.
+        from_text = (wall.detection.get("evidence") or {}).get("source") in ("text", "ocr")
+        if listed and not from_text:
+            continue
+        add_event(wall, None, STALE, tag=tag, reason="The tag is no longer on the wall-type list." if not listed
+                  else "The rescan did not read this callout again.", previous_verification=wall.verification)
+        wall.review_status = "removed"
+
+
 def _apply_detections(run: AiRun, db: Session, sheet: Sheet, page: WallPage, detections: list, usage: dict) -> None:
     types = catalog(db, sheet)
     if len(detections) > settings.wall_check_max_walls:
         raise llm.AIError(f"This floor plan exceeds the configured {settings.wall_check_max_walls}-wall limit.")
     by_tag = {tag_key(entry["tag"]): entry for entry in types}
+    rescan = bool((run.result or {}).get("rescan"))
     existing = db.query(WallInstance).filter_by(sheet_id=sheet.id).all()
+    before, found = list(existing), set()
     position = max((wall.position for wall in existing), default=-1) + 1
     for detection in detections:
         match = by_tag.get(tag_key(detection.get("tag")))
@@ -555,20 +594,33 @@ def _apply_detections(run: AiRun, db: Session, sheet: Sheet, page: WallPage, det
             not match or not wall.wall_type or tag_key(wall.wall_type["tag"]) == tag_key(match["tag"])
         ) and same_detection_box(wall.detection.get("detection_box"), payload["detection_box"])), None)
         if previous:
+            found.add(id(previous))
+            if rescan and _retired(previous):  # read again: the mark comes back
+                add_event(previous, None, "restored_on_rescan")
+                previous.review_status = "pending"
             if match and not previous.wall_type and not previous.review_type and previous.review_status == "pending":
                 previous.wall_type = match
                 previous.detection = {**previous.detection, "rescan_evidence": payload}
                 add_event(previous, None, "tag_matched_on_rescan", tag=match["tag"],
                           previous_verification=previous.verification)
                 previous.verification = None
+            elif rescan and match and previous.wall_type and _untouched(previous) and any(
+                    previous.wall_type.get(key) != match.get(key) for key in DEFINITION_FIELDS):
+                # The legend was read again and says something else about this wall type: take the new definition.
+                add_event(previous, None, "definition_updated_on_rescan", tag=match["tag"],
+                          previous_type=previous.wall_type, previous_verification=previous.verification)
+                previous.wall_type = match
+                previous.verification = None
             continue
         wall = WallInstance(sheet_id=sheet.id, position=position, wall_type=match, detection=payload)
         db.add(wall)
         existing.append(wall)
+        found.add(id(wall))
         position += 1
     page.detected_at, page.detection_model = now(), usage.get("model")
     page.detection_coverage = usage.get("coverage")
-    if (run.result or {}).get("rescan"):
+    if rescan:
+        _retire_stale(before, found, by_tag, usage)
         run.result = {**run.result, "rescan_complete": True}
     db.commit()
 
@@ -781,6 +833,7 @@ def _floor_job(run: AiRun, db: Session) -> None:
             page.red_ready_at = now()
         _stage(db, run, "red_detection")
         walls = db.query(WallInstance).filter_by(sheet_id=sheet.id).order_by(WallInstance.position).all()
+        walls = [wall for wall in walls if not _retired(wall)]  # no annotation or check is paid for a retired mark
         if run.kind == REVERIFY:
             walls = [wall for wall in walls if wall.id == (run.result or {}).get("wall_id")]
             if not walls or not walls[0].annotation:

@@ -523,6 +523,7 @@ def _all_legend_candidates(lines: list[dict]) -> list[dict]:
 OTHER_SCHEDULE = re.compile(r"\b(?:DOOR|WINDOW|HARDWARE|ACCESS\s+PANEL|FINISH|FIXTURE|LIGHTING|PLUMBING|TOILET|LOUVER|EQUIPMENT|"
                             r"FURNITURE|CEILING|ROOM)S?\b[\w\s&/-]{0,25}\b(?:SCHEDULE|LEGEND|KEY)S?\b", re.I)
 SCHEDULE_REACH = 120.0  # a schedule's rows sit within this many heading heights to the right of its heading's left edge
+SCHEDULE_LEFT = 1.5     # ... and up to this many heading widths to the left of it (a centred title over a wider table)
 
 
 def _under_other_schedule(item: dict, lines: list[dict]) -> bool:
@@ -537,12 +538,40 @@ def _under_other_schedule(item: dict, lines: list[dict]) -> bool:
         if len(label) > 50 or not (OTHER_SCHEDULE.search(label) or TYPE_HEADING.search(label)) or LEGEND_TAG.match(label):
             continue
         box = line["box"]
-        if box[3] <= first[1] + 0.5 * height and box[0] - 5 * height <= first[0] <= box[0] + SCHEDULE_REACH * max(box[3] - box[1], 1):
+        # A schedule's title is usually centred over its table, so the first column (the tag) can start well left of
+        # the title: allow the rows to begin up to one and a half title widths to its left.
+        left = max(5 * height, SCHEDULE_LEFT * (box[2] - box[0]))
+        if box[3] <= first[1] + 0.5 * height and box[0] - left <= first[0] <= box[0] + SCHEDULE_REACH * max(box[3] - box[1], 1):
             # The heading whose left edge is nearest to the row's own, then the nearest one above it.
             key = (round(abs(first[0] - box[0]) / (10 * height)), -box[3])
             if best is None or key < best[0]:
                 best = (key, bool(OTHER_SCHEDULE.search(label)))
     return bool(best and best[1])
+
+
+# The caption printed beside each sample symbol of a symbols legend: "SECTION NUMBER", "DOOR MARK", "FINISH NUMBER".
+SYMBOL_CAPTION = re.compile(r"^(?:SECTION|DETAIL|FINISH|ROOM|DOOR|WINDOW|GRID|ELEVATION|REVISION|EQUIPMENT|KEYNOTE|PARTITION|"
+                            r"WALL|CEILING|FIXTURE|MATERIAL|SHEET|COLUMN)\s+(?:NUMBER|MARK|SYMBOL|TAG|KEY|DESIGNATION|CALLOUT|BUBBLE)$",
+                            re.I)
+SYMBOL_CAPTIONS = 3     # a page is a symbols legend when it prints this many such captions
+CAPTION_REACH = 14.0    # a sample symbol sits within this many text heights (sideways) of its caption
+CAPTION_BAND = 4.0      # ... and within this many text heights above or below it
+
+
+def _symbol_captions(lines: list[dict]) -> list[dict]:
+    """The captions of a symbols legend, or [] when the page prints fewer than SYMBOL_CAPTIONS of them."""
+    found = [line for line in lines if len(line["text"].strip()) <= 30 and SYMBOL_CAPTION.match(" ".join(line["text"].split()))]
+    return found if len({" ".join(line["text"].upper().split()) for line in found}) >= SYMBOL_CAPTIONS else []
+
+
+def _symbol_sample(item: dict, captions: list[dict]) -> bool:
+    """Is this lone tag a sample symbol in a symbols legend (its caption stands beside it)? A tag followed by a
+    description is a row of a legend; one that only has a caption next to it shows what the symbol looks like."""
+    box = item["lines"][0]["box"]
+    height = max(box[3] - box[1], 1)
+    cy = _center(box)[1]
+    return any(0 <= cap["box"][0] - box[2] <= CAPTION_REACH * height and abs(_center(cap["box"])[1] - cy) <= CAPTION_BAND * height
+               for cap in captions)
 
 
 def wall_evidence(text: str) -> bool:
@@ -567,6 +596,7 @@ def extract_wall_types(image: Image.Image, lines: list[dict], page_number: int, 
             total["extraction_warning"] = "No wall tag rows could be read from this information page."
         return [], total
     headings = [line for line in lines if len(line["text"].strip()) <= 40 and TYPE_HEADING.search(line["text"])]
+    captions = _symbol_captions(lines)
     result = []
     for item in candidates:
         text = item["text"]
@@ -589,6 +619,8 @@ def extract_wall_types(image: Image.Image, lines: list[dict], page_number: int, 
             alone = re.sub(r"[\s.\-]", "", text).upper() == re.sub(r"[\s.\-]", "", item["tag"]).upper()
             if specified_only or not alone or not PLAIN_TAG.match(item["tag"].strip()) or not near:
                 continue
+            if _symbol_sample(item, captions):
+                continue  # "P-1" beside "FINISH NUMBER", "1a" beside "PARTITION KEY": a sample symbol of a symbol legend
         materials = list(dict.fromkeys(match.group() for match in MATERIAL.finditer(text)))
         thickness, assembly = THICKNESS.search(text), ASSEMBLY.search(text)
         # "2 HOUR RATED PARTITION" is a real specification even though it names no board or stud.

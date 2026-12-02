@@ -113,7 +113,9 @@ def rescan_workflow(sheet_id: str, db: Session = Depends(get_db), user: User = D
     sheet = _lock_sheet(db, sheet)
     _catalog_ready(db, sheet)
     prior = workflow.latest_run(db, sheet_id=sheet.id)
-    if not prior or prior.status != "done" or not db.get(WallPage, sheet.id).detected_at:
+    # Only a run that is going on blocks a rescan. A plan with no sheet run yet (its tags were marked while the PDF was
+    # processed), or one whose run failed or waits for a scale, can simply be searched again.
+    if prior and prior.status in workflow.ACTIVE:
         raise HTTPException(409, "Finish the current wall run before rescanning this page.")
     if not workflow.scale_verified(sheet):
         raise HTTPException(409, "Verify this page's scale before rescanning.")

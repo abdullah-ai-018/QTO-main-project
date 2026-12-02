@@ -20,6 +20,14 @@ upload ─► check ─► render pages ─► save page text ─► classify pa
 | 9 | Scale | `scale_verification.py` | The plan's printed scale is read and verified automatically; the scale under an enlarged plan counts as a plan scale, the scale under a detail or elevation does not. Scales larger than 1" = 1'-0" (details, misread text) are ignored; a sheet with two real plan scales is left for the estimator |
 | 10 | Meaning search | `context/semantic.py` | Each page's text is cut into ~700-character chunks and embedded (Gemini Embedding 2, 768 numbers) for the chatbot. About 3 US cents for a 34-page set |
 
+A page is not a floor plan when its sheet title names an egress or life safety drawing, or (when only a model read it)
+details, sections or schedules with no "plan" in the title. A bare number that the same sheet's keynote list describes
+is not marked as a wall tag; if that note is about a wall, the mark is kept for review.
+
+A rescan of a floor plan retires the marks nobody has reviewed whose tag left the wall-type list or that the page text
+no longer shows (they stay in the history and come back if read again), and takes a changed legend definition. Nothing
+is retired when the search was incomplete.
+
 Stages 6 to 9 run once per PDF for the whole project, not per user. While they run, the project page shows the
 progress; a teammate who did not upload sees a slim notice.
 

@@ -185,6 +185,9 @@ def test_uploaded_pdf_workflow_resumes_and_preserves_detection_and_review(monkey
 
         other = f"/sheets/{second_floor['sheet_id']}"
         assert not client.get(other + "/wall-workflow").json()["scale_verified"]
+        # Its tags were marked with the PDF and it has no sheet run yet: a rescan is not refused for that, only the scale.
+        early = client.post(other + "/wall-workflow/rescan")
+        assert early.status_code == 409 and "scale" in early.json()["detail"]
         paused = client.post(other + "/wall-workflow").json()
         assert paused["status"] == "waiting_scale"
         assert paused["stage"] == "scale_verification" and not paused["red_ready"] and paused["walls"] == []
