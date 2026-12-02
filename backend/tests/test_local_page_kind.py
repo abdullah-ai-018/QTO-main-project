@@ -1,4 +1,7 @@
-from app.services.ai.local_page_kind import classify_page_from_text
+import pytest
+
+from app.services.ai.local_page_kind import classify_page_from_text, demote_non_wall_sheet
+from app.services.ai.page_analysis import classification_from_answer
 
 
 def _lines(*texts):
@@ -118,3 +121,34 @@ def test_a_notes_or_symbols_sheet_without_a_wall_types_heading_is_left_to_the_mo
     rows = ["1A 5/8\" GYPSUM BOARD SYMBOL", "2B 5/8\" GYPSUM BOARD SYMBOL", "3C 1/2\" GYPSUM BOARD SYMBOL", "ABBREVIATIONS"]
     assert classify_page_from_text(_lines("GENERAL NOTES", *rows), "G-100", "GENERAL NOTES, SYMBOLS") is None
     assert classify_page_from_text(_lines("PARTITION TYPES", *rows), "G-100", "GENERAL NOTES")["has_wall_types"] is True
+
+
+def test_an_egress_or_life_safety_plan_is_not_a_floor_plan_by_its_text():
+    """Real failure: "CELLAR TO ROOF EGRESS PLANS" (sheet EG-100) was marked as a floor plan and searched for tags."""
+    rows = _lines("CELLAR FLOOR EGRESS PLAN", SCALE, "FIRST FLOOR EGRESS PLAN", "GRAPHIC SCALE", "A")
+    assert classify_page_from_text(rows, "EG-100", "CELLAR TO ROOF EGRESS PLANS") is None
+    assert classify_page_from_text(_lines("FIRST FLOOR LIFE SAFETY PLAN", SCALE, "A", "B", "C"), "LS-101") is None
+    assert classify_page_from_text(_lines("FIRST FLOOR PLAN", SCALE, "A", "B", "C"), number="EG-100") is None
+
+
+@pytest.mark.parametrize("title,kind", [
+    ("CELLAR TO ROOF EGRESS PLANS", "other"), ("LIFE SAFETY PLAN", "other"),
+    ("=WATERPROOFING DETAIL @ BATHROOM", "detail"), ("ELEVATOR DETAILS, NOTES & SPECS", "detail"), ("DETAILS", "detail"),
+    ("BUILDING SECTIONS A & B", "detail"), ("ENLARGED PLANS & ELEVATIONS", "floor_plan"), ("PLAN DETAILS", "floor_plan"),
+    ("PROPOSED FIRST FLOOR PLAN", "floor_plan"), ("616 HARTMAN LANE", "floor_plan"), (None, "floor_plan")])
+def test_the_sheet_title_overrules_a_model_that_calls_a_page_a_floor_plan(title, kind):
+    model = {"kind": "floor_plan", "has_wall_types": True, "confidence": .9, "evidence": {"source": "gemini_text"}}
+    result = demote_non_wall_sheet(model, title)
+    assert result["kind"] == kind and result["has_wall_types"] is True
+
+
+def test_a_printed_plan_title_in_the_text_outweighs_a_details_sheet_title():
+    text_rules = {"kind": "floor_plan", "has_wall_types": False, "evidence": {"source": "page_text"}}
+    assert demote_non_wall_sheet(text_rules, "DETAILS")["kind"] == "floor_plan"
+    assert demote_non_wall_sheet(text_rules, "EGRESS PLANS")["kind"] == "other"
+
+
+def test_an_egress_drawing_the_model_calls_a_floor_plan_is_not_a_wall_plan():
+    answer = {"page_kind": "floor_plan", "has_wall_types": False, "confidence": .9, "reason": "plans", "floor": "",
+              "drawings": [{"title": "FIRST FLOOR EGRESS PLAN", "scale": "", "type": "floor_plan"}]}
+    assert classification_from_answer(answer, _lines("A", SCALE), 1)["kind"] == "other"

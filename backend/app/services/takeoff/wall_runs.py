@@ -26,12 +26,21 @@ NO_BOARD = ("masonry (CMU) wall", "concrete wall")
 
 
 # What a legend says about how high a wall type goes. Read only from the printed words; no phrase, no hint.
-_DECK = re.compile(r"\b(?:to|up\s+to|extend(?:s|ed|ing)?(?:\s+wall)?\s+to|through\s+to)\s+(?:the\s+)?"
-                   r"(?:(?:underside|bottom|u/s)\s+of\s+)?(?:(?:roof|floor|structural|structure)\s+)?(?:deck|structure)\b"
-                   r"|\bunderside\s+of\s+(?:roof\s+|floor\s+)?(?:deck|structure)\b|\bto\s+structure\s+above\b"
-                   r"|\bfull[\s-]+height\b|\bdeck\s+to\s+deck\b", re.I)
+_UNDERSIDE = r"(?:(?:underside|bottom|u/s)\s+of\s+(?:the\s+)?)"
+_DECK = re.compile(rf"\b(?:to|up\s+to|extend(?:s|ed|ing)?(?:\s+wall)?\s+to|through\s+to)\s+(?:the\s+)?"
+                   rf"{_UNDERSIDE}?(?:(?:roof|floor|structural|structure)\s+)?(?:deck|structure|joists?|trusses)\b"
+                   rf"|\b(?:to|up\s+to|extend(?:s|ed|ing)?(?:\s+wall)?\s+to)\s+(?:the\s+)?(?:roof|floor|slab)\s+above\b"
+                   rf"|\b{_UNDERSIDE}(?:roof\s+|floor\s+|structural\s+)?(?:deck|structure|slab|framing|joists?|trusses|(?:roof|floor|slab)\s+above)\b"
+                   r"|\bto\s+structure\s+above\b"
+                   r"|\bfull[\s-]+(?:height|ht)\b|\bdeck\s+to\s+deck\b", re.I)
+# "CERAMIC TILE FULL HEIGHT", "FULL HEIGHT GLASS": the height of a finish or a fitting, not of the wall.
+_FINISH_HEIGHT = re.compile(r"\b(?:tile|wainscot|backsplash|mirrors?|casework|cabinets?|doors?|glass|glazing|storefront|frp)\b"
+                            r"[\s,]+(?:to\s+|at\s+)?full[\s-]+(?:height|ht)\b"
+                            r"|\bfull[\s-]+(?:height|ht)\s+(?:tile|wainscot|backsplash|mirrors?|casework|cabinets?|doors?|glass|"
+                            r"glazing|storefront|frp)\b", re.I)
 _PARTIAL = re.compile(r"\b\d{1,2}\s*(?:'|ft|feet)\s*-?\s*(?:\d{1,2}\s*(?:\"|in)?)?\s*(?:high|tall|ht)\b"
-                      r"|\bhalf[\s-]+(?:height\s+)?wall\b|\bknee[\s-]+wall\b|\bpony\s+wall\b", re.I)
+                      r"|\bhalf[\s-]+(?:height\s+)?wall\b|\bknee[\s-]+wall\b|\bpony\s+wall\b|\bpartial[\s-]+(?:height|ht)\b"
+                      r"|\b(?:low|stub)[\s-]+wall\b", re.I)
 _CEILING = re.compile(r"\b(?:to|up\s+to|extend(?:s|ed|ing)?(?:\s+wall)?\s+to)\s+(?:the\s+)?(?:finished\s+|suspended\s+)?ceiling\b"
                       r"|\babove\s+(?:the\s+)?(?:finished\s+|suspended\s+|acoustic(?:al)?\s+)?ceiling\b", re.I)
 
@@ -40,10 +49,13 @@ def height_hint(text: str | None) -> str | None:
     """What a wall type's legend says about its height: "deck" (to the deck or structure above, full height),
     "partial" (a stated low height such as 4'-0" high, a half or knee wall), "ceiling" (only when it says to the
     ceiling), or None when it says nothing. It only pre-selects a chip; the estimator still confirms."""
-    text = " ".join(str(text or "").split())
-    if _DECK.search(text):
+    text = _FINISH_HEIGHT.sub(" ", " ".join(str(text or "").split()))
+    deck, partial = bool(_DECK.search(text)), bool(_PARTIAL.search(text))
+    if deck and partial:
+        return None  # "KNEE WALL ... EXTEND TO DECK": the legend says both, the estimator decides
+    if deck:
         return "deck"
-    if _PARTIAL.search(text):
+    if partial:
         return "partial"
     if _CEILING.search(text):
         return "ceiling"

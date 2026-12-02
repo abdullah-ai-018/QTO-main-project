@@ -12,7 +12,7 @@ from collections import defaultdict
 from sqlalchemy.orm import Session
 
 from app.models import Classification, Sheet, TakeoffItem
-from app.services.takeoff.materials import second_face, summarize
+from app.services.takeoff.materials import second_face, summarize, valid_parts
 
 # Words that show a question is about the traced walls, so their block goes first.
 TRACE_WORDS = re.compile(
@@ -81,17 +81,25 @@ def traced_evidence(db: Session, project_id: str, question_text: str = "") -> di
                           for sid, (count, feet) in sorted(floors.items(), key=lambda kv: sheets[kv[0]].page_index))
         line = [f"Wall type {cond.tag}: {row['item_count']} traced {'run' if row['item_count'] == 1 else 'runs'}, "
                 f"{_num(row['quantity'])} ft in all, {_num(row['wall_sqft'], 0)} sq ft of wall"]
-        # Each wall's own height: where it goes (to the floor above, to the deck, to the ceiling) and how many runs.
-        heights: dict[str, int] = defaultdict(int)
+        # Each wall's own height: where it goes (to the floor above, to the deck, to the ceiling) and how many runs. A wall
+        # split into parts reports its area-weighted height and each part, so the assistant repeats printed numbers.
+        kinds: dict[str, int] = defaultdict(int)
         for i in mine:
             ev = i.evidence or {}
+            split = valid_parts(ev)
+            if split:
+                weighted = sum(p["share"] * p["height_ft"] for p in split)
+                each = " + ".join(f"{_num((i.quantity or 0.0) * p['share'])} ft at {_num(p['height_ft'], 2)} ft"
+                                  + (f" ({p['height_label']})" if p["height_label"] else "") for p in split)
+                kinds[f"{_num(weighted, 2)} ft area-weighted, in {len(split)} parts: {each}"] += 1
+                continue
             feet = ev.get("height_ft") or row["height_ft"]
             name = ev.get("height_label") or ""
             if feet:
-                heights[f"{_num(float(feet), 2)} ft" + (f" ({name})" if name else "")] += 1
-        if heights:
+                kinds[f"{_num(float(feet), 2)} ft" + (f" ({name})" if name else "")] += 1
+        if kinds:
             line.append("Wall heights: " + "; ".join(f"{text} on {n} {'run' if n == 1 else 'runs'}"
-                                                       for text, n in heights.items()))
+                                                       for text, n in kinds.items()))
         line[-1] += "."
         line.append(f"By floor: {where}.")
         undecided = cond.is_drywall is None and not cond.build and not any((i.evidence or {}).get("build") for i in mine)

@@ -246,6 +246,39 @@ def test_rows_under_an_access_panel_or_toilet_partition_schedule_are_not_wall_ty
     assert run(lines) == {"A1"}
 
 
+def test_a_schedule_row_left_of_a_centred_schedule_title_is_still_that_schedules_row():
+    """Real failure: the title "TOILET PARTITION SCHEDULE" is centred over its table, so "TP-1 PARTITIONS BRADLEY"
+    starts a whole title width to the left of it and became a wall type."""
+    lines = [text("PARTITION TYPES", 2600, 100, BIG_H, 300),
+             text("A1", 2600, 160, 30, 28), text("1 HOUR RATED PARTITION", 2700, 160), text("5/8\" TYPE X GWB EACH SIDE", 2700, 186),
+             text("TOILET ACCESSORY SCHEDULE", 738, 240, BIG_H, 415),
+             text("TOILET PARTITION SCHEDULE", 751, 1529, BIG_H, 390),
+             text("TP-1", 352, 1660, TEXT_H, 44), text("PARTITIONS", 546, 1660), text("BRADLEY", 900, 1660)]
+    assert run(lines) == {"A1"}
+
+
+def test_a_wall_legend_row_left_of_another_schedules_title_is_kept_under_its_own_heading():
+    lines = [text("WALL TYPES", 100, 100, BIG_H, 200),
+             text("WT-1", 100, 600, TEXT_H, 44), text("1 HOUR RATED PARTITION", 300, 600),
+             text("DOOR SCHEDULE", 450, 400, BIG_H, 300)]
+    assert run(lines) == {"WT-1"}
+
+
+def test_a_sample_symbol_of_a_symbol_legend_is_not_a_wall_type():
+    """Real failure: a cover sheet's symbol key shows "P-1" beside FINISH NUMBER and "1a" beside PARTITION KEY, and
+    both became wall types because a "PARTITION TYPES" heading is on the same sheet."""
+    samples = [text("SECTION NUMBER", 4140, 240), text("DOOR MARK", 4160, 660),
+               text("P-1", 4434, 297, 19, 27), text("FINISH NUMBER", 4657, 243),
+               text("1a", 4497, 640, 19, 20), text("PARTITION KEY", 4674, 658),
+               text("PARTITION TYPES", 4538, 769, 19, 158)]
+    assert run(samples) == set()
+
+
+def test_a_lone_tag_near_a_types_heading_on_an_ordinary_sheet_is_still_kept():
+    lines = [text("PARTITION TYPES", 100, 40, BIG_H, 300), text("2A", 100, 160, 30, 30), text("PARTITION KEY", 300, 160)]
+    assert run(lines) == {"2A"}  # one caption alone does not make a symbol legend
+
+
 def test_a_row_of_a_wall_legend_below_another_schedule_heading_is_kept_when_it_prints_a_wall():
     lines = [text("DOOR SCHEDULE", 100, 100, BIG_H, 300),
              text("WT-1", 100, 600, TEXT_H, 44), text("5/8\" GWB EACH SIDE OF 3-5/8\" METAL STUDS", 300, 600)]

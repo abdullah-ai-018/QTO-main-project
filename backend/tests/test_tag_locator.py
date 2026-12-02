@@ -222,3 +222,40 @@ def test_a_number_over_a_sheet_number_is_a_detail_bubble_not_a_wall_tag(monkeypa
     found, usage = tl.locate_tags(IMAGE, lines, [{"tag": "1"}], "text")
     assert [item["evidence"]["line_box"][0] for item in found] == [500]  # the second is far from its sheet number
     assert usage["coverage"]["excluded"]["detail_references"] == 1
+
+
+def _keynote_sheet(*plan):
+    """A plan that prints a keynote list in its notes column, then bare numbers on the drawing."""
+    return [line("PLAN KEYNOTE LEGEND", 820, 40, 140), line("1", 820, 60, 8), line("PATCH EXISTING SLAB", 840, 60, 120),
+            line("2  PROVIDE WOOD BLOCKING", 820, 80, 150), line("3", 820, 100, 8),
+            line("EXISTING MASONRY WALL TO REMAIN", 840, 100, 150), *plan]
+
+
+def test_a_number_named_in_the_sheets_keynote_list_is_not_marked_as_a_wall_tag(monkeypatch):
+    """A keynote number in a circle or hexagon is only a bare number in the text layer: the list says what it is."""
+    monkeypatch.setattr(vp, "ask_jev", jev(.9))
+    lines = _keynote_sheet(line("1", 200, 200, 10), line("2", 300, 300, 10), line("4", 400, 400, 10))
+    found, usage = tl.locate_tags(IMAGE, lines, [{"tag": "1"}, {"tag": "2"}, {"tag": "4"}], "text")
+    assert [item["tag"] for item in found] == ["4"]  # 4 is not in the list, so it can be a wall tag
+    assert usage["coverage"]["excluded"]["keynotes"] >= 2
+
+
+def test_a_keynote_number_whose_note_is_about_a_wall_is_kept_for_review(monkeypatch):
+    monkeypatch.setattr(vp, "ask_jev", jev(.99))
+    found, _ = tl.locate_tags(IMAGE, _keynote_sheet(line("3", 200, 200, 10)), [{"tag": "3"}], "text")
+    on_plan = [item for item in found if item["evidence"]["line_box"][0] == 200]
+    assert on_plan and on_plan[0]["requires_review"] and "keynote" in on_plan[0]["evidence"]["note"]
+
+
+@pytest.mark.parametrize("heading", ["GENERAL NOTES", "WALL TYPES", "NOTES"])
+def test_other_numbered_lists_do_not_hide_numbered_wall_tags(monkeypatch, heading):
+    monkeypatch.setattr(vp, "ask_jev", jev(.9))
+    lines = [line(heading, 820, 40, 100), line("1  VERIFY ALL DIMENSIONS IN FIELD", 820, 60, 150), line("1", 200, 200, 10)]
+    found, _ = tl.locate_tags(IMAGE, lines, [{"tag": "1"}], "text")
+    assert [item["evidence"]["line_box"][0] for item in found] == [200]
+
+
+def test_a_keynote_list_does_not_touch_lettered_tags(monkeypatch):
+    monkeypatch.setattr(vp, "ask_jev", jev(.9))
+    found, usage = tl.locate_tags(IMAGE, _keynote_sheet(line("1C", 200, 200, 20)), CATALOG, "text")
+    assert [item["tag"] for item in found] == ["1C"] and "keynotes" not in usage["coverage"]["excluded"]

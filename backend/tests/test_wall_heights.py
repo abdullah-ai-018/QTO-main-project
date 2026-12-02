@@ -110,6 +110,19 @@ def test_a_wall_can_be_traced_with_parts_and_the_legend_hint_is_offered(api):  #
     assert all("height_hint" in tag for tag in tags)
 
 
+def test_the_assistant_reports_the_area_weighted_height_and_the_parts(api):  # noqa: F811
+    from app.services.ai.assistant_traced import traced_evidence
+
+    client, sessions = api
+    item = _traced(client)                                                # 10 ft traced
+    assert _put(client, item, [_part(0.4, 4, "Partial"), _part(0.6, 10, "Deck")]).status_code == 200
+    with sessions() as db:
+        text = traced_evidence(db, "p", "how high are the 2A walls")["text"]
+    # 40% at 4 ft and 60% at 10 ft is 7.6 ft over the whole wall: 76 sq ft, not the floor's 10 ft.
+    assert "Wall heights: 7.6 ft area-weighted, in 2 parts: 4 ft at 4 ft (Partial) + 6 ft at 10 ft (Deck) on 1 run." in text
+    assert "76 sq ft of wall" in text
+
+
 # ---------------------------------------------------------------- the legend height hint
 
 
@@ -118,6 +131,13 @@ def test_a_wall_can_be_traced_with_parts_and_the_legend_hint_is_offered(api):  #
     ("UP TO DECK", "deck"), ("WALL TO STRUCTURE ABOVE", "deck"), ("PARTITION TO CEILING", "ceiling"),
     ("EXTEND 6\" ABOVE CEILING", "ceiling"), ("4'-0\" HIGH PARTITION WALL", "partial"), ("HALF WALL", "partial"),
     ("KNEE WALL", "partial"), ("2 HOUR RATED PARTITION", None), ("ACOUSTICAL CEILING TILE", None),
-    ("3-5/8\" STUDS 16\" OC", None), (None, None), ("", None)])
+    ("3-5/8\" STUDS 16\" OC", None), (None, None), ("", None),
+    ("EXTEND TO DECK ABOVE", "deck"), ("TO STRUCTURE", "deck"), ("U.N.O. FULL HEIGHT", "deck"),
+    ("TO UNDERSIDE OF ROOF DECK", "deck"), ("ABOVE CEILING TO DECK", "deck"), ("SHAFT WALL FULL HEIGHT", "deck"),
+    ("EXTEND TO U/S OF THE FLOOR ABOVE", "deck"), ("UP TO UNDERSIDE OF SLAB ABOVE", "deck"), ("TO ROOF JOISTS", "deck"),
+    ("PARTIAL HEIGHT", "partial"), ("PARTIAL HT. PARTITION", "partial"), ("LOW WALL", "partial"),
+    # negatives: a finish or a fitting that is full height, a deck or slab that is not a height, and a legend that says both
+    ("CERAMIC TILE FULL HEIGHT", None), ("FULL HEIGHT GLASS", None), ("METAL DECK", None), ("SLAB ON GRADE", None),
+    ("STRUCTURE ABOVE", None), ("PARTIAL HEIGHT CERAMIC TILE", "partial"), ("KNEE WALL, EXTEND TO DECK", None)])
 def test_the_legend_height_hint(text, hint):
     assert wall_runs.height_hint(text) == hint
