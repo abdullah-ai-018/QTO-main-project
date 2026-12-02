@@ -100,7 +100,7 @@ def wall_section(world, title="WALL SECTIONS", extra=(), number="A-300"):
 def test_building_section_level_marks_give_computed_variants_and_the_printed_clear_height_joins_one(world):
     clear = {"kind": "clear_height", "value": "8'-0\"", "box": [700, 500, 730, 560],
              "metadata": {"room": "OFFICE"}}
-    world.page("A-210", "BUILDING SECTIONS", A210, entities=[clear])
+    world.page("A-210", "BUILDING SECTIONS", [*A210, line("A3", 600, 600)], entities=[clear])
     store.save_page_context(world.context, document_id="file", page_id=world.plan.id, page_number=1, sheet_number="A-101",
                             title="FIRST FLOOR PLAN", width=W, height=H, dpi=DPI, texts=[line("A3")],
                             references=[{"kind": "section_reference", "target_sheet_number": "A-210", "label": "1/A-210"}])
@@ -243,6 +243,56 @@ def test_no_model_when_a_printed_number_exists_or_the_tag_is_not_on_the_page_or_
     assert out["variants"] == [] and any("model was not used" in w for w in out["warnings"]) and wall
 
 
+# ---------- nothing is better than a wrong number ----------
+
+STOREY = [{"kind": "floor_height", "value": "9'-7\"", "box": [10, 10, 20, 40],
+           "metadata": {"from_level": "FIRST FLOOR", "to_level": "SECOND FLOOR"}}]
+
+
+def test_an_overall_building_height_is_never_the_height_of_a_partition(world):
+    overall = {"kind": "clear_height", "value": "40'-0\"", "box": [1600, 700, 1630, 800],
+               "metadata": {"room": "PROPOSED BUILDING", "from_level": "SECOND FLOOR", "to_level": "THIRD FLOOR"}}
+    unnamed = {"kind": "clear_height", "value": "40'-0\"", "box": [1600, 700, 1630, 800], "metadata": {"room": ""}}
+    world.page("A-300", "BUILDING SECTIONS", [line("A3", 1500, 785), line("OVERALL HEIGHT 40'-0\" CLG.", 1600, 820)],
+               entities=[overall])
+    world.page("A-301", "BUILDING SECTIONS", [line("A3", 1500, 785)], entities=[*STOREY, unnamed])
+    result = world.find(ask=None)
+    assert result["variants"] == []
+    assert result["warnings"][0].startswith("No height could be tied to wall type A3")
+    assert any("40'-0\" was left out" in w and "9'-7\"" in w for w in result["warnings"])
+
+
+def test_a_section_that_does_not_name_the_wall_gives_nothing(world):
+    world.page("A-210", "BUILDING SECTIONS", A210)
+    result = world.find(ask=never)
+    assert result["variants"] == [] and any("does not name wall type A3" in w for w in result["warnings"])
+
+
+def test_an_exterior_detail_is_not_read_for_an_interior_partition(world):
+    world.page("A-500", "STOREFRONT DETAILS", [line("STOREFRONT DETAILS", 1500, 700), line("A3", 1500, 785),
+                                               line("9'-0\" CLG. HT.", 1600, 850)])
+    result = world.find(ask=never)
+    assert result["variants"] == [] and any("exterior detail" in w for w in result["warnings"])
+
+
+def test_a_bare_letter_on_a_section_is_not_the_wall_type(world):
+    world.page("A-300", "WALL SECTIONS", [line("WALL SECTIONS", 100, 50), line("C", 1500, 785),
+                                          line("9'-0\" CLG. HT.", 1600, 850)])
+    result = world.find(tag="C", ask=never)
+    assert result["variants"] == [] and any("WALL TYPE C" in w for w in result["warnings"])
+
+
+def test_the_model_is_asked_at_most_once_however_many_sections_show_the_wall(world):
+    for n in range(3):
+        wall_section(world, number=f"A-3{n}0")
+    calls = []
+    answer = {"shows_wall": True, "top": "deck", "floor_y": 600, "top_y": 178.125, "scale": "", "confidence": 0.7,
+              "reason": "r"}
+    result = world.find(ask=stub(answer, calls), load_image=blank_image)
+    assert len(calls) == 1 and result["usage"]["calls"] == 1
+    assert any("Only one section is measured" in w for w in result["warnings"])
+
+
 # ---------- choosing pages ----------
 
 def test_at_most_three_pages_are_looked_at_and_the_linked_one_comes_first(world):
@@ -276,6 +326,10 @@ def test_tag_matching_does_not_confuse_a3_with_a_sheet_number():
     assert pattern.search("WALL TYPE A3") and pattern.search("A-3") and not pattern.search("A-301")
     assert not pattern.search("A30")
     assert sh._tag_pattern("2").search("TYPE 2") and not sh._tag_pattern("2").search("12 ROOMS")
+    for tag in ("2", "C"):  # also a grid or detail bubble: the line must say it is a wall type
+        assert not sh._tag_pattern(tag).search(tag)
+        assert sh._tag_pattern(tag).search(f"WALL TYPE {tag}") and sh._tag_pattern(tag).search(f"PARTITION TYPE '{tag}'")
+        assert not sh._tag_pattern(tag).search(f"TYPE {tag}X")
 
 
 def test_feet_and_inches_are_printed_the_way_a_drawing_does():
@@ -325,6 +379,18 @@ def test_post_runs_once_books_the_cost_and_a_second_post_comes_from_the_saved_an
         assert db.query(AiRun).filter_by(kind="section_heights").count() == 1
     assert api.client.get(url, params={"tag": "A3"}).json()["cached"] is True
     assert len(api.calls) == 1
+
+
+def test_an_answer_saved_by_older_rules_is_not_served(api):
+    url = f"/sheets/{api.world.plan.id}/section-heights"
+    api.client.post(url, json={"tag": "A3"})
+    with api.world.app_session() as db:
+        row = db.query(SectionHeightResult).one()
+        row.result = {**row.result, "version": sh.LOGIC_VERSION - 1}
+        db.commit()
+    assert api.client.get(url, params={"tag": "A3"}).json()["variants"] == []
+    assert api.client.post(url, json={"tag": "A3"}).json()["cached"] is False
+    assert len(api.calls) == 2
 
 
 def test_refresh_and_a_changed_page_set_run_again(api):

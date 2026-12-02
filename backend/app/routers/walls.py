@@ -135,16 +135,18 @@ def review_wall(sheet_id: str, wall_id: str, body: WallReviewIn, db: Session = D
     _refresh_stalled(db, sheet.project_id)
     sheet = _lock_sheet(db, sheet)
     _catalog_ready(db, sheet)
+    # Only a run that is going on blocks a decision. A plan whose tags were marked while the PDF was processed has no
+    # sheet run at all, and its marks are shown, so the estimator can keep, remove or retype them.
     prior = workflow.latest_run(db, sheet_id=sheet.id)
-    if not prior or prior.status in workflow.ACTIVE:
+    if prior and prior.status in workflow.ACTIVE:
         raise HTTPException(409, "Wait for the current wall workflow to finish.")
     wall = db.query(WallInstance).filter_by(id=wall_id, sheet_id=sheet.id).with_for_update().one_or_none()
     if not wall:
         raise HTTPException(404, "Wall not found on this sheet.")
     if not workflow.scale_verified(sheet):
         raise HTTPException(409, "Verify the page scale before reviewing its walls.")
-    if not wall.verification:
-        raise HTTPException(409, "This wall must complete verification before review.")
+    if body.action == "reverify" and not (prior and wall.annotation):
+        raise HTTPException(409, "This wall has not been checked yet. Run the wall analysis on this page first.")
     note = body.note.strip()
     if body.action == "change_type":
         key = workflow.tag_key(body.tag)
@@ -156,9 +158,10 @@ def review_wall(sheet_id: str, wall_id: str, body: WallReviewIn, db: Session = D
         workflow.add_event(wall, user, body.action, tag=selected["tag"], previous_tag=previous, note=note,
                            previous_verification=wall.verification)
         wall.review_type, wall.review_status = selected, "pending"
-        wall.verification = {"status": "needs_review", "reason": "Estimator changed the wall type.",
-                             "issues": ["Reverify the updated type or keep the wall after manual review."],
-                             "confidence": None}
+        if wall.verification:  # a mark never checked stays unchecked, so a later page run still checks it
+            wall.verification = {"status": "needs_review", "reason": "Estimator changed the wall type.",
+                                 "issues": ["Reverify the updated type or keep the wall after manual review."],
+                                 "confidence": None}
     elif body.action == "reverify":
         if not workflow.configured("claude"):
             raise HTTPException(503, "Configure ANTHROPIC_API_KEY before requesting reverification.")

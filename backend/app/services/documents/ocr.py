@@ -192,7 +192,7 @@ def sheet_ocr(image_path: str, run: bool = True, *, retry_empty: bool = False,
     if img is None:
         return None
     words = ocr_scaled(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), settings.ocr_max_side_px, timeout_s)
-    tmp = path + ".tmp"
+    tmp = f"{path}.{os.getpid()}.tmp"  # the analysis and indexing workers may read one sheet at the same time
     with open(tmp, "w") as fh:
         json.dump(words, fh)
     os.replace(tmp, path)

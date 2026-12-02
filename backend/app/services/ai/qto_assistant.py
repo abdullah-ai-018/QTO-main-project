@@ -321,6 +321,21 @@ def _uncertain_note(evidence: list[dict]) -> str:
     return "\n".join(lines[:5])
 
 
+def _legend_note(tags: list[str], evidence: list[dict]) -> str:
+    """The saved legend text of each wall type asked about and where it was read, copied by the app (not the model), so
+    the user can see what the answer rests on."""
+    asked, seen, lines = {guard.normalize(tag) for tag in tags}, set(), []
+    for item in evidence:
+        key = guard.normalize(str(item.get("tag") or ""))
+        if item.get("kind") != "wall_definition" or not item.get("legend") or key not in asked or key in seen:
+            continue
+        seen.add(key)  # the first block of a tag is its best source
+        where = f"sheet {item.get('sheet_number') or '-'}" + (f", page {item['page_number']}" if item.get("page_number") else "")
+        lines.append(f"Wall type {item['tag']}, as the app saved it from {where} (read automatically, check it there): "
+                     f"\"{item['legend']}\"")
+    return "\n".join(lines[:3])
+
+
 def _option_citations(retrieval, question: str, evidence: list[dict]) -> list[dict]:
     """One citation per evidence block that holds a listed height, quoting the printed line."""
     options = retrieval.height_options(question, evidence)
@@ -417,11 +432,12 @@ def _answer(db, context, project_id: str, user, message: str, sheet_id: str | No
             return _reply(f"Here is the outline of the project, as the app has read it:\n\n{text}", "answered",
                           [_citation(outline, text.splitlines()[0])],
                           _suggestions(db, context, project_id, sheet_id, question))
+    legend = _legend_note(plan["tags"], evidence)
     if verified is None:
-        return _reply(guard.not_sure(evidence), "no_answer",
+        return _reply("\n\n".join(part for part in (guard.not_sure(evidence), legend) if part), "no_answer",
                       suggestions=_suggestions(db, context, project_id, sheet_id, question))
     text, citations = verified
-    note = "\n\n".join(part for part in (note, _uncertain_note(evidence)) if part)
+    note = "\n\n".join(part for part in (note, legend, _uncertain_note(evidence)) if part)
     if note:
         text = f"{text}\n\n{note}"
     return _reply(text, "answered", citations, _suggestions(db, context, project_id, sheet_id, question))

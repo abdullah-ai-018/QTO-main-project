@@ -78,7 +78,26 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=2
+    # Rendering uploads and wall analysis only. Slow text reading and OCR go to the indexer below.
+    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=2 -Q celery -n worker@%h
+
+  # Saves each PDF's text for the assistant and search (OCR where needed, embeddings), one job at a time at a lower
+  # CPU priority, so it never delays wall analysis.
+  indexer:
+    image: drywall-takeoff-backend:dev
+    env_file: .env
+    environment:
+      CONTEXT_DATABASE_URL: ${CONTEXT_DATABASE_URL:-postgresql+psycopg://drywall_context:drywall_context@context-db:5432/drywall_context}
+    volumes:
+      - ./backend:/app
+      - storage:/data/storage
+      - ocr_models:/root/.paddlex
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: nice -n 10 celery -A app.worker.celery_app worker --loglevel=info --concurrency=1 -Q indexing -n indexer@%h
 
   frontend:
     build: ./frontend

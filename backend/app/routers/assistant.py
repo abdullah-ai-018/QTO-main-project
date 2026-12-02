@@ -110,9 +110,11 @@ def get_section_heights(sheet_id: str, tag: Annotated[str, Query(min_length=1, m
                         db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """The last saved answer for this wall type (no model call; any role that can see the project). Empty, with
     cached false, when nobody has asked yet."""
+    from app.services.ai.section_heights import LOGIC_VERSION
+
     sheet = get_sheet(db, sheet_id, user)
     row = _cached_section_heights(db, sheet.id, tag)
-    if row is None:
+    if row is None or row.result.get("version") != LOGIC_VERSION:  # an answer of older rules is not shown
         return SectionHeightsOut(tag=tag.strip().upper())
     return SectionHeightsOut(**{**row.result, "cached": True})
 
@@ -132,7 +134,8 @@ def find_section_heights(sheet_id: str, body: SectionHeightsIn, db: Session = De
         with _context_session() as context:
             stamp = sh.context_stamp(context, db, sheet.project_id)
             row = _cached_section_heights(db, sheet.id, tag)
-            if row and not body.refresh and (row.extractor_version, row.page_count) == stamp:
+            if (row and not body.refresh and (row.extractor_version, row.page_count) == stamp
+                    and row.result.get("version") == sh.LOGIC_VERSION):
                 return SectionHeightsOut(**{**row.result, "cached": True})
             over_budget = qto_assistant._budget_used(db, user)
             result = sh.find_section_heights(db, context, sheet.project_id, sheet, tag,
