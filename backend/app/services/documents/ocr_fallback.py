@@ -169,7 +169,7 @@ def read_pages(sheets: list, budget: OcrBudget) -> OcrOutcome:
 
     def read(sheet):
         try:
-            words = sheet_ocr(sheet.image_path)
+            words = sheet_ocr(sheet.image_path, timeout_s=settings.ocr_page_timeout_s)
         except Exception as exc:  # noqa: BLE001 - OCR is a fallback; any failure leaves the page as it was
             log.warning("OCR fallback failed on sheet %s: %s", sheet.id, exc)
             return sheet, None, "it took too long" if type(exc).__name__ == "OcrTimeout" else "OCR could not read it"

@@ -291,3 +291,16 @@ def test_the_text_comes_from_ocr_when_the_text_layer_is_nearly_empty(tmp_path, s
     assert ww._text(sheet, document) == lines
     full = SimpleNamespace(**{**vars(sheet), "page_index": 2})  # a page with a real text layer keeps its own text
     assert ww._text_source(full, document)[1] == "text"
+
+
+def test_upload_time_sheet_ocr_has_no_time_limit_but_the_fallback_does(tmp_path, monkeypatch):
+    """A scanned page read at upload must finish; only the optional fallback runs on a budget."""
+    path = tmp_path / "s.png"
+    Image.new("RGB", (100, 80), "white").save(path)
+    seen = []
+    monkeypatch.setattr(ocr, "ocr_scaled", lambda img, side, timeout: seen.append(timeout) or [])
+    monkeypatch.setattr(ocr, "ocr_enabled", lambda: True)
+    ocr.sheet_ocr(str(path))
+    (tmp_path / "s_ocr.json").unlink(missing_ok=True)
+    ocr.sheet_ocr(str(path), timeout_s=600)
+    assert seen == [None, 600]

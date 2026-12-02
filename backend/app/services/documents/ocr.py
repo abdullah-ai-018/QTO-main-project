@@ -168,8 +168,10 @@ def cache_path(image_path: str) -> str:
     return os.path.splitext(image_path)[0] + "_ocr.json"
 
 
-def sheet_ocr(image_path: str, run: bool = True, *, retry_empty: bool = False) -> list[dict] | None:
-    """OCR words for a sheet image, from cache or (if run) by reading it now."""
+def sheet_ocr(image_path: str, run: bool = True, *, retry_empty: bool = False,
+              timeout_s: float | None = None) -> list[dict] | None:
+    """OCR words for a sheet image, from cache or (if run) by reading it now. No time limit unless `timeout_s` is given:
+    scanned pages read at upload must finish, only the optional fallback is budgeted."""
     path = cache_path(image_path)
     if os.path.exists(path):
         retry = retry_empty and run and ocr_enabled()
@@ -189,7 +191,7 @@ def sheet_ocr(image_path: str, run: bool = True, *, retry_empty: bool = False) -
     img = cv2.imread(image_path, cv2.IMREAD_COLOR)
     if img is None:
         return None
-    words = ocr_scaled(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), settings.ocr_max_side_px, settings.ocr_page_timeout_s)
+    words = ocr_scaled(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), settings.ocr_max_side_px, timeout_s)
     tmp = path + ".tmp"
     with open(tmp, "w") as fh:
         json.dump(words, fh)

@@ -64,7 +64,7 @@ class Settings(BaseSettings):
     # downscaled copy of the sheet, a few pages per PDF at most, and gives up on a page after a time limit.
     ocr_max_pages_per_pdf: int = 12  # pages read by the automatic fallback per PDF; the rest get a warning
     ocr_max_side_px: int = 2800  # the sheet image is shrunk to this long side before OCR (150 dpi is 5400 px on 36 in)
-    ocr_page_timeout_s: int = 120  # OCR stops starting new tiles on a page after this many seconds
+    ocr_page_timeout_s: int = 600  # OCR stops starting new tiles on a page after this many seconds
     ocr_parallel: int = 1  # pages read at once; each page already uses ocr_threads CPU threads
 
 
