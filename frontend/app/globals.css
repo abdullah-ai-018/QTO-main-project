@@ -365,8 +365,6 @@ tr.dim td { opacity: .5; }
   .rail { position: static; height: 52px; flex-direction: row; padding: 0 12px; justify-content: flex-start; }
   .page { padding: 20px 16px 60px; }
   .strip { display: none; }
-  .viewer-body { flex-direction: column; }
-  .side { width: 100%; height: 42%; border-left: none; border-top: 1px solid var(--rule); }
 }
 
 .list td .faint, .list td .due { white-space: nowrap; }
@@ -399,7 +397,7 @@ input.bare:focus { background: var(--surface); }
   --qa-notice-ink: #5f3a00; --qa-chip-hover: var(--cyan-wash); --qa-logo-bg: #1e4d78;
 }
 .qa-launcher {
-  position: fixed; right: 18px; bottom: 76px; z-index: 45; width: 44px; height: 44px; padding: 0; overflow: visible;
+  position: fixed; right: 12px; bottom: 16px; z-index: 45; width: 44px; height: 44px; padding: 0; overflow: visible;
   cursor: grab; touch-action: none; user-select: none;
   border-radius: 50%; border: 2px solid rgba(255, 255, 255, .92); background: var(--qa-logo-bg);
   box-shadow: 0 6px 18px rgba(30, 77, 120, .45), 0 0 0 1px rgba(30, 77, 120, .5);
@@ -502,7 +500,6 @@ button.qa-cite:hover { background: var(--qa-chip-hover); border-color: var(--qa-
 .qa-count.is-max { color: var(--danger); font-weight: 600; }
 
 @media (max-width: 520px) {
-  .qa-launcher { right: 14px; bottom: 70px; }
   .qa-launcher.is-open { opacity: 0; pointer-events: none; }
   .qa-panel { left: 0; right: 0; bottom: 0; width: auto; height: min(78vh, 620px); border-radius: 16px 16px 0 0; }
 }
@@ -652,7 +649,7 @@ kbd { font: inherit; font-size: 11px; padding: 1px 6px; border: 1px solid var(--
 @keyframes pj-draw { to { stroke-dashoffset: 0; } }
 @media (prefers-reduced-motion: reduce) { .pj-stat, .pj-card { animation: none; } .pj-draw { animation: none; stroke-dashoffset: 0; } }
 @media (max-width: 900px) { .pj-plan { display: none; } }
-@media (max-width: 640px) { .pj-head { flex-wrap: wrap; } .pj-page { padding: 16px; } }/* ---- Project page: banner, people, sheet cards ---- */
+@media (max-width: 640px) { .pj-head { flex-wrap: wrap; } .pj-page { padding: 16px 16px 68px; } }/* ---- Project page: banner, people, sheet cards ---- */
 .team-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .team-list li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 10px; }
 .avatar-dot { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--cyan); color: #fff; font-size: 12px; font-weight: 650; }
@@ -1016,3 +1013,32 @@ button.primary:active:not(:disabled) { transform: translateY(1px); }
 .wh-len input { width: 64px; }
 .wh-h { flex: 1; min-width: 0; font-size: 12px; }
 .tk-parts { list-style: none; margin: 2px 0 0 14px; padding: 0; display: grid; gap: 2px; }
+
+/* Until the plan is on screen. */
+.plan-loading { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 12px; padding: 16px; text-align: center; color: var(--graphite); font-size: var(--t-md); font-weight: 600; pointer-events: none; }
+.plan-loading .po-spinner { border-top-color: var(--cyan); }
+
+/* With the panel minimised the zoom readout is in the screen corner: leave that corner to the assistant's button. */
+.viewer-body:has(.side-open) .zoompct { right: 64px; }
+
+/* ---- Viewer on a narrow screen (tablet, phone). Kept last so it wins over the desktop rules above. Top to bottom:
+   the tool rail as one sideways-scrolling row, the plan (at least half the screen), then the panel with its own scroll. */
+@media screen and (max-width: 900px) {
+  .viewer-shell { height: 100vh; height: 100dvh; }
+  .viewer-toolbar { flex-wrap: wrap; height: auto; min-height: 46px; padding: 6px 8px 0; gap: 4px 8px; }
+  .viewer-toolbar .vt-tabs { order: 10; flex: 1 0 100%; height: 32px; }
+  .viewer-toolbar .vt-search { margin-left: auto; }
+  /* on a very short screen (phone on its side) the whole body scrolls, so nothing is squeezed to nothing */
+  .viewer-body { flex-direction: column; overflow-x: hidden; overflow-y: auto; }
+  .toolrail { width: 100%; flex: none; flex-direction: row; gap: 0; padding: 4px 6px; overflow-x: auto; overflow-y: hidden;
+    border-right: 0; border-bottom: 1px solid var(--rule); }
+  .toolrail .rail-group { flex-direction: row; padding: 0 4px; border-bottom: 0; border-right: 1px solid var(--rule); }
+  .toolrail .rail-group:last-child { border-right: 0; }
+  .toolrail .rail-btn::after { display: none; }
+  .canvas-wrap { flex: 1 0 50vh; flex-basis: 50dvh; width: 100%; }
+  .side { width: 100%; height: auto; flex: 0 1 34vh; min-height: 120px; overflow-y: auto; border-left: none; border-top: 1px solid var(--rule); }
+  .side-open { top: 56px; }
+  .gallery { left: 0 !important; top: 47px; max-width: 100%; }
+}
+@media screen and (max-width: 420px) { .viewer-toolbar .vt-search input { width: 90px; } }

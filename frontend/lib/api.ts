@@ -79,7 +79,7 @@ export async function downloadFile(path: string, fallbackName: string) {
 }
 
 /** Loads an authenticated image as an object URL (keeps the token out of URLs). */
-export function useAuthedImage(path: string | null): string | null {
+export function useAuthedImage(path: string | null, onError?: () => void): string | null {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     if (!path) return;
@@ -91,11 +91,16 @@ export function useAuthedImage(path: string | null): string | null {
         objectUrl = URL.createObjectURL(b);
         setUrl(objectUrl);
       })
-      .catch(() => setUrl(null));
+      .catch(() => {
+        setUrl(null);
+        if (!cancelled) onError?.();
+      });
     return () => {
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
+    // Only a new path loads again; a new callback alone does not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path]);
   return url;
 }

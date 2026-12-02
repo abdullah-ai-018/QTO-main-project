@@ -6,7 +6,8 @@ import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MarkupKind, Tool, WallOverlay } from "@/components/viewer/Viewer";
 import Icon from "@/components/layout/Icon";
-import ThemeToggle from "@/components/layout/ThemeToggle";
+import ThemeToggle, { flipTheme, useTheme } from "@/components/layout/ThemeToggle";
+import PlanLoading from "@/components/viewer/PlanLoading";
 import ContextMenu, { type MenuEntry } from "@/components/viewer/ContextMenu";
 import ToolRail, { ALL_TOOLS } from "@/components/viewer/ToolRail";
 import TopRibbon, { MenuTabs, type RibbonTab } from "@/components/viewer/TopRibbon";
@@ -21,10 +22,12 @@ import WallBuildPopup, { type BuildSave } from "@/components/viewer/WallBuildPop
 import { needsWallReview } from "@/components/viewer/WallReview";
 import { api, API_URL, useAuthedImage, useRequireAuth } from "@/lib/api";
 import { formatQty, parseFeet, polylineLength, SCALE_PRESETS } from "@/lib/geometry";
-import { THEME_KEY } from "@/lib/theme";
 import type { Classification, Kind, Point, Sheet, SheetMarkup, TakeoffItem, WallBuildReply, WallPart, WallReviewAction, WallRunReply, WallTakeoff, WallWorkflow, WorkflowWall } from "@/lib/types";
 
-const Viewer = dynamic(() => import("@/components/viewer/Viewer"), { ssr: false });
+const Viewer = dynamic(() => import("@/components/viewer/Viewer"), {
+  ssr: false,
+  loading: () => <div className="canvas-wrap"><PlanLoading /></div>,
+});
 
 /** The condition a new segment is measured under (a line that is not a wall). */
 const SEGMENT_NAME = "Segment";
@@ -67,6 +70,14 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [fitSignal, setFitSignal] = useState(0);
   const [error, setError] = useState("");
+  const [sheetFailed, setSheetFailed] = useState(false);
+  const [imageFailed, setImageFailed] = useState(false);
+  // An error message leaves by itself; its close button dismisses it sooner.
+  useEffect(() => {
+    if (!error) return;
+    const timer = window.setTimeout(() => setError(""), 8000);
+    return () => window.clearTimeout(timer);
+  }, [error]);
   const [marker, setMarker] = useState<Point | null>(null);
   const [workflow, setWorkflow] = useState<WallWorkflow | null>(null);
   const [workflowLoadError, setWorkflowLoadError] = useState("");
@@ -92,6 +103,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   }
   const [buildFor, setBuildFor] = useState<string | null>(null); // a wall whose materials should be asked now
   const [buildClosed, setBuildClosed] = useState<string | null>(null);
+  const [quietId, setQuietId] = useState<string | null>(null); // selected by a right-click: no materials popup for it
   const [buildSide, setBuildSide] = useState<0 | 1>(0);
   const [showFor, setShowFor] = useState<string | null>(null); // a wall whose counted materials are shown (read only)
   const [heightsFor, setHeightsFor] = useState<string | null>(null); // a wall being split into heights
@@ -120,7 +132,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const [overlayOpacity, setOverlayOpacity] = useState(35);
   const [overlayOpen, setOverlayOpen] = useState(false);
   const [showMarks, setShowMarks] = useState(true);
-  const [darkTheme, setDarkTheme] = useState(false);
+  const darkTheme = useTheme() === "dark";
   const imageInput = useRef<HTMLInputElement>(null);
   const router = useRouter();
   const showDetections = true;
@@ -405,17 +417,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     else say(`No plan matches "${text.trim()}".`);
   }
 
-  function flipTheme() {
-    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    document.documentElement.dataset.theme = next;
-    try {
-      localStorage.setItem(THEME_KEY, next);
-    } catch {
-      /* private window: the theme still changes for this visit */
-    }
-    setDarkTheme(next === "dark");
-  }
-
   function deleteSelected() {
     if (selectedId) void deleteItem(selectedId);
     else if (selectedMarkupId) void deleteMarkup(selectedMarkupId);
@@ -436,41 +437,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     }
   }
 
-  // Everyone working on this project sees each other's work: this sheet is re-read every few seconds.
-  const fromPoll = useRef(false);
-  const lastLocal = useRef(0);
-  const itemsKey = useRef("");
-  useEffect(() => {
-    if (fromPoll.current) fromPoll.current = false;
-    else lastLocal.current = Date.now();
-  }, [items]);
-  useEffect(() => {
-    if (!ready) return;
-    const timer = window.setInterval(async () => {
-      if (document.hidden || Date.now() - lastLocal.current < 5000 || historyBusy.current) return;
-      try {
-        const [fresh, cs] = await Promise.all([
-          api<TakeoffItem[]>(`/sheets/${sheetId}/items`),
-          api<Classification[]>(`/projects/${projectId}/classifications`),
-        ]);
-        const key = JSON.stringify(fresh.map((x) => [x.id, x.points, x.classification_id, x.evidence]));
-        if (key === itemsKey.current) return;
-        const first = itemsKey.current === "";
-        itemsKey.current = key;
-        if (first) return;
-        fromPoll.current = true;
-        setItems(fresh);
-        setClasses(cs);
-        say("A teammate changed this sheet. It is up to date.");
-      } catch {
-        /* the next round tries again */
-      }
-    }, 5000);
-    return () => window.clearInterval(timer);
-  }, [ready, sheetId, projectId]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { itemsKey.current = JSON.stringify(items.map((x) => [x.id, x.points, x.classification_id, x.evidence])); }, [items]);
-
-  const imageUrl = useAuthedImage(sheet ? `/sheets/${sheet.id}/image` : null);
+  const imageUrl = useAuthedImage(sheet ? `/sheets/${sheet.id}/image` : null, () => setImageFailed(true));
   const fetchWorkflow = useCallback(async () => {
     setWorkflowLoadError("");
     try {
@@ -526,6 +493,57 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [processing, workflowPath]);
 
+  // Everyone working on this project sees each other's work. The sheet is re-read while a run is working on it, and
+  // once when the estimator comes back to this tab; an idle sheet is not polled.
+  const loaded = !!sheet;
+  const fromPoll = useRef(false);
+  const lastLocal = useRef(0);
+  const lastSync = useRef(0);
+  const syncing = useRef(false);
+  const itemsKey = useRef("");
+  useEffect(() => {
+    if (fromPoll.current) fromPoll.current = false;
+    else lastLocal.current = Date.now();
+  }, [items]);
+  const syncSheet = useCallback(async () => {
+    if (document.hidden || syncing.current || historyBusy.current || Date.now() - lastLocal.current < 5000) return;
+    syncing.current = true;
+    try {
+      const [fresh, cs] = await Promise.all([
+        api<TakeoffItem[]>(`/sheets/${sheetId}/items`),
+        api<Classification[]>(`/projects/${projectId}/classifications`),
+      ]);
+      const key = JSON.stringify(fresh.map((x) => [x.id, x.points, x.classification_id, x.evidence]));
+      if (key === itemsKey.current) return;
+      const first = itemsKey.current === "";
+      itemsKey.current = key;
+      if (first) return;
+      fromPoll.current = true;
+      setItems(fresh);
+      setClasses(cs);
+      say("A teammate changed this sheet. It is up to date.");
+    } catch {
+      /* the next round tries again */
+    } finally {
+      syncing.current = false;
+      lastSync.current = Date.now();
+    }
+  }, [sheetId, projectId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!loaded || !processing) return;
+    const timer = window.setInterval(() => void syncSheet(), 5000);
+    return () => window.clearInterval(timer);
+  }, [loaded, processing, syncSheet]);
+  useEffect(() => {
+    if (!loaded) return;
+    lastSync.current = Date.now();
+    const back = () => { if (Date.now() - lastSync.current > 5000) void syncSheet(); };
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
+    return () => { window.removeEventListener("focus", back); document.removeEventListener("visibilitychange", back); };
+  }, [loaded, syncSheet]);
+  useEffect(() => { itemsKey.current = JSON.stringify(items.map((x) => [x.id, x.points, x.classification_id, x.evidence])); }, [items]);
+
   useEffect(() => {
     if (!ready) return;
     let current = true;
@@ -545,18 +563,17 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         const at = new URLSearchParams(window.location.search).get("at")?.split(",").map(Number);
         if (at?.length === 2 && at.every(Number.isFinite)) setMarker([at[0], at[1]]);
       })
-      .catch((e) => { if (current) setError(e.message); });
+      .catch((e) => { if (current) { setError(e.message); setSheetFailed(true); } });
     return () => { current = false; };
   }, [ready, projectId, sheetId]);
 
   useEffect(() => setMarker(null), [selectedId]);
 
-  // The markups of this plan, and the theme the page is in (for the Settings menu's label).
+  // The markups of this plan.
   useEffect(() => {
     if (!ready) return;
     api<SheetMarkup[]>(`/sheets/${sheetId}/markups`).then((xs) => setMarkups(xs)).catch(() => { /* shown empty; Undo still works */ });
   }, [ready, sheetId]);
-  useEffect(() => { setDarkTheme(document.documentElement.dataset.theme === "dark"); }, []);
 
   async function runWallAction(path: string, body?: { action: WallReviewAction; tag?: string }) {
     setBusy(true);
@@ -646,8 +663,8 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
 
   // The totals follow every change: a wall traced, removed or undone, a new height, a new scale.
   useEffect(() => {
-    if (ready) void fetchTakeoff();
-  }, [ready, fetchTakeoff, items, sheet?.pixels_per_foot]);
+    if (ready && loaded) void fetchTakeoff(); // after the sheet and its items are in: one request on load
+  }, [ready, loaded, fetchTakeoff, items, sheet?.pixels_per_foot]);
 
   async function saveWallRun(tag: string, color: string, custom: { description: string } | undefined, height: WallHeight) {
     if (!pendingRun) return false;
@@ -685,6 +702,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       setItems((xs) => [...xs.map((x) => (x.id === reply.item.id ? reply.item : x)), reply.twin]);
       setSelectedId(reply.item.id);
       setBuildClosed(null);
+      setQuietId(null);
       // Each face takes its board from the legend by itself. The materials are only asked for when a side has none.
       const run = reply.takeoff.rows.flatMap((r) => r.runs).find((r) => r.id === reply.item.id);
       if (run?.needs_material) setBuildFor(reply.item.id);
@@ -702,6 +720,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       setItems((xs) => xs.filter((x) => x.id !== reply.removed).map((x) => (x.id === reply.item.id ? reply.item : x)));
       setSelectedId(reply.item.id);
       setBuildClosed(null);
+      setQuietId(null);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -874,7 +893,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
 
   const sel = items.find((it) => it.id === selectedId) || null;
   // The wall whose materials are open: one the estimator selected, or one that was just traced and needs them.
-  const buildId = buildFor || (tool === "select" && selectedId && buildClosed !== selectedId ? selectedId : "");
+  const buildId = buildFor || (tool === "select" && selectedId && buildClosed !== selectedId && quietId !== selectedId ? selectedId : "");
   // The selected wall can be double traced: a traced legend wall that is not already two traces.
   const selectedWall = items.find((it) => it.id === selectedId && it.kind === "linear");
   const canDouble = !!(selectedWall && (selectedWall.evidence as { kind?: string; face?: string } | null)?.kind === "wall_run"
@@ -1194,6 +1213,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         {sheet ? (
           <Viewer
             imageUrl={imageUrl}
+            imageFailed={imageFailed}
             width={sheet.width}
             height={sheet.height}
             ppf={sheet.pixels_per_foot}
@@ -1203,14 +1223,21 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             active={active}
             tool={tool}
             selectedId={selectedId}
-            onSelect={(id) => { setSelectedId(id); setSelectedMarkupId(null); if (id) setSelectedWallId(null); }}
+            onSelect={(id) => { setSelectedId(id); setQuietId(null); setSelectedMarkupId(null); if (id) setSelectedWallId(null); }}
             onCreate={createItem}
             onDelete={deleteItem}
             onCalibrate={calibrate}
             fitSignal={fitSignal}
             ortho={ortho}
             wallOverlays={overlays}
-            onWallMenu={(id, x, y, at) => { setStageMenu(null); setWallMenu({ id, x, y, at }); }}
+            onWallMenu={(id, x, y, at) => {
+              // The menu works on this wall, so it becomes the selection, without the popup a left click opens.
+              if (id !== selectedId) { setSelectedId(id); setQuietId(id); }
+              setSelectedMarkupId(null);
+              setSelectedWallId(null);
+              setStageMenu(null);
+              setWallMenu({ id, x, y, at });
+            }}
             onStageMenu={(x, y, at) => { setWallMenu(null); setStageMenu({ x, y, at }); }}
             onFloor={createFloor}
             onNotice={setError}
@@ -1234,7 +1261,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             overlay={overlaySheet && overlayUrl ? { url: overlayUrl, width: overlaySheet.width, height: overlaySheet.height, opacity: overlayOpacity / 100 } : null}
           />
         ) : (
-          <div className="canvas-wrap" />
+          <div className="canvas-wrap"><PlanLoading failed={sheetFailed} /></div>
         )}
 
         {pendingRun && sheet && takeoff && (
@@ -1378,7 +1405,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
                 onDrawScale={() => chooseTool("calibrate")}
                 takeoff={takeoff} onRemoveRun={(id) => void deleteItem(id)}
                 floorName={sheet.title || sheet.number} selectedId={selectedId}
-                onSelectRun={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildClosed(null); }}
+                onSelectRun={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildClosed(null); setQuietId(null); }}
                 onShowMaterials={(id) => { setTool("select"); setSelectedId(id); setBuildFor(null); setBuildClosed(id); setShowFor(id); }} />
               </SplitHeightsContext.Provider>
             )}

@@ -42,7 +42,7 @@ export function addTab(projectId: string, tab: OpenTab): OpenTab[] {
 export default function SheetTabs({ projectId, activeId, tabs, onClose }: {
   projectId: string; activeId: string; tabs: OpenTab[]; onClose: (sheetId: string) => void;
 }) {
-  if (tabs.length === 0) return null;
+  // The row is drawn even when empty: it is a row of the viewer's grid, and without it the canvas loses its height.
   return (
     <nav className="sheet-tabs" aria-label="Open plans">
       {tabs.map((t) => {

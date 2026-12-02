@@ -4,6 +4,7 @@ import type Konva from "konva";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Circle, Group, Image as KImage, Label, Layer, Line, Rect, Shape, Stage, Tag, Text } from "react-konva";
 import Icon from "@/components/layout/Icon";
+import PlanLoading from "@/components/viewer/PlanLoading";
 import { dist, formatQty, offsetPolyline, polygonArea, polylineLength, SIDE_COLORS } from "@/lib/geometry";
 import { floodRoom } from "@/lib/floorfill";
 import type { Classification, Point, SheetMarkup, TakeoffItem } from "@/lib/types";
@@ -44,7 +45,8 @@ export interface SideLines {
 
 interface Props {
   sideLines?: SideLines | null;
-  /** Right-click on a traced wall (Select tool): where to show its menu. */
+  /** Right-click on a traced wall (Select tool): where to show its menu. The page also selects the wall; onSelect is
+   *  not called, so a right-click never does what a left click does. */
   onWallMenu?: (id: string, x: number, y: number, at: Point) => void;
   /** Right-click on empty sheet: where to show the menu and the point in sheet pixels. */
   onStageMenu?: (x: number, y: number, at: Point) => void;
@@ -58,6 +60,8 @@ interface Props {
   /** Zoom buttons and menu: each change of n zooms by factor around the middle of the sheet. */
   zoomSignal?: { n: number; factor: number } | null;
   imageUrl: string | null;
+  /** The plan image could not be fetched. */
+  imageFailed?: boolean;
   width: number;
   height: number;
   ppf: number | null;
@@ -122,6 +126,7 @@ export default function Viewer(props: Props) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 800, h: 600 });
   const [img, setImg] = useState<HTMLImageElement | null>(null);
+  const [imgBroken, setImgBroken] = useState(false);
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
   const [draft, setDraft] = useState<Point[]>([]);
   const [cursor, setCursor] = useState<Point | null>(null);
@@ -153,9 +158,11 @@ export default function Viewer(props: Props) {
   useEffect(() => {
     if (!imageUrl) return;
     const i = new window.Image();
+    setImgBroken(false);
     i.onload = () => setImg(i);
+    i.onerror = () => setImgBroken(true);
     i.src = imageUrl;
-    return () => { i.onload = null; };
+    return () => { i.onload = null; i.onerror = null; };
   }, [imageUrl]);
 
   const [overlayImg, setOverlayImg] = useState<HTMLImageElement | null>(null);
@@ -538,11 +545,11 @@ export default function Viewer(props: Props) {
               if (tool !== "select" || !props.onWallMenu) return;
               e.evt.preventDefault();
               e.cancelBubble = true;
-              props.onSelect(id);
               props.onWallMenu(id, e.evt.clientX, e.evt.clientY, sheetPoint(e));
             };
             const select = (e: Konva.KonvaEventObject<MouseEvent>) => {
-              if (tool !== "select") return; // let drawing tools receive the click
+              // Konva fires click for every button: the right one belongs to the menu only.
+              if (tool !== "select" || e.evt.button !== 0) return; // let drawing tools receive the click
               e.cancelBubble = true;
               props.onSelect(it.id);
             };
@@ -572,14 +579,7 @@ export default function Viewer(props: Props) {
                 stroke={col} strokeWidth={sw(isSel ? 6 : 4)} opacity={isSel ? 1 : 0.85}
                 fill={it.kind === "area" ? `${col}40` : undefined}
                 lineCap="round" lineJoin="round" hitStrokeWidth={sw(14)}
-                dash={isSel ? [sw(10), sw(6)] : undefined} onClick={select}
-                onContextMenu={(e) => {
-                  if (tool !== "select" || !props.onWallMenu) return;
-                  e.evt.preventDefault();
-                  e.cancelBubble = true;
-                  props.onSelect(it.id);
-                  props.onWallMenu(it.id, e.evt.clientX, e.evt.clientY, sheetPoint(e));
-                }} />
+                dash={isSel ? [sw(10), sw(6)] : undefined} onClick={select} onContextMenu={itemMenu(it.id)} />
             );
           })}
           {items.filter((it) => props.doubleFlags?.has(it.id) && it.points.length > 1).map((it) => {
@@ -634,7 +634,7 @@ export default function Viewer(props: Props) {
                       strokeWidth={sw(2)} draggable
                       onClick={(e) => {
                         e.cancelBubble = true;
-                        if (e.evt.altKey && pts.length > minPts) {
+                        if (e.evt.button === 0 && e.evt.altKey && pts.length > minPts) {
                           props.onUpdate!(selected.id, { points: pts.filter((_, j) => j !== i) });
                         }
                       }}
@@ -662,7 +662,11 @@ export default function Viewer(props: Props) {
                 const mid = face[Math.floor((face.length - 1) / 2)];
                 const next = face[Math.floor((face.length - 1) / 2) + 1] || mid;
                 const at: Point = [(mid[0] + next[0]) / 2, (mid[1] + next[1]) / 2];
-                const pick = (e: Konva.KonvaEventObject<MouseEvent>) => { e.cancelBubble = true; props.sideLines!.onPick(side as 0 | 1); };
+                const pick = (e: Konva.KonvaEventObject<MouseEvent>) => {
+                  if (e.evt.button !== 0) return;
+                  e.cancelBubble = true;
+                  props.sideLines!.onPick(side as 0 | 1);
+                };
                 return (
                   <Group key={side}>
                     <Line points={face.flat()} stroke={SIDE_COLORS[side]} strokeWidth={sw(on ? 5 : 3)} opacity={on ? 1 : 0.7}
@@ -785,6 +789,7 @@ export default function Viewer(props: Props) {
         </Layer>
       </Stage>
 
+      {!img && <PlanLoading failed={props.imageFailed || imgBroken} />}
       {!ppf && tool !== "calibrate" && img && <div className="banner">This sheet has no scale. Pick one from the scale menu or use Calibrate.</div>}
       {(tool === "count" || tool === "area" || tool === "rect") && !active && (
         <div className="banner">Pick a condition on the right first.</div>
@@ -798,8 +803,12 @@ export default function Viewer(props: Props) {
 
 /** One markup on the plan: a pen line, a highlight, a note or a picture. Clicking it selects it (Select tool). */
 function MarkupShape({ m, sw, selected, onPick }: { m: SheetMarkup; sw: (px: number) => number; selected: boolean; onPick: () => void }) {
-  const pick = (e: Konva.KonvaEventObject<MouseEvent>) => { e.cancelBubble = true; onPick(); };
-  const xs = m.points.map((p) => p[0]);
+  const pick = (e: Konva.KonvaEventObject<MouseEvent>) => {
+    if (e.evt.button !== 0) return;
+    e.cancelBubble = true;
+    onPick();
+  };
+  const xs =m.points.map((p) => p[0]);
   const ys = m.points.map((p) => p[1]);
   const x0 = Math.min(...xs), y0 = Math.min(...ys);
   const box = { x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0 };
@@ -833,12 +842,13 @@ function MarkupShape({ m, sw, selected, onPick }: { m: SheetMarkup; sw: (px: num
       </Label>
     );
   }
-  return <MarkupPicture m={m} box={box} sw={sw} selected={selected} onPick={onPick} />;
+  return <MarkupPicture m={m} box={box} sw={sw} selected={selected} onPick={pick} />;
 }
 
 /** A picture markup: its data URL is loaded once, then drawn in its box. */
 function MarkupPicture({ m, box, sw, selected, onPick }: {
-  m: SheetMarkup; box: { x: number; y: number; w: number; h: number }; sw: (px: number) => number; selected: boolean; onPick: () => void;
+  m: SheetMarkup; box: { x: number; y: number; w: number; h: number }; sw: (px: number) => number; selected: boolean;
+  onPick: (e: Konva.KonvaEventObject<MouseEvent>) => void;
 }) {
   const [img, setImg] = useState<HTMLImageElement | null>(null);
   useEffect(() => {
@@ -850,7 +860,7 @@ function MarkupPicture({ m, box, sw, selected, onPick }: {
   }, [m.data]);
   return (
     <Group>
-      {img && <KImage image={img} x={box.x} y={box.y} width={box.w} height={box.h} onClick={(e) => { e.cancelBubble = true; onPick(); }} />}
+      {img && <KImage image={img} x={box.x} y={box.y} width={box.w} height={box.h} onClick={onPick} />}
       {selected && <Rect x={box.x - sw(5)} y={box.y - sw(5)} width={box.w + sw(10)} height={box.h + sw(10)} stroke="#2563eb"
         dash={[sw(6), sw(4)]} strokeWidth={sw(1.5)} listening={false} />}
     </Group>

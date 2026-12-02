@@ -143,6 +143,20 @@
 :root[data-theme="dark"] .side-min:hover, :root[data-theme="dark"] .cm button:hover:not(:disabled),
 :root[data-theme="dark"] .cm button:focus-visible { background: #2b230b; color: #f2c230; }
 
+/* Right-click menu: its rows have their own dark text colour in the light theme, so set them here too. */
+:root[data-theme="dark"] .cm button { color: var(--ink); }
+:root[data-theme="dark"] .cm hr { border-top-color: var(--rule); }
+:root[data-theme="dark"] .cm .cm-ic { color: #d4a017; }
+:root[data-theme="dark"] .cm button.danger,
+:root[data-theme="dark"] .cm button.danger .cm-ic { color: var(--danger); }
+:root[data-theme="dark"] .cm button.danger:hover:not(:disabled) { background: var(--danger-wash); color: var(--danger); }
+
+/* Side panel: the floor total heading, the wall picks and the selected wall. */
+:root[data-theme="dark"] .tk-total b { color: #f2c230; }
+:root[data-theme="dark"] .tk-pick { color: var(--ink); }
+:root[data-theme="dark"] .tk-run.on { background: #2b230b; }
+:root[data-theme="dark"] .tk-ib:not(.tk-del):hover { background: #2b230b; color: #f2c230; }
+
 /* Notes and guides. */
 :root[data-theme="dark"] .tp-auto, :root[data-theme="dark"] .notice-ok {
   background: #0f2a1a; color: #86efac; border-color: #14532d; }

@@ -26,6 +26,15 @@ function clampPos({ x, y }: Pos): Pos {
   };
 }
 
+/** The bottom right corner, low and tight so it stays in the page's margin. Pages keep that much free space under
+ *  their content; the plan viewer has a status bar there, so the button sits just above it. */
+function cornerPos(onSheet: boolean): Pos {
+  return {
+    x: document.documentElement.clientWidth - 12 - LAUNCHER, // inside the scrollbar
+    y: window.innerHeight - (onSheet ? 34 : 16) - LAUNCHER,
+  };
+}
+
 /** The panel opens next to the button: above it when there is room, below it otherwise, always inside the window. */
 function panelPlace(pos: Pos): React.CSSProperties {
   const height = Math.min(560, window.innerHeight - 168);
@@ -292,6 +301,9 @@ export default function QtoAssistant() {
   const [pos, setPos] = useState<Pos | null>(null);
   const drag = useRef<{ dx: number; dy: number; sx: number; sy: number; moved: boolean } | null>(null);
   const skipClick = useRef(false);
+  // Where the estimator put it (null: the default corner). `pos` is that place fitted into the window as it is now.
+  const wanted = useRef<Pos | null>(null);
+  const onSheet = !!sheetId;
   useEffect(() => {
     let saved: Pos | null = null;
     try {
@@ -303,11 +315,12 @@ export default function QtoAssistant() {
     } catch {
       saved = null; // storage can be blocked or hold junk: fall back to the corner
     }
-    setPos(clampPos(saved ?? { x: window.innerWidth - 18 - LAUNCHER, y: window.innerHeight - 76 - LAUNCHER }));
-    const keepInside = () => setPos((cur) => (cur ? clampPos(cur) : cur));
-    window.addEventListener("resize", keepInside);
-    return () => window.removeEventListener("resize", keepInside);
-  }, []);
+    wanted.current = saved ?? wanted.current;
+    const place = () => setPos(clampPos(wanted.current ?? cornerPos(onSheet)));
+    place();
+    window.addEventListener("resize", place);
+    return () => window.removeEventListener("resize", place);
+  }, [onSheet]);
 
   const onDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (!pos || e.button !== 0) return;
@@ -326,6 +339,7 @@ export default function QtoAssistant() {
     drag.current = null;
     if (!d?.moved || !pos) return;
     skipClick.current = true; // the click that follows the drag must not open the panel
+    wanted.current = pos;
     try {
       window.localStorage.setItem(POS_KEY, JSON.stringify(pos));
     } catch {
