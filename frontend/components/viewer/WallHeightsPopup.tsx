@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import { parseFeet } from "@/lib/geometry";
 import type { WallPart } from "@/lib/types";
 import { SectionChips, useSectionHeights, variantHeight } from "./SectionHeights";
-import { groupHeights, heightOf, useFloorHeights, type WallHeight } from "./TagPicker";
+import { groupHeights, heightOf, isHeight, useFloorHeights, type WallHeight } from "./TagPicker";
 
 interface Props {
   sheetId: string;
@@ -135,7 +135,7 @@ export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, parts,
             <div className="tp-hchips">
               {g.items.map((h) => {
                 const mine = rows[active]?.height;
-                const on = !!mine && Math.abs(mine.feet - h.feet) < 0.01 && mine.label.includes(h.value);
+                const on = !!mine && isHeight(mine, h);
                 return (
                   <button key={`${h.group}-${h.value}-${h.room}-${h.from}-${h.label}`} type="button" className={`tp-hchip ${on ? "on" : ""}`}
                     onClick={() => { setHeight(active, heightOf(h)); setTyped(""); }}>

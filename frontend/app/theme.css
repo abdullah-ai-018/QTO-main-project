@@ -157,6 +157,12 @@
 :root[data-theme="dark"] .tk-run.on { background: #2b230b; }
 :root[data-theme="dark"] .tk-ib:not(.tk-del):hover { background: #2b230b; color: #f2c230; }
 
+/* Plan gallery and panel headings: they are written in the viewer's bar colour, which is black in the dark theme. */
+:root[data-theme="dark"] .gallery-head, :root[data-theme="dark"] .side h3 { color: #f2c230; }
+:root[data-theme="dark"] .gallery-grid .lbl { color: var(--ink); }
+:root[data-theme="dark"] .gallery-grid a.on { border-color: #d4a017; box-shadow: 0 0 0 1px #d4a017; }
+:root[data-theme="dark"] .gallery-grid a.on .lbl { color: #f2c230; }
+
 /* Notes and guides. */
 :root[data-theme="dark"] .tp-auto, :root[data-theme="dark"] .notice-ok {
   background: #0f2a1a; color: #86efac; border-color: #14532d; }

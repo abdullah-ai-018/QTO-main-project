@@ -58,6 +58,13 @@ export function heightOf(h: FloorHeight): WallHeight {
   return { feet: h.feet, label: `${h.group_label}: ${h.value}${h.room ? ` (${h.room})` : ""}` };
 }
 
+/** Whether a printed height chip is the one chosen. The same figure can be printed under two headings, so the heading
+ *  has to match too ("Floor to floor 14'-10\"" is the label of the height chosen by default). */
+export function isHeight(height: WallHeight, h: FloorHeight): boolean {
+  return Math.abs(height.feet - h.feet) < 0.01
+    && (height.label === heightOf(h).label || (h.group === "floor_to_floor" && height.label === `Floor to floor ${h.value}`));
+}
+
 /** The printed height that matches what a wall type's legend says ("deck" or "ceiling"), if the floor has one. */
 export function hintedHeight(hint: string | null | undefined, list: FloorHeight[] | null): FloorHeight | null {
   if (!list || (hint !== "deck" && hint !== "ceiling")) return null;
@@ -212,7 +219,7 @@ export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, on
               {g.items.map((h) => {
                 const what = [h.label, h.room, h.from && h.to ? `${h.from} to ${h.to}` : ""].filter(Boolean).join(" · ");
                 const where = h.sources.map((x) => x.sheet).filter(Boolean).slice(0, 3).join(", ");
-                const on = height !== null && Math.abs(height.feet - h.feet) < 0.01 && height.label.includes(h.value);
+                const on = height !== null && isHeight(height, h);
                 return (
                   <button key={`${h.group}-${h.value}-${h.room}-${h.from}-${h.label}`} type="button" className={`tp-hchip ${on ? "on" : ""}`}
                     title={`${what}${h.line ? ` · "${h.line}"` : ""} · sheet ${where}`}

@@ -35,8 +35,10 @@ function cornerPos(onSheet: boolean): Pos {
   };
 }
 
-/** The panel opens next to the button: above it when there is room, below it otherwise, always inside the window. */
-function panelPlace(pos: Pos): React.CSSProperties {
+/** The panel opens next to the button: above it when there is room, below it otherwise, always inside the window.
+ *  On a phone it is a sheet across the bottom of the screen, placed by the stylesheet alone. */
+function panelPlace(pos: Pos): React.CSSProperties | undefined {
+  if (window.innerWidth <= 520) return undefined;
   const height = Math.min(560, window.innerHeight - 168);
   const left = Math.min(Math.max(8, pos.x + LAUNCHER / 2 - PANEL_W / 2), window.innerWidth - PANEL_W - 8);
   let top = pos.y - height - 12;

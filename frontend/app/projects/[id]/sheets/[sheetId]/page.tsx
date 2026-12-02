@@ -254,7 +254,10 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   };
   async function pasteItem(sourceId?: string, at?: Point) {
     const source = items.find((x) => x.id === (sourceId || clipboard));
-    if (!source) return;
+    if (!source) {
+      if (!sourceId && clipboard) say("The item you copied was deleted. Copy another one first.");
+      return;
+    }
     const step = sourceId ? 1 : pasteStep + 1;
     const dx = at ? at[0] - source.points[0][0] : 30 * step;
     const dy = at ? at[1] - source.points[0][1] : 30 * step;

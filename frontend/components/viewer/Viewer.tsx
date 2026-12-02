@@ -121,6 +121,13 @@ function isTyping() {
   return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT");
 }
 
+/** A left click, or a finger tap. A touch event has no button, so it counts as the left one. */
+type Press = Konva.KonvaEventObject<MouseEvent | TouchEvent>;
+const isLeft = (evt: MouseEvent | TouchEvent) => !("button" in evt) || evt.button === 0;
+
+const TAP_SLOP_PX = 12; // a finger that moved further than this was scrolling, not tapping
+const LONG_PRESS_MS = 700; // held longer than this it is a long press (the menu), not a tap
+
 export default function Viewer(props: Props) {
   const { imageUrl, width, height, ppf, items, classifications, active, tool, selectedId } = props;
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -220,6 +227,25 @@ export default function Viewer(props: Props) {
   const draftRef = useRef<Point[]>([]);
   draftRef.current = draft;
   const lastClick = useRef({ t: 0, x: 0, y: 0 });
+
+  // Where and when the finger went down. Konva reports a tap for any touch that ends on the shape it began on, even
+  // after a swipe or a two-finger gesture, so those are told apart here.
+  const touch = useRef<{ t: number; x: number; y: number; many: boolean } | null>(null);
+  const onTouchStart = (e: Konva.KonvaEventObject<TouchEvent>) => {
+    const first = e.evt.touches[0];
+    if (first) touch.current = { t: Date.now(), x: first.clientX, y: first.clientY, many: e.evt.touches.length > 1 };
+  };
+  /** The tap handler that does what a left click does. */
+  const tap = (run: (e: Press) => void) => (e: Konva.KonvaEventObject<Event>) => {
+    const evt = e.evt as TouchEvent;
+    // Without this the browser follows a tap with a mouse click of its own, and the same action would run twice.
+    if (evt.cancelable) evt.preventDefault();
+    const from = touch.current;
+    const to = evt.changedTouches?.[0];
+    if (!from || !to || from.many || Date.now() - from.t > LONG_PRESS_MS
+      || Math.hypot(to.clientX - from.x, to.clientY - from.y) > TAP_SLOP_PX) return;
+    run(e as Press);
+  };
 
   const finish = useCallback(() => {
     const d = draftRef.current;
@@ -365,8 +391,8 @@ export default function Viewer(props: Props) {
     props.onStageMenu(e.evt.clientX, e.evt.clientY, [(p.x - view.x) / view.scale, (p.y - view.y) / view.scale]);
   };
 
-  const onClick = (e: Konva.KonvaEventObject<MouseEvent>) => {
-    if (e.evt.button !== 0 || space || tool === "pan") return;
+  const onClick = (e: Press) => {
+    if (!isLeft(e.evt) || space || tool === "pan") return;
     const stage = e.target.getStage();
     if (!stage) return;
     if (tool === "select") {
@@ -380,7 +406,7 @@ export default function Viewer(props: Props) {
     const screen = stage.getPointerPosition();
     if (!pt || !screen) return;
     if (tool === "zoom") {
-      const factor = e.evt.altKey ? 1 / 1.6 : 1.6;
+      const factor = "altKey" in e.evt && e.evt.altKey ? 1 / 1.6 : 1.6;
       const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, view.scale * factor));
       setView({ scale, x: screen.x - pt[0] * scale, y: screen.y - pt[1] * scale });
       return;
@@ -424,7 +450,8 @@ export default function Viewer(props: Props) {
     // Our own double-click: second click within 350 ms on (almost) the same spot finishes the shape.
     const now = Date.now();
     const lc = lastClick.current;
-    const isDouble = now - lc.t < 350 && Math.hypot(screen.x - lc.x, screen.y - lc.y) < 6;
+    // A finger does not land twice on the same pixel: a double tap is allowed more room than a double click.
+    const isDouble = now - lc.t < 350 && Math.hypot(screen.x - lc.x, screen.y - lc.y) < ("button" in e.evt ? 6 : 24);
     lastClick.current = { t: isDouble ? 0 : now, x: screen.x, y: screen.y };
     if (isDouble && (lineTool || polyTool)) {
       finish();
@@ -504,10 +531,17 @@ export default function Viewer(props: Props) {
   const markTool = tool === "pen" || tool === "highlight" || tool === "note";
   const color = tool === "calibrate" || tool === "measure" ? "#ef4444" : tool === "cutout" ? "#111827"
     : markTool ? props.markColor || "#dc2626" : tool === "segment" ? SEGMENT_COLOR : active?.color || "#2563eb";
-  const selectOverlay = (id: string) => (e: Konva.KonvaEventObject<MouseEvent>) => {
-    if (!props.selectWall || tool !== "select" || space || e.evt.button !== 0) return;
+  const selectOverlay = (id: string) => (e: Press) => {
+    if (!props.selectWall || tool !== "select" || space || !isLeft(e.evt)) return;
     e.cancelBubble = true;
     props.selectWall(id);
+  };
+  /** Right-click (or a long press) on a traced wall, its corner handles or its side lines. */
+  const itemMenu = (id: string) => (e: Konva.KonvaEventObject<PointerEvent>) => {
+    if (tool !== "select" || !props.onWallMenu) return;
+    e.evt.preventDefault();
+    e.cancelBubble = true;
+    props.onWallMenu(id, e.evt.clientX, e.evt.clientY, sheetPoint(e));
   };
 
   return (
@@ -524,6 +558,8 @@ export default function Viewer(props: Props) {
         onDragEnd={(e) => e.target === e.target.getStage() && setView((v) => ({ ...v, x: e.target.x(), y: e.target.y() }))}
         onWheel={onWheel}
         onClick={onClick}
+        onTouchStart={onTouchStart}
+        onTap={tap(onClick)}
         onContextMenu={onStageMenu}
         onMouseMove={onMouseMove}
         onMouseLeave={() => setCursor(null)}
@@ -541,15 +577,9 @@ export default function Viewer(props: Props) {
             const c = classMap.get(it.classification_id);
             const col = c?.color || "#888";
             const isSel = it.id === selectedId;
-            const itemMenu = (id: string) => (e: Konva.KonvaEventObject<PointerEvent>) => {
-              if (tool !== "select" || !props.onWallMenu) return;
-              e.evt.preventDefault();
-              e.cancelBubble = true;
-              props.onWallMenu(id, e.evt.clientX, e.evt.clientY, sheetPoint(e));
-            };
-            const select = (e: Konva.KonvaEventObject<MouseEvent>) => {
+            const select = (e: Press) => {
               // Konva fires click for every button: the right one belongs to the menu only.
-              if (tool !== "select" || e.evt.button !== 0) return; // let drawing tools receive the click
+              if (tool !== "select" || !isLeft(e.evt)) return; // let drawing tools receive the click
               e.cancelBubble = true;
               props.onSelect(it.id);
             };
@@ -557,7 +587,8 @@ export default function Viewer(props: Props) {
               const [x, y] = it.points[0];
               return (
                 <Circle key={it.id} x={x} y={y} radius={sw(isSel ? 10 : 7)} fill={col}
-                  stroke={isSel ? "#111" : "#fff"} strokeWidth={sw(2)} onClick={select} onContextMenu={itemMenu(it.id)} />
+                  stroke={isSel ? "#111" : "#fff"} strokeWidth={sw(2)} onClick={select} onTap={tap(select)}
+                  onContextMenu={itemMenu(it.id)} />
               );
             }
             if (it.kind === "area" && it.holes?.length) {
@@ -565,7 +596,7 @@ export default function Viewer(props: Props) {
               return (
                 <Shape key={it.id} stroke={col} strokeWidth={sw(isSel ? 6 : 4)} opacity={isSel ? 1 : 0.85}
                   fill={`${col}40`} lineJoin="round" hitStrokeWidth={sw(14)} dash={isSel ? [sw(10), sw(6)] : undefined}
-                  onClick={select} onContextMenu={itemMenu(it.id)}
+                  onClick={select} onTap={tap(select)} onContextMenu={itemMenu(it.id)}
                   sceneFunc={(ctx, shape) => {
                     ctx.beginPath();
                     ringPath(ctx, it.points, false);
@@ -579,7 +610,8 @@ export default function Viewer(props: Props) {
                 stroke={col} strokeWidth={sw(isSel ? 6 : 4)} opacity={isSel ? 1 : 0.85}
                 fill={it.kind === "area" ? `${col}40` : undefined}
                 lineCap="round" lineJoin="round" hitStrokeWidth={sw(14)}
-                dash={isSel ? [sw(10), sw(6)] : undefined} onClick={select} onContextMenu={itemMenu(it.id)} />
+                dash={isSel ? [sw(10), sw(6)] : undefined} onClick={select} onTap={tap(select)}
+                onContextMenu={itemMenu(it.id)} />
             );
           })}
           {items.filter((it) => props.doubleFlags?.has(it.id) && it.points.length > 1).map((it) => {
@@ -599,7 +631,7 @@ export default function Viewer(props: Props) {
         <Layer listening={tool === "select"}>
           {(props.markups || []).map((m) => (
             <MarkupShape key={m.id} m={m} sw={sw} selected={props.selectedMarkupId === m.id}
-              onPick={() => props.onMarkupSelect?.(m.id)} />
+              onPick={() => props.onMarkupSelect?.(m.id)} tap={tap} />
           ))}
         </Layer>
 
@@ -618,7 +650,7 @@ export default function Viewer(props: Props) {
                 <>
                   {mids.map((m, k) => (
                     <Circle key={`m${k}`} x={m.at[0]} y={m.at[1]} radius={sw(4)} fill="#fff" stroke="#6b7280"
-                      strokeWidth={sw(1.5)} draggable
+                      strokeWidth={sw(1.5)} draggable onContextMenu={itemMenu(selected.id)}
                       onDragStart={() => {
                         const next = [...pts];
                         next.splice(m.after + 1, 0, m.at);
@@ -631,7 +663,7 @@ export default function Viewer(props: Props) {
                   ))}
                   {pts.map((p, i) => (
                     <Circle key={`v${i}`} x={p[0]} y={p[1]} radius={sw(6)} fill="#fff" stroke="#111"
-                      strokeWidth={sw(2)} draggable
+                      strokeWidth={sw(2)} draggable onContextMenu={itemMenu(selected.id)}
                       onClick={(e) => {
                         e.cancelBubble = true;
                         if (e.evt.button === 0 && e.evt.altKey && pts.length > minPts) {
@@ -662,16 +694,18 @@ export default function Viewer(props: Props) {
                 const mid = face[Math.floor((face.length - 1) / 2)];
                 const next = face[Math.floor((face.length - 1) / 2) + 1] || mid;
                 const at: Point = [(mid[0] + next[0]) / 2, (mid[1] + next[1]) / 2];
-                const pick = (e: Konva.KonvaEventObject<MouseEvent>) => {
-                  if (e.evt.button !== 0) return;
+                const pick = (e: Press) => {
+                  if (!isLeft(e.evt)) return;
                   e.cancelBubble = true;
                   props.sideLines!.onPick(side as 0 | 1);
                 };
                 return (
                   <Group key={side}>
                     <Line points={face.flat()} stroke={SIDE_COLORS[side]} strokeWidth={sw(on ? 5 : 3)} opacity={on ? 1 : 0.7}
-                      dash={on ? undefined : [sw(8), sw(5)]} lineCap="round" lineJoin="round" hitStrokeWidth={sw(16)} onClick={pick} />
-                    <Circle x={at[0]} y={at[1]} radius={sw(9)} fill={SIDE_COLORS[side]} stroke="#fff" strokeWidth={sw(2)} onClick={pick} />
+                      dash={on ? undefined : [sw(8), sw(5)]} lineCap="round" lineJoin="round" hitStrokeWidth={sw(16)}
+                      onClick={pick} onTap={tap(pick)} onContextMenu={itemMenu(wall.id)} />
+                    <Circle x={at[0]} y={at[1]} radius={sw(9)} fill={SIDE_COLORS[side]} stroke="#fff" strokeWidth={sw(2)}
+                      onClick={pick} onTap={tap(pick)} onContextMenu={itemMenu(wall.id)} />
                     <Text x={at[0] - sw(9)} y={at[1] - sw(6)} width={sw(18)} align="center" text={side === 0 ? "A" : "B"}
                       fontSize={sw(12)} fontStyle="bold" fill="#fff" listening={false} />
                   </Group>
@@ -688,7 +722,7 @@ export default function Viewer(props: Props) {
               const selected = props.selectedWallId === wall.id;
               const opacity = wall.removed && !selected ? 0.45 : 0.95;
               return (
-                <Group key={wall.id} opacity={opacity} onClick={selectOverlay(wall.id)}>
+                <Group key={wall.id} opacity={opacity} onClick={selectOverlay(wall.id)} onTap={tap(selectOverlay(wall.id))}>
                   {wall.detection.map((path, index) => (
                     <Line key={index} points={path.flat()} stroke={DETECTION_COLOR} strokeWidth={sw(selected ? 6 : 4)}
                       hitStrokeWidth={sw(14)} lineCap="round" lineJoin="round" />
@@ -727,7 +761,7 @@ export default function Viewer(props: Props) {
         {props.showAnnotations && props.wallOverlays.some((wall) => wall.boundaries.length > 0 && !wall.removed) && (
           <Layer listening={!!props.selectWall && tool === "select"}>
             {props.wallOverlays.filter((wall) => !wall.removed && wall.color).map((wall) => (
-              <Group key={wall.id} onClick={selectOverlay(wall.id)}>
+              <Group key={wall.id} onClick={selectOverlay(wall.id)} onTap={tap(selectOverlay(wall.id))}>
                 {wall.boundaries.map((boundary, index) => (
                   <Line key={index} points={boundary.flat()} stroke={wall.color!}
                     strokeWidth={sw(props.selectedWallId === wall.id ? 5 : 3)} hitStrokeWidth={sw(13)}
@@ -802,13 +836,16 @@ export default function Viewer(props: Props) {
 }
 
 /** One markup on the plan: a pen line, a highlight, a note or a picture. Clicking it selects it (Select tool). */
-function MarkupShape({ m, sw, selected, onPick }: { m: SheetMarkup; sw: (px: number) => number; selected: boolean; onPick: () => void }) {
-  const pick = (e: Konva.KonvaEventObject<MouseEvent>) => {
-    if (e.evt.button !== 0) return;
+function MarkupShape({ m, sw, selected, onPick, tap }: {
+  m: SheetMarkup; sw: (px: number) => number; selected: boolean; onPick: () => void;
+  tap: (run: (e: Press) => void) => (e: Konva.KonvaEventObject<Event>) => void;
+}) {
+  const pick = (e: Press) => {
+    if (!isLeft(e.evt)) return;
     e.cancelBubble = true;
     onPick();
   };
-  const xs =m.points.map((p) => p[0]);
+  const xs = m.points.map((p) => p[0]);
   const ys = m.points.map((p) => p[1]);
   const x0 = Math.min(...xs), y0 = Math.min(...ys);
   const box = { x: x0, y: y0, w: Math.max(...xs) - x0, h: Math.max(...ys) - y0 };
@@ -820,7 +857,7 @@ function MarkupShape({ m, sw, selected, onPick }: { m: SheetMarkup; sw: (px: num
     return (
       <Group>
         <Line points={m.points.flat()} stroke={m.color} strokeWidth={sw(4)} lineCap="round" lineJoin="round"
-          hitStrokeWidth={sw(14)} onClick={pick} />
+          hitStrokeWidth={sw(14)} onClick={pick} onTap={tap(pick)} />
         {outline}
       </Group>
     );
@@ -828,7 +865,7 @@ function MarkupShape({ m, sw, selected, onPick }: { m: SheetMarkup; sw: (px: num
   if (m.kind === "highlight") {
     return (
       <Group>
-        <Rect x={box.x} y={box.y} width={box.w} height={box.h} fill={`${m.color}55`} onClick={pick} />
+        <Rect x={box.x} y={box.y} width={box.w} height={box.h} fill={`${m.color}55`} onClick={pick} onTap={tap(pick)} />
         {outline}
       </Group>
     );
@@ -836,19 +873,19 @@ function MarkupShape({ m, sw, selected, onPick }: { m: SheetMarkup; sw: (px: num
   if (m.kind === "note") {
     const [x, y] = m.points[0];
     return (
-      <Label x={x} y={y} onClick={pick}>
+      <Label x={x} y={y} onClick={pick} onTap={tap(pick)}>
         <Tag fill="#fef9c3" stroke={m.color} strokeWidth={sw(1.5)} cornerRadius={sw(3)} />
         <Text text={m.text || ""} fontSize={sw(14)} padding={sw(5)} fill="#1f2937" />
       </Label>
     );
   }
-  return <MarkupPicture m={m} box={box} sw={sw} selected={selected} onPick={pick} />;
+  return <MarkupPicture m={m} box={box} sw={sw} selected={selected} onPick={pick} onTap={tap(pick)} />;
 }
 
 /** A picture markup: its data URL is loaded once, then drawn in its box. */
-function MarkupPicture({ m, box, sw, selected, onPick }: {
+function MarkupPicture({ m, box, sw, selected, onPick, onTap }: {
   m: SheetMarkup; box: { x: number; y: number; w: number; h: number }; sw: (px: number) => number; selected: boolean;
-  onPick: (e: Konva.KonvaEventObject<MouseEvent>) => void;
+  onPick: (e: Press) => void; onTap: (e: Konva.KonvaEventObject<Event>) => void;
 }) {
   const [img, setImg] = useState<HTMLImageElement | null>(null);
   useEffect(() => {
@@ -860,7 +897,7 @@ function MarkupPicture({ m, box, sw, selected, onPick }: {
   }, [m.data]);
   return (
     <Group>
-      {img && <KImage image={img} x={box.x} y={box.y} width={box.w} height={box.h} onClick={onPick} />}
+      {img && <KImage image={img} x={box.x} y={box.y} width={box.w} height={box.h} onClick={onPick} onTap={onTap} />}
       {selected && <Rect x={box.x - sw(5)} y={box.y - sw(5)} width={box.w + sw(10)} height={box.h + sw(10)} stroke="#2563eb"
         dash={[sw(6), sw(4)]} strokeWidth={sw(1.5)} listening={false} />}
     </Group>
