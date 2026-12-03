@@ -72,14 +72,239 @@ def fix_text(s: str, inline: bool = False) -> str:
     return s
 
 
-def page_text(page: "fitz.Page", textpage: "fitz.TextPage | None" = None) -> str:
-    """All text on a page, one line per PDF text line, with garbled spans repaired span by span. `textpage` is the page's
-    parsed text layer (TEXT_FLAGS) when the caller already has it: each get_text call parses the page again."""
+# Whole fonts whose glyph codes are shifted by a constant (a font without a Unicode map: every character is the real one
+# minus 29, so "UNDERSIDE" comes out as "81'(56,'(" with \x03 for each space). Found per font on each page, from the
+# words the text decodes to, so no file is special-cased. The words are the ones a drawing set is made of.
+SHIFT_WORDS = frozenset((
+    "WALL", "WALLS", "TYPE", "TYPES", "PARTITION", "PARTITIONS", "FLOOR", "FLR", "PLAN", "PLANS", "SECTION", "DETAIL",
+    "DETAILS", "SCHEDULE", "NOTE", "NOTES", "GYPSUM", "BOARD", "STUD", "STUDS", "FRAMING", "STEEL", "DECK", "CEILING",
+    "HEIGHT", "UNDERSIDE", "STRUCTURE", "STRUCTURAL", "SLAB", "CONCRETE", "ROOM", "BATH", "KITCHEN", "CLOSET", "DOOR",
+    "WINDOW", "FINISH", "LEGEND", "ELEVATION", "ARCHITECTURAL", "GENERAL", "EXISTING", "PROPOSED", "TYPICAL", "SHEET",
+    "DRAWING", "TITLE", "SCALE", "LEVEL", "ROOF", "BASEMENT", "CELLAR", "FIRE", "RATED", "INSULATION", "PROJECT",
+    "CONTRACTOR", "PROGRESS", "SEE", "THE", "AND", "FOR", "WITH", "NOT", "ALL", "EACH", "SIDE", "FACE", "BOTH", "INTERIOR",
+    "EXTERIOR", "HOUR", "HOURS", "UNLESS", "NOTED", "ABOVE", "BELOW", "FINISHED", "CLEAR", "MECHANICAL", "ELECTRICAL",
+    "PLUMBING", "ALTERNATE", "BETWEEN", "PARTY", "ASSEMBLY", "CORRIDOR", "STAIR", "LOBBY", "BEDROOM", "LIVING", "DINING",
+))
+SHIFT_RANGE = tuple(sorted((s for s in range(-40, 41) if s), key=lambda s: (abs(s), s)))  # small shifts win ties
+SHIFT_MIN_WORDS = 3          # dictionary words a shift must decode to, and more than twice the unshifted count
+PRINTABLE_CODES = frozenset(range(33, 127))
+
+
+def shift_text(text: str, shift: int) -> str:
+    """Each character moved by `shift` code points; a code that is not a character stays as it is."""
+    out = []
+    for c in text:
+        code = ord(c) + shift
+        out.append(chr(code) if 0 <= code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF else c)
+    return "".join(out)
+
+
+def _word_hits(text: str) -> int:
+    return sum(1 for word in re.findall(r"[A-Za-z]{2,}", text) if word.upper() in SHIFT_WORDS)
+
+
+def _printable_share(text: str) -> float:
+    chars = [c for c in text if c != " "]
+    return sum(ord(c) in PRINTABLE_CODES for c in chars) / len(chars) if chars else 1.0
+
+
+def _alnum_share(text: str) -> float:
+    chars = [c for c in text if c != " "]
+    return sum(c.isascii() and c.isalnum() for c in chars) / len(chars) if chars else 1.0
+
+
+def font_shift(sample: str) -> int:
+    """The constant shift that turns a font's text into real text, or 0 when the text is read as it is printed.
+
+    A shift wins when the shifted text holds dictionary words the plain text does not (at least SHIFT_MIN_WORDS, more
+    than twice as many). Text with no words at all (sheet marks, dimensions) is shifted only when the plain text is mostly
+    not printable and the shifted text is printable; that is how a callout such as "2A" in a shifted font is found.
+    """
+    sample = sample[:4000]
+    if len(sample.replace(" ", "")) < 12:
+        return 0
+    plain = _word_hits(sample)
+    best, best_hits = 0, max(SHIFT_MIN_WORDS - 1, 2 * plain)
+    for shift in SHIFT_RANGE:
+        hits = _word_hits(shift_text(sample, shift))
+        if hits > best_hits:
+            best, best_hits = shift, hits
+    if best:
+        return best
+    if plain == 0 and _printable_share(sample) < 0.75:
+        shift = max(SHIFT_RANGE, key=lambda s: (_alnum_share(shift_text(sample, s)), _printable_share(shift_text(sample, s))))
+        decoded = shift_text(sample, shift)
+        if _printable_share(decoded) >= 0.9 and _alnum_share(decoded) >= 0.5:
+            return shift
+    return 0
+
+
+def repair_shifted_fonts(blocks: list[dict]) -> dict[str, int]:
+    """Decode, in place, every span of a shifted font in a page's "dict" text blocks. Returns {font: shift} applied."""
+    samples: dict[str, list[str]] = {}
+    for block in blocks:
+        for line in block.get("lines", []):
+            for span in line.get("spans", []):
+                samples.setdefault(span.get("font", ""), []).append(span.get("text", ""))
+    shifts = {font: font_shift(" ".join(parts)) for font, parts in samples.items()}
+    shifts = {font: shift for font, shift in shifts.items() if shift}
+    if shifts:
+        for block in blocks:
+            for line in block.get("lines", []):
+                for span in line.get("spans", []):
+                    if span.get("font", "") in shifts:
+                        span["text"] = shift_text(span.get("text", ""), shifts[span.get("font", "")])
+    return shifts
+
+
+def page_dict(page: "fitz.Page", textpage: "fitz.TextPage | None" = None) -> dict:
+    """The page's text as "dict" blocks, with shifted fonts decoded. Reads the page; use PageRead.blocks when one exists."""
+    data = page.get_text("dict", flags=TEXT_FLAGS, textpage=textpage)
+    repair_shifted_fonts(data.get("blocks", []))
+    return data
+
+
+def page_text(page: "fitz.Page | PageRead", textpage: "fitz.TextPage | None" = None) -> str:
+    """All text on a page, one line per PDF text line, with garbled spans repaired span by span."""
     lines = []
-    for block in page.get_text("dict", flags=TEXT_FLAGS, textpage=textpage).get("blocks", []):
+    for block in as_read(page, textpage).blocks:
         for line in block.get("lines", []):
             lines.append("".join(fix_text(sp["text"], inline=True) for sp in line.get("spans", [])))
     return "\n".join(lines)
+
+
+TEXT_SHORT = 40  # a page with fewer text characters than this is checked for vector drawings (a scan, outlined text)
+
+
+def _contents_size(page: "fitz.Page") -> int:
+    """Bytes in the page's drawing stream. A page with no content stream (blank) raises in some PyMuPDF builds: 0 then."""
+    try:
+        return len(page.read_contents())
+    except Exception:  # noqa: BLE001 - a blank or damaged stream is an empty drawing, not a failed page
+        return 0
+
+
+@dataclass
+class PageRead:
+    """Everything the upload reads from one PDF page, read once: the decoded text blocks, words, pictures, the size of
+    the drawing stream, links, annotations, the page label and whether it has vector drawings. The render process builds
+    it and sends it to the upload as JSON (to_json / from_json); every later stage uses this object, never the page.
+    `tables` is the page's ruled tables (None until they are found; `table_note` says why they were not)."""
+    index: int
+    width: float
+    height: float
+    rotation: int
+    matrix: list
+    blocks: list
+    words: list = field(default_factory=list)
+    images: list = field(default_factory=list)
+    contents: int = 0
+    links: list = field(default_factory=list)
+    annots: list = field(default_factory=list)
+    label: str = ""
+    vector: bool = False
+    shifted_fonts: dict = field(default_factory=dict)
+    tables: list | None = None
+    table_note: str = ""
+    source: object = field(default=None, repr=False, compare=False)  # the fitz page, in this process only
+
+    @classmethod
+    def from_page(cls, page: "fitz.Page", textpage: "fitz.TextPage | None" = None) -> "PageRead":
+        rect = page.rect
+        data = page.get_text("dict", flags=TEXT_FLAGS, textpage=textpage)
+        blocks = data.get("blocks", [])
+        shifted = repair_shifted_fonts(blocks)
+        words = [[*word[:4], word[4]] for word in page.get_text("words", textpage=textpage)]
+        images = [{"xref": entry[0], "width": entry[2], "height": entry[3],
+                   "rects": [list(rect_) for rect_ in page.get_image_rects(entry[0])]}
+                  for entry in page.get_images(full=True)]
+        links = []
+        for link in page.get_links():
+            item = {key: link[key] for key in ("kind", "page", "uri", "xref") if link.get(key) is not None}
+            if link.get("from") is not None:
+                item["from"] = list(link["from"])
+            links.append(item)
+        annots = [{"content": annotation.info.get("content") or "", "type": annotation.type[1], "xref": annotation.xref,
+                   "rect": list(annotation.rect)} for annotation in (page.annots() or ())]
+        try:
+            label = page.get_label() or ""
+        except Exception:  # noqa: BLE001 - a damaged label table
+            label = ""
+        chars = sum(len(span.get("text", "").strip()) for block in blocks for line in block.get("lines", [])
+                    for span in line.get("spans", []))
+        return cls(index=page.number, width=rect.width, height=rect.height, rotation=page.rotation,
+                   matrix=list(page.rotation_matrix), blocks=blocks, words=words, images=images,
+                   contents=_contents_size(page), links=links, annots=annots, label=label,
+                   vector=bool(page.get_drawings()) if chars < TEXT_SHORT else False, shifted_fonts=shifted,
+                   source=page)
+
+    @property
+    def rect(self) -> "fitz.Rect":
+        return fitz.Rect(0, 0, self.width, self.height)
+
+    @property
+    def rotation_matrix(self) -> "fitz.Matrix":
+        return fitz.Matrix(*self.matrix)
+
+    def has_drawing(self) -> bool:
+        """Vector drawings or pictures on the page: a blank page or a page of nothing does not need OCR."""
+        return bool(self.images) or self.vector
+
+    def to_json(self) -> dict:
+        return {"index": self.index, "width": self.width, "height": self.height, "rotation": self.rotation,
+                "matrix": self.matrix, "blocks": self.blocks, "words": self.words, "images": self.images,
+                "contents": self.contents, "links": self.links, "annots": self.annots, "label": self.label,
+                "vector": self.vector, "shifted_fonts": self.shifted_fonts}
+
+    @classmethod
+    def from_json(cls, data: dict) -> "PageRead":
+        return cls(**{key: data[key] for key in cls.__dataclass_fields__ if key in data and key not in ("tables", "table_note", "source")})
+
+
+def as_read(page: "fitz.Page | PageRead", textpage: "fitz.TextPage | None" = None) -> PageRead:
+    """The page's PageRead: the object itself, or a read of a fitz page (one read, kept on the returned object)."""
+    return page if isinstance(page, PageRead) else PageRead.from_page(page, textpage)
+
+
+class _OverBudget(BaseException):
+    """Raised inside a table search that has used its time. A BaseException, so no `except Exception` in the search
+    swallows it."""
+
+
+TABLE_BUDGET_NOTE = "tables skipped: time limit"
+
+
+def budgeted(work, budget_s: float) -> tuple[object, str]:
+    """Run work() in its own thread for at most budget_s seconds. The thread stops itself at the next Python call once the
+    time is up (so the search does not keep using the processor), and the caller gets (None, TABLE_BUDGET_NOTE)."""
+    outcome: dict = {}
+    deadline = time.monotonic() + budget_s
+
+    def run() -> None:
+        def stop_at_deadline(frame, event, arg):  # called on every new call: cheap, and it is the only place a search can stop
+            if time.monotonic() > deadline:
+                raise _OverBudget()
+            return None
+
+        sys.settrace(stop_at_deadline)
+        try:
+            outcome["value"] = work()
+        except _OverBudget:
+            outcome["timeout"] = True
+        except Exception:  # noqa: BLE001 - a failed search is a note on the page, never a failed upload
+            log.warning("A page's table search failed", exc_info=True)
+            outcome["error"] = True
+        finally:
+            sys.settrace(None)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(budget_s + 1.0)
+    if "value" in outcome:
+        return outcome["value"], ""
+    if outcome.get("error"):
+        return None, "tables skipped: search failed"
+    return None, TABLE_BUDGET_NOTE
 
 
 def _to_inches(text: str) -> float:
@@ -174,21 +399,22 @@ def _clean_line(text: str) -> str:
     return " ".join(re.sub(r"^[\x00-\x20=|_~•·–—-]+", "", re.sub(r"[\x00-\x1f]", " ", text)).split())
 
 
-def _visible_lines(page: "fitz.Page", textpage: "fitz.TextPage | None" = None) -> list[dict]:
+def _visible_lines(page: "fitz.Page | PageRead") -> list[dict]:
     """Text lines in visible-page coordinates."""
-    rot = page.rotation_matrix  # text coordinates are unrotated; map them to the visible sheet
+    read = as_read(page)
+    rot = read.rotation_matrix  # text coordinates are unrotated; map them to the visible sheet
     out = []
-    for block in page.get_text("dict", flags=TEXT_FLAGS, textpage=textpage).get("blocks", []):
+    for block in read.blocks:
         for line in block.get("lines", []):
             spans = []
             for sp in line.get("spans", []):
                 text = fix_text(sp["text"], inline=True)
                 if text.strip():
-                    box = fitz.Rect(sp["bbox"]) * rot if page.rotation else fitz.Rect(sp["bbox"])
+                    box = fitz.Rect(sp["bbox"]) * rot if read.rotation else fitz.Rect(sp["bbox"])
                     spans.append((sp["size"], text, box))
             if not spans:
                 continue
-            r = fitz.Rect(line["bbox"]) * rot if page.rotation else fitz.Rect(line["bbox"])
+            r = fitz.Rect(line["bbox"]) * rot if read.rotation else fitz.Rect(line["bbox"])
             out.append({"text": _clean_line("".join(t for _, t, _ in spans)), "size": max(size for size, _, _ in spans),
                         "x0": r.x0, "y0": r.y0, "x1": r.x1, "y1": r.y1,
                         "spans": [(size, t.strip(), box) for size, t, box in spans]})
@@ -221,14 +447,18 @@ def drawing_list(lines: list[dict]) -> dict[str, str]:
     return found if len(found) >= 5 else {}
 
 
-def sheet_context(document: "fitz.Document") -> SheetContext:
-    """Read once per PDF. Any trouble leaves the context empty: each page can still be read on its own."""
+def sheet_context(document: "fitz.Document | list[PageRead] | dict[int, PageRead]") -> SheetContext:
+    """Read once per PDF. Any trouble leaves the context empty: each page can still be read on its own. Takes the
+    PageReads of the set (by page index) or a document."""
     try:
         seen: Counter = Counter()
         index: dict[str, str] = {}
         visible: dict[int, list[dict]] = {}
         pages = 0
-        for i, page in enumerate(document):
+        items = sorted(document.items()) if isinstance(document, dict) else list(enumerate(document))
+        for i, page in items:
+            if page is None:
+                continue
             lines = visible[i] = _visible_lines(page)
             if i < INDEX_PAGES:
                 for key, name in drawing_list(lines).items():
@@ -290,7 +520,7 @@ def _labelled_title(corner: list[dict], blocks: list[dict], width: float) -> str
     return ""
 
 
-def _sheet_number(page: "fitz.Page", spans: list[tuple[float, str, float, float]]) -> str:
+def _sheet_number(label: str, spans: list[tuple[float, str, float, float]]) -> str:
     """The largest number-like text of the title block, whole or printed in pieces. The PDF's own page label decides
     between candidates when it names one of them."""
     singles = [(size, t) for size, t, _, _ in spans if SHEET_NUMBER.match(t)]
@@ -300,16 +530,12 @@ def _sheet_number(page: "fitz.Page", spans: list[tuple[float, str, float, float]
         candidates.insert(0, joined)  # a small tag or drawing reference never beats a much larger split number
     elif joined:
         candidates.append(joined)
-    try:
-        label = page.get_label()
-    except Exception:  # noqa: BLE001 - a damaged label table
-        label = ""
     named = {_number_key(t) for t in re.split(r"[\s\x00]+|(?<=[A-Za-z])-(?=[A-Z]{1,2}-?\d)", label or "")
              if SHEET_NUMBER.match(t)}
     return next((c for c in candidates if _number_key(c) in named), candidates[0] if candidates else "")
 
 
-def guess_sheet_info(page: "fitz.Page", context: SheetContext | None = None,
+def guess_sheet_info(page: "fitz.Page | PageRead", context: SheetContext | None = None,
                      textpage: "fitz.TextPage | None" = None) -> tuple[str, str]:
     """Sheet number and title from the title block (bottom-right). `context` (see sheet_context) says what the rest of
     the set shows; without it the page is read on its own.
@@ -317,14 +543,15 @@ def guess_sheet_info(page: "fitz.Page", context: SheetContext | None = None,
     Title, most reliable first: the text under a printed title field name; the set's drawing list; the largest text of
     the title block that reads like a drawing title."""
     context = context or SheetContext()
-    w = page.rect.width
-    lines = context.lines.pop(page.number, None)  # read by sheet_context already
+    read = as_read(page, textpage)
+    w = read.rect.width
+    lines = context.lines.pop(read.index, None)  # read by sheet_context already
     if lines is None:
-        lines = _visible_lines(page, textpage)
-    corner = [line for line in lines if _in_corner(line, page)]
+        lines = _visible_lines(read)
+    corner = [line for line in lines if _in_corner(line, read)]
     spans = sorted(((size, t, r.x0, r.y0) for line in corner for size, t, r in line["spans"]
-                    if r.x0 > w * 0.6 and r.y0 > page.rect.height * 0.6), key=lambda s: -s[0])
-    number = _sheet_number(page, spans)
+                    if r.x0 > w * 0.6 and r.y0 > read.rect.height * 0.6), key=lambda s: -s[0])
+    number = _sheet_number(read.label, spans)
     blocks = _grouped([line for line in corner if _title_line(line) and _plain(line["text"]) not in context.repeated
                        and line["text"] != number])
     title = _labelled_title(corner, blocks, w) or context.index.get(_number_key(number), "")
@@ -339,10 +566,11 @@ def guess_sheet_info(page: "fitz.Page", context: SheetContext | None = None,
     return number[:50], title[:255]
 
 
-def is_scanned(page: "fitz.Page", text: str | None = None) -> bool:
+def is_scanned(page: "fitz.Page | PageRead", text: str | None = None) -> bool:
     """A page with images but (almost) no text and no vector drawings is a scan."""
-    text = page_text(page) if text is None else text
-    return len(text.strip()) < 20 and not page.get_drawings() and bool(page.get_images())
+    read = as_read(page)
+    text = page_text(read) if text is None else text
+    return len(text.strip()) < 20 and not read.vector and bool(read.images)
 
 
 def _render(page: "fitz.Page", out_path: str, max_px: int, dpi: float, thumb_path: str | None = None) -> tuple[int, int, float]:
@@ -395,7 +623,7 @@ class PageRenderer:
 
     def __init__(self, path: str, jobs: list[dict]):
         self._cond = threading.Condition()
-        self._ready: dict[int, tuple[int, int, float, list | None]] = {}
+        self._ready: dict[int, dict] = {}
         self._pending = {job["index"] for job in jobs}
         self._procs: list[subprocess.Popen] = []
         self._last_progress = time.monotonic()
@@ -422,7 +650,7 @@ class PageRenderer:
                 except ValueError:  # stray output is not a page result
                     continue
                 with self._cond:
-                    self._ready[item["index"]] = (item["w"], item["h"], item["dpi"], item.get("tables"))
+                    self._ready[item["index"]] = item
                     self._pending.discard(item["index"])
                     self._last_progress = time.monotonic()
                     self._cond.notify_all()
@@ -439,9 +667,9 @@ class PageRenderer:
         self._pending.clear()
         self._cond.notify_all()
 
-    def take(self, index: int) -> tuple[int, int, float, list | None] | None:
-        """(width, height, dpi, tables) of the page image once it is on disk, or None when no process rendered it. The
-        tables are None when the process was not asked to find them."""
+    def take(self, index: int) -> dict | None:
+        """The page as its render process reported it, once it is done: {w, h, dpi, read (PageRead JSON), tables,
+        table_note}. None when no process rendered it. The tables are None with a note when they were not found in time."""
         with self._cond:
             while index in self._pending:
                 if time.monotonic() - self._last_progress > RENDER_STALL_S:
@@ -485,8 +713,7 @@ def _start_context_capture(db, plan: PlanFile, document: fitz.Document) -> bool:
         return False
 
 
-def _save_rendered_context(db, page: fitz.Page, sheet: Sheet, ocr_words: list[dict] | None,
-                          textpage: "fitz.TextPage | None" = None, tables: list | None = None) -> bool:
+def _save_rendered_context(db, read: PageRead, sheet: Sheet, ocr_words: list[dict] | None) -> bool:
     sheet_id, file_id = sheet.id, sheet.file_id
     try:
         from app.core.context_db import ContextSessionLocal
@@ -495,8 +722,7 @@ def _save_rendered_context(db, page: fitz.Page, sheet: Sheet, ocr_words: list[di
         from app.services.context.store import save_page_context
 
         try:
-            payload = extract_page_context(page, sheet, ocr_words=ocr_words, allow_ocr=False, textpage=textpage,
-                                           tables=tables)
+            payload = extract_page_context(read, sheet, ocr_words=ocr_words, allow_ocr=False)
         except Exception:
             log.exception("Could not extract context for sheet %s", sheet_id)
             payload = {**page_context_metadata(sheet), "status": "failed", "error": "PDF page context extraction failed."}
@@ -517,10 +743,28 @@ def _save_rendered_context(db, page: fitz.Page, sheet: Sheet, ocr_words: list[di
         return False
 
 
+def _save_failed_page_context(db, f: PlanFile, index: int, page_id: str, error: str) -> bool:
+    """A page that could not be read still gets its context row, with status failed and the reason, so every page of the
+    PDF is accounted for in the saved context."""
+    try:
+        from app.core.context_db import ContextSessionLocal
+        from app.services.context.store import save_page_context
+
+        with ContextSessionLocal() as context:
+            save_page_context(context, document_id=f.id, page_id=page_id, page_number=index + 1,
+                              sheet_number=f"Page {index + 1}", title="", width=0, height=0, dpi=0, status="failed",
+                              error=error[:1000], metadata={"tables": {"count": 0, "note": "page not read"}})
+            context.commit()
+        return True
+    except Exception:  # noqa: BLE001 - the context database may be down; the upload itself goes on
+        log.exception("Could not save the failed context row for page %s of %s", index + 1, f.id)
+        return False
+
+
 _corner_reads: dict[str, int] = {}  # title block OCR reads done so far for each PDF being processed
 
 
-def _title_from_corner(page: "fitz.Page", image_path: str, width: int, height: int, text: str, file_id: str,
+def _title_from_corner(page: "fitz.Page | PageRead", image_path: str, width: int, height: int, text: str, file_id: str,
                        number: str, title: str) -> tuple[str, str]:
     """Sheet number and title for a drawing page with no text layer (outlined text), read from its title block corner.
 
@@ -528,9 +772,10 @@ def _title_from_corner(page: "fitz.Page", image_path: str, width: int, height: i
     the web request. Pages with text, blank pages and pages beyond the per-PDF OCR cap are left as they are."""
     from app.services.documents import ocr, ocr_fallback
 
+    read = as_read(page)
     if len(text.strip()) >= 20 or not settings.ocr_enabled or _corner_reads.get(file_id, 0) >= settings.ocr_max_pages_per_pdf:
         return number, title
-    if not ocr_fallback.has_drawing(page):
+    if not read.has_drawing():
         return number, title
     _corner_reads[file_id] = _corner_reads.get(file_id, 0) + 1
     try:
@@ -543,9 +788,10 @@ def _title_from_corner(page: "fitz.Page", image_path: str, width: int, height: i
     return number, title
 
 
-def _add_page(db, f: PlanFile, page: "fitz.Page", i: int, out_dir: str, start_order: int, planned: dict,
-              renderer: "PageRenderer | None", capture_context: bool, context: "SheetContext | None" = None) -> bool:
-    """Save one page as a sheet: image, thumbnail, number, title, scale and its saved text. Returns whether context
+def _add_page(db, f: PlanFile, page: "fitz.Page", read: PageRead, i: int, out_dir: str, start_order: int, planned: dict,
+              rendered: dict | None, capture_context: bool, context: "SheetContext | None" = None) -> bool:
+    """Save one page as a sheet: image, thumbnail, number, title, scale and its saved text. `read` is the page's one read
+    (PageRead) and `rendered` the render process's report of the page image, when there is one. Returns whether context
     capture is still on."""
     file_id = f.id
     existing = db.query(Sheet).filter_by(file_id=file_id, page_index=i).order_by(Sheet.created_at, Sheet.id).first()
@@ -556,22 +802,19 @@ def _add_page(db, f: PlanFile, page: "fitz.Page", i: int, out_dir: str, start_or
             _render(page, existing.thumb_path, THUMB_PX, 1000)
         f.pages_done = max(f.pages_done, i + 1)
         db.commit()
-        return _save_rendered_context(db, page, existing, None) if capture_context else False
+        return _save_rendered_context(db, read, existing, None) if capture_context else False
     sid = planned.get(i) or uid()
     img = os.path.join(out_dir, f"{sid}.png")
     thumb = os.path.join(out_dir, f"{sid}_thumb.png")
-    rendered = renderer.take(i) if renderer is not None else None
-    tables = None  # the page's tables, when the render process found them (render_worker)
     if rendered is not None and os.path.isfile(img) and os.path.isfile(thumb):
-        width, height, dpi, tables = rendered
+        width, height, dpi = rendered["w"], rendered["h"], rendered["dpi"]
     else:
         width, height, dpi = _render(page, img, settings.max_render_px, settings.render_dpi, thumb)
 
-    textpage = page.get_textpage(flags=TEXT_FLAGS)  # parsed once for the title block, the text and the saved context
-    number, title = guess_sheet_info(page, context, textpage)
-    text = page_text(page, textpage)
+    number, title = guess_sheet_info(read, context)
+    text = page_text(read)
     words = None
-    if is_scanned(page, text):
+    if is_scanned(read, text):
         # No text layer: read the sheet image with OCR (cached for wall tags and room names later).
         try:
             words = sheet_ocr(img)
@@ -581,7 +824,7 @@ def _add_page(db, f: PlanFile, page: "fitz.Page", i: int, out_dir: str, start_or
         except Exception:  # noqa: BLE001 - OCR is a nice-to-have; never fail the upload on it
             log.exception("OCR failed on page %s of %s", i + 1, f.filename)
     elif not (number or title):
-        number, title = _title_from_corner(page, img, width, height, text, f.id, number, title)
+        number, title = _title_from_corner(read, img, width, height, text, f.id, number, title)
     scale = detect_scale(text)
     sheet = Sheet(
         id=sid, project_id=f.project_id, file_id=f.id, page_index=i, number=number or f"Page {i + 1}", title=title,
@@ -592,7 +835,7 @@ def _add_page(db, f: PlanFile, page: "fitz.Page", i: int, out_dir: str, start_or
     db.add(sheet)
     f.pages_done = max(f.pages_done, i + 1)
     db.commit()
-    return _save_rendered_context(db, page, sheet, words, textpage, tables) if capture_context else False
+    return _save_rendered_context(db, read, sheet, words) if capture_context else False
 
 
 def archive_replaced(db: Session, new: PlanFile) -> int:
@@ -633,7 +876,7 @@ def process_file(file_id: str) -> None:
             db.commit()
             # Every page still missing starts rendering now, in background processes; the analysis below takes each page
             # when it is ready. The rendering is started before the set is read, so it overlaps with that work.
-            have = {x for (x,) in db.query(Sheet.page_index).filter(Sheet.file_id == file_id)}
+            have = {index: sid for sid, index in db.query(Sheet.id, Sheet.page_index).filter(Sheet.file_id == file_id)}
             planned: dict[int, str] = {k: uid() for k in range(doc.page_count) if k not in have}
             jobs = [{"index": k, "image": os.path.join(out_dir, f"{sid}.png"), "thumb": os.path.join(out_dir, f"{sid}_thumb.png"),
                      "max_px": settings.max_render_px, "dpi": settings.render_dpi, "tables": True}
@@ -641,18 +884,39 @@ def process_file(file_id: str) -> None:
             renderer = PageRenderer(f.path, jobs)
             try:
                 capture_context = _start_context_capture(db, f, doc)
-                context = sheet_context(doc)  # repeated title block text and the drawing list need the whole set
+                # Each page is read once: by the render process that rendered it (text, pictures, links, labels and the
+                # tables it found within the time budget), or here when no process did. The set-wide title context
+                # needs every page's text first, so the reads are collected before the pages are saved.
+                renders = {k: renderer.take(k) for k in planned}
+                reads: dict[int, PageRead] = {}
+                read_errors: dict[int, Exception] = {}
+                for i in range(doc.page_count):
+                    try:
+                        payload = renders.get(i)
+                        read = (PageRead.from_json(payload["read"]) if payload and payload.get("read")
+                                else PageRead.from_page(doc[i]))
+                        if payload:  # the tables the render process found (or the note saying why it did not)
+                            read.tables, read.table_note = payload.get("tables"), payload.get("table_note") or ""
+                        reads[i] = read
+                    except Exception as exc:  # noqa: BLE001 - one unreadable page must not lose the others
+                        log.exception("Page %s of %s could not be read", i + 1, file_id)
+                        read_errors[i] = exc
+                context = sheet_context(reads)  # repeated title block text and the drawing list need the whole set
                 for i in range(doc.page_count):
                     f = db.query(PlanFile).filter_by(id=file_id).populate_existing().with_for_update().one_or_none()
                     if f is None:  # the file was deleted while it was being processed
                         return
                     try:
-                        capture_context = _add_page(db, f, doc[i], i, out_dir, start_order, planned, renderer,
-                                                    capture_context, context)
-                    except Exception:  # noqa: BLE001 - one damaged page must not lose the other pages
+                        if i in read_errors:
+                            raise read_errors[i]
+                        capture_context = _add_page(db, f, doc[i], reads[i], i, out_dir, start_order, planned,
+                                                    renders.get(i), capture_context, context)
+                    except Exception as exc:  # noqa: BLE001 - one damaged page must not lose the other pages
                         db.rollback()
                         log.exception("Page %s of %s could not be processed", i + 1, file_id)
                         unreadable.append(i + 1)
+                        if capture_context:  # the page still gets its context row, saying it failed
+                            _save_failed_page_context(db, f, i, planned.get(i) or have.get(i) or uid(), str(exc))
             finally:
                 renderer.close()
 

@@ -16,9 +16,30 @@ An upload keeps its original PDF and rendered page images in the existing QTO st
 
 Coordinates use the rendered page's pixel dimensions. Original text and OCR evidence remain separate from the normalized search values. Text indexes support lookup by phrase, and document relationship records use source IDs from the current PDF. Missing and ambiguous references retain their evidence and status.
 
+## One read per page
+
+Each page is read once, and every stage uses that read (`pdf_processing.PageRead`):
+
+- The render process (`render_worker.py`, up to six at once) renders the page image and reads the page: decoded text
+  blocks, words, pictures, drawing-stream size, links, annotations, the page label and whether it has vector drawings.
+  The read travels back to the upload as JSON.
+- The same process finds the page's ruled tables, within `TABLE_TIME_BUDGET_S` (`table_time_budget_s`, default 20 s).
+  Tables are searched on every page. A search that runs past its budget stops itself, the page keeps its text, and its
+  context records `tables skipped: time limit` in `metadata.tables.note`. The note is never silent.
+- The upload collects every page's read before it writes the set-wide title context (repeated title block text, the
+  drawing list). Then it saves each page's context from the read. A page no render process read is read once in the
+  upload, and its tables are searched within the same budget.
+- Shifted fonts are decoded per font and per page (`font_shift`): a font whose text decodes to dictionary words
+  (WALL, TYPE, PARTITION, FLOOR, ...) after one constant shift is shifted back, and a font with only callouts (2A, 3B) is
+  decoded when its codes are mostly outside the printable range. The decoded fonts are listed in `metadata.fonts_decoded`.
+
+Each PDF page has one context row, whatever happens to it. A page that cannot be read is saved with `status = failed`
+and the reason in `error`. A page with no text is saved with `text_source` empty and `error` "No text on this page", so
+it is accounted for and not dropped. `GET /files/{id}/document-context` lists the status of every page.
+
 ## Rendering and retries
 
-The renderer commits each sheet and its image artifacts before saving native and cached text in a separate transaction. Once rendering completes and the wall catalog is queued, a follow-up task runs any additional OCR and fills missing context. Existing upload size settings determine which files the server accepts. Context extraction runs locally.
+The renderer commits each sheet and its image artifacts before saving native and cached text in a separate transaction. Once rendering completes and the wall catalog is queued, a follow-up task runs any additional OCR and fills missing context. Existing upload size settings determine which files the server accepts. Context extraction runs locally, from the page reads above.
 
 The saved text is not shown as a screen: the chatbot and the plan viewer read it. A retry runs from `POST /files/{id}/document-context/retry`, and a page whose text could not be saved can be indexed again without rendering.
 
@@ -38,6 +59,7 @@ Future estimator questions can retrieve source excerpts and resolved references 
 | Live context data | 18,636 text records, 5,675 entities, 52 page-category links, 12 reference candidates and 69 asset records. |
 | Live search | `cellar plan` returned coordinate-linked evidence on page 10, among other pages. |
 | Generated 128-page PDF through the renderer in isolated databases | All 128 context pages ready. Page 128 text and the page 1 → 128 link were both verified. |
+| Upload-side time of a 39-page CAD set (616 Hartman Lane), render processes plus context extraction, no database or AI | Before: 276 s render (every page's tables searched in full, about 37 s a page) + 44 s extraction = 320 s. After: 229 s render (28 of 39 pages hit the 20 s table budget and say so) + 6 s extraction = 235 s. |
 
 The live plan's 12 reference candidates had no confirmed target at verification time. The generated PDF verified explicit source-to-target links with matching page IDs.
 
@@ -47,5 +69,5 @@ Floor plans print no heights, so the section sheets they point at are read (`ext
 (level marks such as 1ST FL.), `floor_height` (the floor-to-floor dimension between two marks), `clear_height` (a
 vertical dimension drawn inside the building between two marks, with the room name beside it), `floor_dimension`
 (other tall dimensions near the marks) and `ceiling_height` (a ceiling or "A.F.F." note, joined with the line
-before it). The chatbot groups them into floor, deck and ceiling heights. `EXTRACTOR_VERSION` (now 7) is raised
+before it). The chatbot groups them into floor, deck and ceiling heights. `EXTRACTOR_VERSION` (now 10) is raised
 whenever extraction learns something new, and older saved pages are indexed again.

@@ -62,7 +62,7 @@ def test_renderer_takes_each_page_as_its_process_reports_it(monkeypatch):
     FakeProcess.script, FakeProcess.block, FakeProcess.started = (lambda jobs: ["noise\n"] + _report(jobs)), False, []
     renderer = pp.PageRenderer("a.pdf", _jobs(5))
     try:
-        assert [renderer.take(i) for i in range(5)] == [(100, 50, 150.0, None)] * 5
+        assert [renderer.take(i)["w"] for i in range(5)] == [100] * 5
     finally:
         renderer.close()
     # Every page went to one of the two processes, each taking every second page.
@@ -77,7 +77,7 @@ def test_a_page_no_process_rendered_is_left_to_the_caller(monkeypatch):
     renderer = pp.PageRenderer("a.pdf", _jobs(4))
     try:
         assert renderer.take(3) is None  # the process finished without it: the caller renders it
-        assert renderer.take(0) == (100, 50, 150.0, None)
+        assert renderer.take(0)["h"] == 50 and renderer.take(0)["dpi"] == 150.0
     finally:
         renderer.close()
 
@@ -121,10 +121,11 @@ def test_real_render_processes_write_the_images(tmp_path):
     finally:
         renderer.close()
     assert all(item is not None for item in rendered)
-    for job, (width, height, dpi, tables) in zip(jobs, rendered):
+    for job, item in zip(jobs, rendered):
         assert (tmp_path / f"{job['index']}.png").is_file() and (tmp_path / f"{job['index']}_t.png").is_file()
-        assert max(width, height) <= 1000 and dpi <= 150
-        assert tables == []  # asked for, found none on a page of plain text
+        assert max(item["w"], item["h"]) <= 1000 and item["dpi"] <= 150
+        assert item["tables"] == [] and item["table_note"] == ""  # asked for, found none on a page of plain text
+        assert item["read"]["index"] == job["index"]  # the page's one read travels with its image
 
 
 def test_tables_found_by_the_render_process_are_the_ones_the_context_would_find(tmp_path):
@@ -145,12 +146,12 @@ def test_tables_found_by_the_render_process_are_the_ones_the_context_would_find(
              "dpi": 150, "tables": True}]
     renderer = pp.PageRenderer(str(pdf), jobs)
     try:
-        width, height, dpi, tables = renderer.take(0)
+        item = renderer.take(0)
     finally:
         renderer.close()
     with fitz.open(pdf) as check:
-        expected = _tables(check[0], check[0].rotation_matrix * fitz.Matrix(dpi / 72, dpi / 72))
-    assert expected and tables == expected
+        expected = _tables(check[0], check[0].rotation_matrix * fitz.Matrix(item["dpi"] / 72, item["dpi"] / 72))
+    assert expected and item["tables"] == expected
 
 
 def test_a_pdf_is_checked_before_it_is_accepted(tmp_path):
@@ -192,7 +193,7 @@ def test_a_page_and_its_thumbnail_come_from_one_render(tmp_path):
 def test_one_unreadable_page_does_not_lose_the_others(monkeypatch):
     calls = []
 
-    def add(db, f, page, i, *args):
+    def add(db, f, page, read, i, *args):
         calls.append(i)
         if i == 1:
             raise RuntimeError("damaged page")

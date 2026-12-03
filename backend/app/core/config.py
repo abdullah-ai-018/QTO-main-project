@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     storage_dir: str = "/data/storage"
     render_dpi: int = 150
     max_render_px: int = 8000
+    # Seconds one page's ruled-table search may take. Past it the page keeps its text and records "tables skipped: time limit".
+    table_time_budget_s: float = 20.0
     max_upload_mb: int = 300
     max_pdf_pages: int = 600
     # Anthropic verifies saved detections and annotations.

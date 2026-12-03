@@ -7,10 +7,11 @@ import re
 
 import fitz
 
+from app.core.config import settings
 from app.models import Sheet
 from app.services.ai.wall_pipeline_providers import LEGEND_TAG, MATERIAL, _legend_candidates, tag_key
 from app.services.documents.ocr import ocr_enabled, sheet_ocr
-from app.services.documents.pdf_processing import TEXT_FLAGS, fix_text, printed_scales
+from app.services.documents.pdf_processing import PageRead, as_read, budgeted, fix_text, printed_scales
 
 log = logging.getLogger(__name__)
 HEADINGS = tuple((kind, re.compile(pattern, re.I)) for kind, pattern in (
@@ -51,16 +52,13 @@ SECTION_WIDTH_PX = 2200        # the drawn building of a section reaches this fa
 TITLE_BLOCK_SHARE = 0.75      # a sheet number printed in the bottom-right corner is the drawing's own title block
 LEVEL_REACH_PX = 600           # a floor-to-floor dimension string stands this close to its level marks
 MIN_LEVELS = 3
-EXTRACTOR_VERSION = 9          # bump when extraction gains new information: older saved pages are indexed again
+EXTRACTOR_VERSION = 10         # bump when extraction gains new information: older saved pages are indexed again
 SPARSE_LINES = 25              # fewer text lines than this on a big drawing page means the text may be outlines
 SPARSE_DRAWING_BYTES = 20_000
 UNREADABLE_TITLE_LINES = 60
 MAX_IMAGES = 30
 MIN_IMAGE_SHARE = 0.02         # smaller pictures are logos and symbols, not drawings
-TABLE_KINDS = {"wall_schedule", "door_schedule", "window_schedule", "finish_schedule", "legend", "sheet_index",
-               "specifications"}
-MAX_TABLES, MAX_TABLE_ROWS = 12, 300
-MAX_TABLE_STREAM_BYTES = 4_000_000  # find_tables walks every path of a page; skip the biggest CAD pages
+MAX_TABLES, MAX_TABLE_ROWS = 12, 300  # every page's ruled tables are kept (up to these counts), within the time budget
 # A height a drawing names by its two ends: "FLOOR TO DECK 12'-6\"", "F.F. TO F.F.", "DECK TO DECK", "CLG. TO CLG.",
 # "FIN. FLR. TO U/S OF SLAB", "FLOOR TO HIGH ROOF". Each end is turned into one plain word for the estimator.
 _END = (r"(?:(?P<{0}floor>F\.?\s?F\.?|FIN(?:ISH(?:ED)?)?\.?\s*FL(?:OOR|R)?\.?|FL(?:OOR|R)?\.?)|"
@@ -97,17 +95,15 @@ def _box(rect: fitz.Rect, transform: fitz.Matrix) -> list[float]:
     return [round(value, 2) for value in rect * transform]
 
 
-def _image_boxes(page: fitz.Page) -> list[dict]:
-    """Pictures on the page as {bbox, width, height}, read from the page's image resources. page.get_image_info() parses
-    the whole text layer on every call, which was most of a vector page's extraction time, so it is not used here."""
-    sizes = {entry[0]: (entry[2], entry[3]) for entry in page.get_images(full=True)}
-    return [{"bbox": tuple(rect), "width": width, "height": height}
-            for xref, (width, height) in sizes.items() for rect in page.get_image_rects(xref)]
+def _image_boxes(read: PageRead) -> list[dict]:
+    """Pictures on the page as {bbox, width, height}, from the page's read (PageRead.images)."""
+    return [{"bbox": tuple(rect), "width": image["width"], "height": image["height"]}
+            for image in read.images for rect in image["rects"]]
 
 
-def _pdf_lines(page: fitz.Page, transform: fitz.Matrix, textpage: fitz.TextPage | None = None) -> list[dict]:
+def _pdf_lines(read: PageRead, transform: fitz.Matrix) -> list[dict]:
     lines = []
-    for block_index, block in enumerate(page.get_text("dict", flags=TEXT_FLAGS, textpage=textpage)["blocks"]):
+    for block_index, block in enumerate(read.blocks):
         for line_index, line in enumerate(block.get("lines", [])):
             text = "".join(fix_text(span["text"], inline=True) for span in line["spans"]).replace("\x00", "").strip()
             if text:
@@ -120,11 +116,10 @@ STACKED_NUMERATOR = re.compile(r"(?P<head>\d+\s*['′]\s*-\s*)(?P<digits>\d{2,3}
 DENOMINATOR = re.compile(r'^(?P<den>\d{1,2})["″]$')
 
 
-def _join_stacked_fractions(page: fitz.Page, lines: list[dict], transform: fitz.Matrix,
-                            textpage: fitz.TextPage | None = None) -> list[dict]:
+def _join_stacked_fractions(read: PageRead, lines: list[dict], transform: fitz.Matrix) -> list[dict]:
     """Rebuild inch fractions that CAD drew as a small stacked pair: 84'-10 3/4" is exported as "84'-103" plus a
     separate 4" printed on top of its end, which no reader can tell from 103 and 4 inches."""
-    words = [(fitz.Rect(word[:4]), word[4]) for word in page.get_text("words", textpage=textpage)]
+    words = [(fitz.Rect(word[:4]), word[4]) for word in read.words]
     denominators = [(rect, DENOMINATOR.match(text)) for rect, text in words if DENOMINATOR.match(text)]
     if not denominators:
         return lines
@@ -154,19 +149,19 @@ def _join_stacked_fractions(page: fitz.Page, lines: list[dict], transform: fitz.
     return joined
 
 
-def _needs_ocr(page: fitz.Page, lines: list[dict], sheet: Sheet | None = None) -> bool:
+def _needs_ocr(read: PageRead, lines: list[dict], sheet: Sheet | None = None) -> bool:
     """True when the PDF's own text layer cannot be trusted to hold everything printed on the page."""
     if not lines:
-        return bool(page.get_contents())
+        return bool(read.contents)
     # Large embedded images may contain plan text even when the title block has a native text layer.
-    image_threshold = page.rect.get_area() * 0.15
-    if any((fitz.Rect(image["bbox"]) * page.rotation_matrix & page.rect).get_area() >= image_threshold
-           for image in _image_boxes(page)):
+    image_threshold = read.rect.get_area() * 0.15
+    if any((fitz.Rect(image["bbox"]) * read.rotation_matrix & read.rect).get_area() >= image_threshold
+           for image in _image_boxes(read)):
         return True
     # Text exported as outlines (curves) leaves almost no text layer on a page full of vector drawing.
     if len(lines) >= UNREADABLE_TITLE_LINES:
         return False
-    drawing_size = len(page.read_contents())
+    drawing_size = read.contents
     if drawing_size < SPARSE_DRAWING_BYTES:  # a mostly empty page or a plain text page is fully read already
         return False
     # A drawing page with little text, or whose sheet number could not be read, is probably missing title block text.
@@ -474,10 +469,9 @@ def _floor_heights(lines: list[dict]) -> list[dict]:
 
 
 def _tables(page: fitz.Page, transform: fitz.Matrix) -> list[dict]:
-    """Ruled tables (schedules, legends) as rows: [{"rows": [{text, box, cells}], "box", "header"}]."""
+    """Ruled tables (schedules, legends) as rows: [{"rows": [{text, box, cells}], "box", "header"}]. The search is slow on
+    CAD pages, so callers run it within a time budget (pdf_processing.budgeted)."""
     try:
-        if len(page.read_contents()) > MAX_TABLE_STREAM_BYTES:
-            return []
         found = page.find_tables().tables[:MAX_TABLES]
     except Exception:  # noqa: BLE001 - tables are extra evidence; a failure must not lose the page
         log.warning("Table detection failed on a page", exc_info=True)
@@ -500,10 +494,10 @@ def _tables(page: fitz.Page, transform: fitz.Matrix) -> list[dict]:
     return tables
 
 
-def _images(page: fitz.Page, transform: fitz.Matrix, page_number: int) -> list[dict]:
+def _images(read: PageRead, transform: fitz.Matrix, page_number: int) -> list[dict]:
     """Pictures big enough to hold drawing content: where they sit, so OCR text can be tied to them."""
-    area, found = page.rect.get_area(), []
-    for info in _image_boxes(page):
+    area, found = read.rect.get_area(), []
+    for info in _image_boxes(read):
         rect = fitz.Rect(info["bbox"])
         if rect.get_area() >= area * MIN_IMAGE_SHARE and len(found) < MAX_IMAGES:
             found.append({"name": f"p{page_number}-image-{len(found) + 1}", "box": _box(rect, transform),
@@ -526,20 +520,27 @@ def page_context_metadata(sheet: Sheet) -> dict:
                       "evidence": sheet.scale_verification}}
 
 
-def extract_page_context(page: fitz.Page, sheet: Sheet, *, ocr_words: list[dict] | None = None,
-                         allow_ocr: bool = True, textpage: fitz.TextPage | None = None,
-                         tables: list | None = None) -> dict:
-    """Return one page's context. All location coordinates are rendered-image pixels. `textpage` is the page's text
-    layer as parsed with TEXT_FLAGS, and `tables` the page's tables as _tables() returns them (computed with the same
-    transform), when the caller has them already: finding tables is the slowest part of a vector page."""
+def _page_tables(read: PageRead, transform: fitz.Matrix) -> tuple[list | None, str]:
+    """The page's tables when no render process found them: searched here within the time budget, on the page this
+    process holds. A page read from a render process reports its own tables (or why it has none)."""
+    if read.source is None:
+        return None, "tables skipped: not read"
+    return budgeted(lambda: _tables(read.source, transform), settings.table_time_budget_s)
+
+
+def extract_page_context(page: "fitz.Page | PageRead", sheet: Sheet, *, ocr_words: list[dict] | None = None,
+                         allow_ocr: bool = True, tables: list | None = None) -> dict:
+    """Return one page's context. All location coordinates are rendered-image pixels. `page` is the page's PageRead (one
+    read of the page, see pdf_processing.PageRead) or a fitz page, which is read here once. `tables` are the page's
+    tables when the caller has them already (computed with the same transform)."""
+    read = as_read(page)
     zoom = fitz.Matrix(sheet.dpi / 72, sheet.dpi / 72)
-    transform = page.rotation_matrix * zoom
-    # One parse of the text layer serves every read of it below (each get_text call would parse the page again).
-    if textpage is None:
-        textpage = page.get_textpage(flags=TEXT_FLAGS)
-    pdf_lines = _join_stacked_fractions(page, _pdf_lines(page, transform, textpage), transform, textpage)
+    transform = read.rotation_matrix * zoom
+    if tables is not None:
+        read.tables, read.table_note = tables, ""
+    pdf_lines = _join_stacked_fractions(read, _pdf_lines(read, transform), transform)
     status, error = "ready", None
-    if _needs_ocr(page, pdf_lines, sheet):
+    if _needs_ocr(read, pdf_lines, sheet):
         try:
             if ocr_words is None and allow_ocr and ocr_enabled():
                 ocr_words = sheet_ocr(sheet.image_path, retry_empty=True)
@@ -564,7 +565,7 @@ def extract_page_context(page: fitz.Page, sheet: Sheet, *, ocr_words: list[dict]
             if tag_key(target) != tag_key(sheet.number or ""):
                 references.append({"kind": "printed_sheet_reference", "text_index": index, "box": row["box"],
                                    "target_sheet_number": target, "evidence": {"text": row["text"]}})
-    images = _images(page, transform, sheet.page_index + 1)
+    images = _images(read, transform, sheet.page_index + 1)
     for image in images:
         entities.append({"kind": "image", "value": image["name"], "box": image["box"],
                          "metadata": {"pixels": image["pixels"]}})
@@ -574,36 +575,45 @@ def extract_page_context(page: fitz.Page, sheet: Sheet, *, ocr_words: list[dict]
             references.append({"kind": "text_in_image", "text_index": index, "box": row["box"],
                                "target_entity_kind": "image", "target_entity_value": owner["name"],
                                "evidence": {"text": row["text"]}})
-    if {item["kind"] for item in categories} & TABLE_KINDS:
-        for number, table in enumerate(_tables(page, transform) if tables is None else tables, 1):
-            first = len(texts)
-            texts.extend({"text": row["text"], "box": row["box"], "source": "pdf", "kind": "table_row",
-                          "block_index": number, "line_index": index} for index, row in enumerate(table["rows"]))
-            entities.append({"kind": "table", "value": f"table {number}", "box": table["box"], "text_index": first,
-                             "metadata": {"rows": len(table["rows"]), "columns": len(table["header"]),
-                                          "header": table["header"]}})
-    for link in page.get_links():
-        rect = link.get("from")
-        if rect is None:
+    # Every page's ruled tables are kept: found by the render process within the time budget, or here when it did not.
+    if read.tables is None and not read.table_note:
+        read.tables, read.table_note = _page_tables(read, transform)
+    tables_found = read.tables or []
+    for number, table in enumerate(tables_found, 1):
+        first = len(texts)
+        texts.extend({"text": row["text"], "box": row["box"], "source": "pdf", "kind": "table_row",
+                      "block_index": number, "line_index": index} for index, row in enumerate(table["rows"]))
+        entities.append({"kind": "table", "value": f"table {number}", "box": table["box"], "text_index": first,
+                         "metadata": {"rows": len(table["rows"]), "columns": len(table["header"]),
+                                      "header": table["header"], "cells": [row["cells"] for row in table["rows"]]}})
+    for link in read.links:
+        if "from" not in link:
             continue
         # Extracted native link rectangles are already in rotated page coordinates.
-        box = _box(rect, zoom)
+        box = _box(fitz.Rect(link["from"]), zoom)
         destination = link.get("page")
-        if link["kind"] == fitz.LINK_GOTO and isinstance(destination, int) and destination >= 0:
+        if link.get("kind") == fitz.LINK_GOTO and isinstance(destination, int) and destination >= 0:
             references.append({"kind": "pdf_page_link", "target_page_index": destination, "box": box,
                                "evidence": {"pdf_xref": link.get("xref")}})
-        elif link["kind"] == fitz.LINK_URI and link.get("uri"):
+        elif link.get("kind") == fitz.LINK_URI and link.get("uri"):
             entities.append({"kind": "pdf_external_link", "value": link["uri"].replace("\x00", ""), "box": box,
                              "metadata": {"pdf_xref": link.get("xref")}})
-    for annotation in page.annots() or ():
-        content = (annotation.info.get("content") or "").replace("\x00", "").strip()
+    for annotation in read.annots:
+        content = (annotation["content"] or "").replace("\x00", "").strip()
         if content:
-            entities.append({"kind": "pdf_annotation", "value": content, "box": _box(annotation.rect, transform),
-                             "metadata": {"pdf_xref": annotation.xref, "type": annotation.type[1]}})
+            entities.append({"kind": "pdf_annotation", "value": content, "box": _box(fitz.Rect(annotation["rect"]), transform),
+                             "metadata": {"pdf_xref": annotation["xref"], "type": annotation["type"]}})
+    if not texts:
+        # A page with no text at all is recorded as such (text_source is None), never dropped.
+        error = error or "No text on this page: no text layer and no OCR text."
 
     source = "pdf_and_ocr" if pdf_lines and ocr_lines else "pdf" if pdf_lines else "ocr" if ocr_lines else None
+    table_note = read.table_note
     return {**page_context_metadata(sheet), "text_source": source, "texts": texts, "categories": categories,
             "entities": entities, "references": references, "status": status, "error": error,
-            "metadata": {"pdf_page_label": page.get_label(), "pdf_rotation": page.rotation,
+            "metadata": {"pdf_page_label": read.label, "pdf_rotation": read.rotation,
                          "coordinate_space": "rendered_image_pixels", "extractor_version": EXTRACTOR_VERSION,
-                         "ocr_ran": bool(ocr_words)}}
+                         "ocr_ran": bool(ocr_words), "text_lines": len(pdf_lines), "ocr_lines": len(ocr_lines),
+                         "tables": {"count": len(tables_found), "note": table_note,
+                                    "budget_s": settings.table_time_budget_s},
+                         "fonts_decoded": sorted(read.shifted_fonts)}}

@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.services.documents.ocr import sheet_ocr
-from app.services.documents.pdf_processing import TEXT_FLAGS, fix_text
+from app.services.documents.pdf_processing import fix_text, page_dict
 
 log = logging.getLogger(__name__)
 MAX_HITS = 300
@@ -29,8 +29,9 @@ def page_lines(page: fitz.Page, dpi: float) -> list[dict]:
     """[{text, box: [x0, y0, x1, y1]}] per PDF text line, in the sheet image's pixels (as seen on screen)."""
     m = page.rotation_matrix * fitz.Matrix(dpi / 72, dpi / 72)
     out = []
-    # Without TEXT_FLAGS every picture on the page is decoded too, which doubles the time on a drawing sheet.
-    for block in page.get_text("dict", flags=TEXT_FLAGS).get("blocks", []):
+    # page_dict uses the text flags without pictures (decoding them doubles the time on a drawing sheet) and decodes
+    # shifted fonts exactly as the upload's saved text does.
+    for block in page_dict(page).get("blocks", []):
         for line in block.get("lines", []):
             text = "".join(fix_text(sp["text"], inline=True) for sp in line.get("spans", [])).strip()
             if text:
