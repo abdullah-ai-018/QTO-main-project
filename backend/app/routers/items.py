@@ -5,9 +5,11 @@ from sqlalchemy.orm import Session
 
 from app.core.auth import get_current_user, require_editor
 from app.core.db import get_db
-from app.core.deps import get_classification, get_item, get_sheet
+from app.core.deps import get_classification, get_item, get_project, get_sheet
 from app.models import Sheet, TakeoffItem, User
 from app.schemas import DuplicateIn, ItemIn, ItemOut, ItemPatch
+from app.services.ai import wall_workflow
+from app.services.takeoff import materials
 from app.services.takeoff.geometry import compute_quantity, validate_holes, validate_points
 
 router = APIRouter(tags=["takeoff"])
@@ -28,6 +30,16 @@ def _log(it: TakeoffItem, user: User, action: str) -> None:
     ev = dict(it.evidence or {"source": "unknown"})
     ev["history"] = list(ev.get("history", [])) + [{"at": _now(), "by": user.email, "action": action}]
     it.evidence = ev
+
+
+@router.get("/projects/{project_id}/material-options")
+def project_material_options(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """The boards, stud sizes and layer counts this project's wall-type catalog prints, then the standard boards.
+    The material popup offers these first and labels anything else "other"."""
+    get_project(db, project_id, user)
+    rows = wall_workflow._sheet_rows(db, project_id=project_id).all()
+    texts = [entry.get("description") for entry in wall_workflow._type_rows(rows) if not entry.get("requires_review")]
+    return materials.material_options(texts)
 
 
 @router.get("/sheets/{sheet_id}/items", response_model=list[ItemOut])

@@ -606,3 +606,13 @@ def test_what_the_estimator_chose_is_never_refreshed():
     unchanged = _legend_condition(notes=A3_FULL)
     wall_runs.refresh_from_legend(unchanged, new, A3_FULL)
     assert unchanged.drywall_proof == {"source": "wall legend"}  # nothing changed, nothing rewritten
+
+
+def test_the_material_popup_is_offered_the_boards_and_studs_this_pdf_prints_first(api):
+    client, _ = api
+    body = client.get("/projects/p/material-options").json()
+    assert body["boards"] == ['5/8" Type X GWB']                 # the catalog's own board, first
+    assert body["studs"] == ['3 5/8" metal studs']
+    assert body["layers"] == [2]
+    assert '5/8" Type X GWB' not in body["standard_boards"] and '5/8" GWB' in body["standard_boards"]
+    assert client.get("/projects/nope/material-options").status_code == 404

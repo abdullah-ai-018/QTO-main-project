@@ -65,7 +65,8 @@ _LAYER_N = {"one": 1, "two": 2, "three": 3, "single": 1, "double": 2, "triple": 
 _EACH_SIDE = re.compile(r"\b(?:each|both|either|two|ea\.?)\s+(?:sides?|faces?)\b", re.I)
 # One named face: "ONE SIDE", "INTERIOR SIDE", "KITCHENETTE SIDE", "DRY SIDE", "THE OTHER SIDE", "SIDE B".
 _NAMED_SIDE = re.compile(r"\b(?:sides?|faces?)\s+([ab])\b|"
-                         r"\b(?!(?:on|of|the|at|to|per|this|that|which|its|a|an|in|by|w)\b)([a-z][a-z\-]*)\s+(?:sides?|faces?)\b|"
+                         # "INT. SIDE", "EXT. FACE" as well as "INTERIOR SIDE": the abbreviation may have its full stop
+                         r"\b(?!(?:on|of|the|at|to|per|this|that|which|its|a|an|in|by|w)\b)([a-z][a-z\-]*)\.?\s+(?:sides?|faces?)\b|"
                          r"\bone[\s-]sided\b", re.I)
 _OPPOSITE = {"other", "opposite", "second", "reverse", "b"}
 _FIRST = {"one", "single", "1", "first", "a"}
@@ -176,12 +177,48 @@ def legend_sides(text: str | None, count: int) -> list[dict | None]:
     return (faces + [{"material": None, "layers": 0}] * count)[:count]
 
 
+# The boards an estimator buys in any project: offered after the boards this PDF's wall types print.
+STANDARD_BOARDS = ('1/2" GWB', '5/8" GWB', '1/2" Type X GWB', '5/8" Type X GWB', '1/2" moisture-resistant GWB',
+                   '5/8" moisture-resistant GWB', '1/2" cement board', '5/8" cement board')
+# "3-5/8\" METAL STUDS", "2 1/2\" STEEL STUDS", "4\" STUDS": a size with a fraction or an inch mark, then the kind
+_STUD_SIZE = re.compile(r"(?:(\d+(?:-\d+/\d+|\s\d+/\d+)|\d+(?=\s*[\"”″]))\s*[\"”″]?\s*)?(METAL|STEEL|WOOD)?\s*STUDS?\b", re.I)
+
+
+def material_options(texts: list[str | None]) -> dict:
+    """The boards, stud sizes and layer counts that a project's wall-type texts print, in the order they are first
+    printed. The popup offers these first; the standard boards come after them, and anything else is typed as "other".
+
+    Boards are the names the legend readings use ('5/8" Type X GWB'); a stud size is kept as printed ('3-5/8" metal studs').
+    """
+    boards: list[str] = []
+    studs: list[str] = []
+    layers: set[int] = set()
+    for text in texts:
+        text = text or ""
+        for face in legend_faces(text) or []:
+            layers.add(face["layers"])
+            boards += [name for name in face["material"].split(" + ") if name not in boards]
+        printed = legend_material(text)
+        if printed and printed not in boards:
+            boards.append(printed)
+        for found in _STUD_SIZE.finditer(text):
+            size, kind = found.group(1), (found.group(2) or "").lower()
+            label = (f'{" ".join(size.split())}" ' if size else "") + (f"{kind} studs" if kind else "studs")
+            if label not in studs:
+                studs.append(label)
+    return {"boards": boards, "standard_boards": [board for board in STANDARD_BOARDS if board not in boards],
+            "studs": studs, "layers": sorted(layers)}
+
+
 def build_of(item, c) -> dict:
     """What goes on each side of a wall run: its own choice, else its wall type's, else the type's layers and sides.
 
     "explicit" is true when the estimator chose it (layers of zero then mean no board at all on that side).
     """
     printed = legend_material(getattr(c, "notes", None))
+    # A board the legend prints for a named face says which face; a board printed with no side named is the wall's, so
+    # it may stand in for a face with no material of its own. A face the legend names but prints no board for gets none.
+    named = legend_faces(getattr(c, "notes", None)) is not None
     evidence = getattr(item, "evidence", None) or {}
     for source in (evidence.get("build"), getattr(c, "build", None)):
         if isinstance(source, dict) and source.get("sides"):
@@ -196,7 +233,8 @@ def build_of(item, c) -> dict:
             return {
                 "sides": [{"name": str(side.get("name") or f"Side {chr(65 + n)}"),
                            "material": side.get("material") or (
-                               ((read[n] or {}).get("material") or printed) if int(side.get("layers") or 0) > 0 else None),
+                               ((read[n] or {}).get("material") or (None if named else printed))
+                               if int(side.get("layers") or 0) > 0 else None),
                            "layers": max(0, int(side.get("layers") or 0))} for n, side in enumerate(source["sides"][:2])],
                 "include_framing": bool(framing.get("include", c.include_framing)),
                 "stud_spacing_in": float(framing.get("spacing_in") or c.stud_spacing_in), "explicit": True,
@@ -208,13 +246,18 @@ def build_of(item, c) -> dict:
 
 
 def side_status(item, c) -> dict:
-    """Whether the sides of a wall carry different boards (so it should be double traced) and whether a side that takes
-    board still has no material (so the estimator is asked)."""
-    sides = build_of(item, c)["sides"]
+    """Whether the sides of a wall carry different boards (so it should be double traced), whether a side that takes
+    board still has no material ("missing"), and whether both faces take the wall's board although the legend names no
+    side for it ("unnamed": the second face is not printed, so the estimator is asked). Both of the last two mean
+    "needs estimator input"."""
+    build = build_of(item, c)
+    sides = build["sides"]
     covered = [s for s in sides if s["layers"] > 0]
     # Only a wall with board on BOTH faces can be "double sided"; a face with no board makes it a one-sided wall.
     return {"differs": len(covered) == 2 and (covered[0]["material"], covered[0]["layers"]) != (covered[1]["material"], covered[1]["layers"]),
-            "missing": any(not s["material"] for s in covered)}
+            "missing": any(not s["material"] for s in covered),
+            "unnamed": (not build["explicit"] and len(covered) == 2 and legend_faces(getattr(c, "notes", None)) is None
+                        and legend_material(getattr(c, "notes", None)) is not None)}
 
 
 def second_face(item, ids: set) -> bool:

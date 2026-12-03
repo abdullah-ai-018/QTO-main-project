@@ -410,6 +410,9 @@ export interface WallTakeoffRow extends WallTakeoffNumbers {
     needs_material: boolean;
     /** The two sides carry different boards, so the wall should be double traced. */
     needs_double: boolean;
+    /** "needs estimator input" when the PDF does not settle a face; input_needed says why. */
+    flag?: string | null;
+    input_needed?: string[];
     board_applies: boolean; sides_detail: { side: string; material: string | null; layers: number; sqft: number }[];
     board_sqft: number; board_sheets: number; board_size: string; studs: number; track_lf: number; screws: number; tape_lf: number; mud_buckets: number;
   }[];
@@ -451,6 +454,14 @@ export interface WallBuildSide {
 export interface WallBuild {
   sides: WallBuildSide[];
   framing: { include: boolean; spacing_in: number };
+}
+
+/** The materials this project's wall types print (offered first), then the standard boards. */
+export interface MaterialOptions {
+  boards: string[];
+  standard_boards: string[];
+  studs: string[];
+  layers: number[];
 }
 
 export interface WallBuildReply {

@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { api } from "@/lib/api";
 import { SIDE_COLORS } from "@/lib/geometry";
-import type { Classification, TakeoffItem, WallBuild, WallBuildSide } from "@/lib/types";
+import type { Classification, MaterialOptions, TakeoffItem, WallBuild, WallBuildSide } from "@/lib/types";
 
 export interface BuildSave {
   sides: WallBuildSide[];
@@ -57,11 +58,24 @@ export default function WallBuildPopup({ item, condition, lengthFt, heightFt, ac
   const [spacing, setSpacing] = useState(start.framing?.spacing_in ?? 16);
   const [scope, setScope] = useState<"type" | "run">(hasOwn ? "run" : "type");
   const [saving, setSaving] = useState(false);
+  const [options, setOptions] = useState<MaterialOptions | null>(null);
+
+  // The boards this PDF's wall types print come first; the standard list follows; anything else is "other".
+  useEffect(() => {
+    let live = true;
+    api<MaterialOptions>(`/projects/${condition.project_id}/material-options`)
+      .then((found) => { if (live) setOptions(found); })
+      .catch(() => { /* offline or refused: the standard list below still works */ });
+    return () => { live = false; };
+  }, [condition.project_id]);
+  const catalogBoards = options?.boards ?? [];
+  const offered = [...catalogBoards, ...(options?.standard_boards ?? MATERIALS)];
 
   // One trace of a double wall carries one face only (A or B), for this wall only.
   const face = (item.evidence as { face?: "A" | "B" } | null | undefined)?.face;
   const only = face ? (face === "A" ? 0 : 1) : null;
   const faces = sides.reduce((sum, s, n) => sum + (only === null || n === only ? s.layers : 0), 0);
+  const missing = sides.some((s, n) => (only === null || n === only) && s.layers > 0 && !s.material?.trim());
   const area = lengthFt !== null && heightFt ? lengthFt * heightFt : null;
   const undecided = condition.is_drywall === null && !condition.build && !hasOwn;
   const own = condition.source === "manual";
@@ -87,6 +101,12 @@ export default function WallBuildPopup({ item, condition, lengthFt, heightFt, ac
           {lengthFt !== null ? `${lengthFt.toFixed(1)} ft` : ""}{area !== null ? ` · ${area.toFixed(0)} sq ft of wall` : ""}
         </span>
       </div>
+
+      {missing && !undecided && (
+        <p className="xs bp-note" role="note">
+          <b>Needs estimator input.</b> The PDF does not print the material for every face. Pick the board for each face.
+        </p>
+      )}
 
       {(undecided || own) && (
         <p className="xs bp-note" role="note">
@@ -114,9 +134,12 @@ export default function WallBuildPopup({ item, condition, lengthFt, heightFt, ac
             <label className="xs muted" htmlFor={`mat-${n}`}>Material</label>
             <input id={`mat-${n}`} list="wall-materials" value={sides[n].material ?? ""} placeholder="for example 5/8&quot; Type X GWB"
               disabled={sides[n].layers === 0} onChange={(e) => set(n, { material: e.target.value })} />
+            {sides[n].material?.trim() && !offered.includes(sides[n].material!.trim()) && (
+              <span className="xs muted">other: not a board this PDF prints</span>
+            )}
             {sides[n].layers > 0 && (
-              <div className="bp-chips" role="group" aria-label={`Common boards for side ${"AB"[n]}`}>
-                {MATERIALS.slice(0, 6).map((m) => (
+              <div className="bp-chips" role="group" aria-label={`Boards for side ${"AB"[n]}, this PDF first`}>
+                {offered.slice(0, 6).map((m) => (
                   <button key={m} type="button" className={`small ${sides[n].material === m ? "on" : ""}`}
                     onClick={(e) => { e.stopPropagation(); set(n, { material: m }); }}>{m}</button>
                 ))}
@@ -134,7 +157,7 @@ export default function WallBuildPopup({ item, condition, lengthFt, heightFt, ac
           </div>
         ))}
       </div>
-      <datalist id="wall-materials">{MATERIALS.map((m) => <option key={m} value={m} />)}</datalist>
+      <datalist id="wall-materials">{offered.map((m) => <option key={m} value={m} />)}</datalist>
 
       <div className="bp-frame">
         <label className="check"><input type="checkbox" checked={framed} onChange={(e) => setFramed(e.target.checked)} />
