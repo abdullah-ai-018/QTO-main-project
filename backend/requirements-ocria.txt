@@ -1,0 +1,11 @@
+# Optional OCR engine: OCRia-nano-1 through the LiteParse package. Used only when OCR_ENGINE is ocria or auto.
+#
+# LICENCE: the OCRia-nano-1 weights are under the OCRia-nano-1 Model License (modified Open RAIL-M): free only under
+# $2M revenue and $2M funding, and not for a product competing with LlamaParse or LlamaCloud. Read it first.
+#
+# The weights are NOT installed by pip. After reading and accepting the licence, the owner runs once:
+#   lit models pull ocria-nano
+# Until then the backend falls back to PaddleOCR.
+#
+# liteparse 2.21.0 (released 2026-11-23) is the first release with the ocr_backend="ocria-nano" API.
+liteparse==2.21.0

@@ -31,6 +31,8 @@ CORNER_MAX_SIDE = 1600  # the corner is small and its text is big, so it is read
 _engine = None
 _lock = threading.Lock()
 _limit = threading.local()
+OCR_ENGINES = ("paddle", "ocria", "auto")
+_warned_engines: set[str] = set()
 
 
 class OcrTimeout(RuntimeError):
@@ -80,8 +82,45 @@ def _tiles(w: int, h: int):
             yield x, y, min(w, x + TILE), min(h, y + TILE)
 
 
+def ocr_engine_name() -> str:
+    """The engine chosen by OCR_ENGINE: paddle, ocria or auto. An unknown value means paddle (with one warning)."""
+    name = str(settings.ocr_engine or "paddle").strip().lower()
+    if name not in OCR_ENGINES:
+        if name not in _warned_engines:
+            _warned_engines.add(name)
+            log.warning("OCR_ENGINE=%r is not one of %s; using paddle", name, ", ".join(OCR_ENGINES))
+        return "paddle"
+    return name
+
+
 def ocr_image(img: np.ndarray) -> list[dict]:
-    """img: RGB uint8. Returns [{text, score, box: [x0, y0, x1, y1]}] in image px."""
+    """img: RGB uint8. Returns [{text, score, box: [x0, y0, x1, y1]}] in image px.
+
+    Engine chosen by OCR_ENGINE. ocria and auto read the whole image with OCRia-nano-1 first; PaddleOCR reads it when
+    OCRia is not ready (auto, or ocria with a warning), raises, or finds no text. A time limit still stops the page.
+    """
+    engine = ocr_engine_name()
+    if engine == "paddle":
+        return paddle_image(img)
+    from app.services.documents import ocria
+
+    try:
+        _check_time()
+        words = ocria.ocr_image(img)
+        if words:
+            return words
+        log.warning("OCRia-nano-1 found no text on this sheet; PaddleOCR reads it instead")
+    except OcrTimeout:
+        raise
+    except ocria.OcriaUnavailable as exc:
+        (log.warning if engine == "ocria" else log.info)("OCRia-nano-1 is not ready (%s); using PaddleOCR", exc)
+    except Exception as exc:  # noqa: BLE001 - OCRia is optional; PaddleOCR always gets the page
+        log.warning("OCRia-nano-1 failed (%s); using PaddleOCR", exc)
+    return paddle_image(img)
+
+
+def paddle_image(img: np.ndarray) -> list[dict]:
+    """PaddleOCR on the image in overlapping tiles. img: RGB uint8. Returns [{text, score, box}] in image px."""
     if img.ndim == 2:
         img = np.stack([img] * 3, axis=-1)
     h, w = img.shape[:2]
