@@ -160,6 +160,9 @@ export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, parts,
       <p className="xs" style={{ margin: 0 }}>
         {problem ? <span className="warn">{problem}</span> : <>Wall area: <b>{area.toFixed(0)} sq ft</b> over {lengthFt.toFixed(1)} ft</>}
       </p>
+      {rows.some((r) => r.height?.label.includes("measured by the system")) ? (
+        <p className="xs warn" role="note" style={{ margin: 0 }}>A part uses a height measured by the system from the section. Check it yourself on the floor plan.</p>
+      ) : null}
       <div className="tp-actions">
         {parts.length > 0 && <button className="small" type="button" disabled={saving} onClick={() => { setSaving(true); void onClear().then((ok) => { if (!ok) setSaving(false); }); }}>Back to one height</button>}
         <button className="small" type="button" onClick={onCancel}>Cancel</button>

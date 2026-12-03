@@ -241,6 +241,9 @@ export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, on
             onClick={() => { const feet = parseFeet(typed); if (feet) { chosenByHand.current = true; setHeight({ feet, label: `Typed: ${typed.trim()}` }); } }}>Use</button>
         </div>
         {height ? <p className="xs" style={{ margin: "4px 0 0" }}>This wall: <b>{height.feet.toFixed(2)} ft</b> · {height.label}</p> : null}
+        {height?.label.includes("measured by the system") ? (
+          <p className="xs warn" role="note" style={{ margin: "4px 0 0" }}>Measured by the system from the section, not printed. Check it yourself on the floor plan.</p>
+        ) : null}
       </div>
 
       <div className="tp-sec">

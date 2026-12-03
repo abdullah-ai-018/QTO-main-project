@@ -77,9 +77,12 @@ def _catalog_entry(db: Session, sheet, tag: str) -> dict | None:
 @router.get("/sheets/{sheet_id}/wall-takeoff")
 def wall_takeoff(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """The legend wall types to pick from (with the colour already chosen for each), the palette, and the running totals."""
+    from app.services.ai import section_heights
+
     sheet = get_sheet(db, sheet_id, user)
     project = get_project(db, sheet.project_id, user)
     tags, legend = [], set()
+    answers = section_heights.wall_type_answers(db, sheet.project_id)  # saved section heights, measured ones labelled
     for entry in wall_workflow.catalog(db, sheet):
         legend.add(tag_key(entry["tag"]))
         condition = wall_runs.find_condition(db, sheet.project_id, entry["tag"])
@@ -89,7 +92,8 @@ def wall_takeoff(sheet_id: str, db: Session = Depends(get_db), user: User = Depe
                      "material": entry.get("material"), "color": condition.color if condition else None,
                      "requires_review": bool(entry.get("requires_review")), "custom": False,
                      "sides": wall_runs.describe_faces(entry.get("description")),
-                     "height_hint": wall_runs.height_hint(entry.get("description"))})
+                     "height_hint": wall_runs.height_hint(entry.get("description")),
+                     "section_heights": answers.get(tag_key(entry["tag"]), {}).get("variants", [])})
     for condition in db.query(Classification).filter(Classification.project_id == sheet.project_id,
                                                      Classification.kind == "linear", Classification.source == "manual"):
         if condition.tag and tag_key(condition.tag) not in legend:  # a wall type the estimator added earlier

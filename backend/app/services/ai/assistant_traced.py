@@ -101,6 +101,10 @@ def traced_evidence(db: Session, project_id: str, question_text: str = "") -> di
             line.append("Wall heights: " + "; ".join(f"{text} on {n} {'run' if n == 1 else 'runs'}"
                                                        for text, n in kinds.items()))
         line[-1] += "."
+        for variant in _measured(db, project_id, cond.tag)[:1]:
+            line.append(f"Measured height, not printed: {_num(variant['height_ft'], 2)} ft "
+                        f"({feet_inches(variant['height_ft'])}) measured by the system from the section on sheet "
+                        f"{variant.get('sheet') or '-'}; the estimator must check it on the floor plan.")
         line.append(f"By floor: {where}.")
         undecided = cond.is_drywall is None and not cond.build and not any((i.evidence or {}).get("build") for i in mine)
         if row["board_applies"]:
@@ -133,6 +137,26 @@ def traced_evidence(db: Session, project_id: str, question_text: str = "") -> di
     text = " ".join(parts)
     primary = max(traced_sheets, key=lambda sid: traced_sheets[sid]) if traced_sheets else None
     return _block(text, sheets.get(primary) if primary else None, front=asked)
+
+
+def _measured(db: Session, project_id: str, tag: str) -> list[dict]:
+    """The wall type's saved heights that the system measured from a section (never printed ones)."""
+    from app.services.ai import section_heights  # local: section_heights reads the assistant's retrieval module
+
+    row = section_heights.project_answer(db, project_id, tag)
+    return [v for v in (row.result.get("variants") or []) if v.get("method") == "measured"] if row else []
+
+
+def measured_note(db: Session, project_id: str, tags: list[str]) -> str:
+    """The line the app adds to an answer about a wall type whose height was measured from the section. Copied by the
+    app, never written by the model, so the estimator always sees where the number came from and is told to check it."""
+    lines = []
+    for tag in dict.fromkeys(tags):
+        for variant in _measured(db, project_id, tag)[:1]:
+            lines.append(f"Wall type {tag}: the height of {_num(variant['height_ft'], 2)} ft ({feet_inches(variant['height_ft'])}) "
+                         f"was measured by the system from the section on sheet {variant.get('sheet') or '-'}, because no "
+                         "height is printed for it. Check it yourself on the floor plan.")
+    return "\n".join(lines[:3])
 
 
 def _block(text: str, sheet: Sheet | None, front: bool = True) -> dict:

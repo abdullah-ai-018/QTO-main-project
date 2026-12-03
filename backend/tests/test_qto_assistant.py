@@ -59,6 +59,8 @@ class Harness:
         self.calls, self.retrieval_calls, self.analysis, self.answers = [], [], analysis, list(answers)
         self.evidence = evidence
         known = list(known)
+        # The fake database has no saved section heights; the measured-height line is tested in test_section_measure.py.
+        monkeypatch.setattr(qto_assistant, "measured_note", lambda db, project_id, tags: "")
 
         def ask(system, user, *, max_tokens=1500):
             if "prepare a question" in system:
