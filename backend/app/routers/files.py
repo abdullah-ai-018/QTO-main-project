@@ -1,5 +1,6 @@
 import hashlib
 import os
+import re
 
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
 from kombu.exceptions import OperationalError as BrokerError
@@ -17,6 +18,27 @@ from app.worker import index_document_context_task, process_file_task
 
 router = APIRouter(tags=["files"])
 CHUNK = 1024 * 1024
+NAME_CHARS = 200  # the stored file name column is 300 characters; leave room for the copy's own suffixes
+
+
+def pdf_file_name(raw: str | None) -> str:
+    """The name to show for an uploaded file. Clients send the file name only, but a Windows path (with backslashes) or a
+    very long name must not break the upload: the folder part is dropped on either kind of separator, control
+    characters are removed and the name is kept within the column size. A name with no extension gets .pdf (the
+    content is checked separately); any other extension is returned as it is and refused by the caller."""
+    name = re.split(r"[\\/]", raw or "")[-1]
+    name = "".join(ch for ch in name if ch.isprintable()).strip().strip(".").strip()
+    if not name:
+        return "plans.pdf"
+    stem, dot, ext = name.rpartition(".")
+    if not dot:
+        stem, ext = name, "pdf"
+    if ext.lower() != "pdf":
+        return name[:NAME_CHARS]
+    suffix = f".{ext}"
+    if len(stem) + len(suffix) > NAME_CHARS:
+        stem = stem[: NAME_CHARS - len(suffix)]
+    return f"{stem}{suffix}"
 
 
 @router.post("/projects/{project_id}/files", response_model=PlanFileOut, status_code=201)
@@ -29,7 +51,7 @@ async def upload_file(project_id: str, file: UploadFile, replaces: str | None = 
         old = db.get(PlanFile, replaces)
         if old is None or old.project_id != project_id or old.archived_at is not None:
             raise HTTPException(404, "The PDF to replace was not found in this project")
-    name = os.path.basename(file.filename or "plans.pdf")
+    name = pdf_file_name(file.filename)
     if not name.lower().endswith(".pdf"):
         raise HTTPException(400, "Only PDF files are supported")
 
@@ -44,7 +66,8 @@ async def upload_file(project_id: str, file: UploadFile, replaces: str | None = 
         with open(path, "wb") as out:
             first = True
             while chunk := await file.read(CHUNK):
-                if first and not chunk.startswith(b"%PDF"):
+                # The PDF header may follow a few bytes of junk (the spec allows it and readers accept it).
+                if first and b"%PDF" not in chunk[:1024]:
                     raise HTTPException(400, "This file is not a valid PDF")
                 first = False
                 size += len(chunk)
@@ -54,8 +77,9 @@ async def upload_file(project_id: str, file: UploadFile, replaces: str | None = 
                 out.write(chunk)
         if size == 0:
             raise HTTPException(400, "File is empty")
-    except HTTPException:
-        os.remove(path)
+    except Exception:  # a refused upload, or one the client dropped half way: nothing is kept
+        if os.path.exists(path):
+            os.remove(path)
         raise
 
     pages, problem = check_pdf(path)

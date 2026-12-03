@@ -28,7 +28,8 @@ _client: anthropic.Anthropic | None = None
 def _get_client() -> anthropic.Anthropic:
     global _client
     if _client is None:
-        _client = anthropic.Anthropic(api_key=api_key(), max_retries=3, timeout=300)
+        # Connections that drop mid-answer are retried by the SDK with backoff; five retries ride out a short network blip.
+        _client = anthropic.Anthropic(api_key=api_key(), max_retries=5, timeout=300)
     return _client
 
 

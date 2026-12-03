@@ -126,7 +126,9 @@ export interface WallWorkflow {
   /** Tags Jev marked on this page (null while the page is not analysed); shown once the scale is verified and the height saved. */
   marks_found?: number | null;
   stage: WallWorkflowStage;
-  status: "idle" | "queued" | "running" | "waiting_scale" | "failed" | "done";
+  status: "idle" | "rendering" | "queued" | "running" | "waiting_scale" | "failed" | "done";
+  /** Set while the PDF is still being read: what the analysis waits for. */
+  message?: string | null;
   error: string | null;
   progress: { completed: number; total: number } | null;
   coverage: { regions_checked: number; limited_regions: { box: number[]; reason: string }[]; callouts_found?: number; walls_linked?: number; tag_warning?: string } | null;

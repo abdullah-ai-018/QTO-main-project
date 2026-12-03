@@ -59,9 +59,11 @@ def _post(who: str, url: str, headers: dict, body: dict) -> dict:
                 raise _http_error(who, exc) from exc
             logger.warning("%s request attempt %s returned HTTP %s", who, attempt + 1, status)
         except httpx.HTTPError as exc:
-            if attempt == 2 or not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+            # A connection that drops or times out (ReadError, RemoteProtocolError, ...) is as often a passing network
+            # fault as a refusal, so it is tried again like a failed connect; the answer for a bad request is not retried.
+            if attempt == 2 or not isinstance(exc, httpx.TransportError):
                 raise AIError(f"Could not reach {who}: {type(exc).__name__}.") from exc
-            logger.warning("%s request attempt %s could not connect", who, attempt + 1)
+            logger.warning("%s request attempt %s failed (%s)", who, attempt + 1, type(exc).__name__)
         else:
             try:
                 data = response.json()

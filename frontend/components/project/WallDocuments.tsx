@@ -32,7 +32,7 @@ interface ExtractedWallType {
 export interface WallDocumentStatus {
   file_id: string;
   stage: string;
-  status: "idle" | "queued" | "running" | "failed" | "done";
+  status: "idle" | "rendering" | "queued" | "running" | "failed" | "done";
   error: string | null;
   page_count: number;
   pages_done: number;

@@ -144,15 +144,31 @@ def _wall_output(wall: WallInstance) -> dict:
     }
 
 
+RENDERING_FILE_STATUSES = ("uploaded", "processing")  # PlanFile.status values while the PDF is still being read
+
+
 def file_state(db: Session, plan: PlanFile) -> dict:
     rows = _sheet_rows(db, project_id=plan.project_id, file_id=plan.id).all()
     run = latest_run(db, file_id=plan.id)
     stage = "pdf_upload" if plan.status != "ready" else "page_classification"
+    # While the PDF is still being read, the analysis has not started: "rendering" with the pages read so far, never
+    # "running" (which would show as analysis in progress). An analysis requested now starts when the PDF is ready.
+    rendering = plan.status in RENDERING_FILE_STATUSES
+    if run:
+        status = run.status
+    elif rendering:
+        status = "rendering"
+    else:
+        status = "failed" if plan.status == "failed" else "idle"
+    message = None
+    if rendering:
+        message = (f"Rendering pages: {plan.pages_done} of {plan.page_count}" if plan.page_count
+                   else "Reading the PDF")
+        message += "; the wall analysis starts when the PDF is ready."
     return {
         "file_id": plan.id, "filename": plan.filename, "page_count": plan.page_count,
         "pages_done": plan.pages_done, "stage": (run.result or {}).get("stage", stage) if run else stage,
-        "status": run.status if run else {"failed": "failed", "processing": "running",
-                                        "uploaded": "queued"}.get(plan.status, "idle"),
+        "status": status, "message": message,
         "error": run.error if run else plan.error, "wall_types": _type_rows(rows),
         "pages": [{
             "sheet_id": sheet.id, "page_number": sheet.page_index + 1,

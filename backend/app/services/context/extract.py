@@ -97,9 +97,17 @@ def _box(rect: fitz.Rect, transform: fitz.Matrix) -> list[float]:
     return [round(value, 2) for value in rect * transform]
 
 
-def _pdf_lines(page: fitz.Page, transform: fitz.Matrix) -> list[dict]:
+def _image_boxes(page: fitz.Page) -> list[dict]:
+    """Pictures on the page as {bbox, width, height}, read from the page's image resources. page.get_image_info() parses
+    the whole text layer on every call, which was most of a vector page's extraction time, so it is not used here."""
+    sizes = {entry[0]: (entry[2], entry[3]) for entry in page.get_images(full=True)}
+    return [{"bbox": tuple(rect), "width": width, "height": height}
+            for xref, (width, height) in sizes.items() for rect in page.get_image_rects(xref)]
+
+
+def _pdf_lines(page: fitz.Page, transform: fitz.Matrix, textpage: fitz.TextPage | None = None) -> list[dict]:
     lines = []
-    for block_index, block in enumerate(page.get_text("dict", flags=TEXT_FLAGS)["blocks"]):
+    for block_index, block in enumerate(page.get_text("dict", flags=TEXT_FLAGS, textpage=textpage)["blocks"]):
         for line_index, line in enumerate(block.get("lines", [])):
             text = "".join(fix_text(span["text"], inline=True) for span in line["spans"]).replace("\x00", "").strip()
             if text:
@@ -112,10 +120,11 @@ STACKED_NUMERATOR = re.compile(r"(?P<head>\d+\s*['′]\s*-\s*)(?P<digits>\d{2,3}
 DENOMINATOR = re.compile(r'^(?P<den>\d{1,2})["″]$')
 
 
-def _join_stacked_fractions(page: fitz.Page, lines: list[dict], transform: fitz.Matrix) -> list[dict]:
+def _join_stacked_fractions(page: fitz.Page, lines: list[dict], transform: fitz.Matrix,
+                            textpage: fitz.TextPage | None = None) -> list[dict]:
     """Rebuild inch fractions that CAD drew as a small stacked pair: 84'-10 3/4" is exported as "84'-103" plus a
     separate 4" printed on top of its end, which no reader can tell from 103 and 4 inches."""
-    words = [(fitz.Rect(word[:4]), word[4]) for word in page.get_text("words")]
+    words = [(fitz.Rect(word[:4]), word[4]) for word in page.get_text("words", textpage=textpage)]
     denominators = [(rect, DENOMINATOR.match(text)) for rect, text in words if DENOMINATOR.match(text)]
     if not denominators:
         return lines
@@ -152,7 +161,7 @@ def _needs_ocr(page: fitz.Page, lines: list[dict], sheet: Sheet | None = None) -
     # Large embedded images may contain plan text even when the title block has a native text layer.
     image_threshold = page.rect.get_area() * 0.15
     if any((fitz.Rect(image["bbox"]) * page.rotation_matrix & page.rect).get_area() >= image_threshold
-           for image in page.get_image_info()):
+           for image in _image_boxes(page)):
         return True
     # Text exported as outlines (curves) leaves almost no text layer on a page full of vector drawing.
     if len(lines) >= UNREADABLE_TITLE_LINES:
@@ -494,7 +503,7 @@ def _tables(page: fitz.Page, transform: fitz.Matrix) -> list[dict]:
 def _images(page: fitz.Page, transform: fitz.Matrix, page_number: int) -> list[dict]:
     """Pictures big enough to hold drawing content: where they sit, so OCR text can be tied to them."""
     area, found = page.rect.get_area(), []
-    for info in page.get_image_info():
+    for info in _image_boxes(page):
         rect = fitz.Rect(info["bbox"])
         if rect.get_area() >= area * MIN_IMAGE_SHARE and len(found) < MAX_IMAGES:
             found.append({"name": f"p{page_number}-image-{len(found) + 1}", "box": _box(rect, transform),
@@ -518,11 +527,17 @@ def page_context_metadata(sheet: Sheet) -> dict:
 
 
 def extract_page_context(page: fitz.Page, sheet: Sheet, *, ocr_words: list[dict] | None = None,
-                         allow_ocr: bool = True) -> dict:
-    """Return one page's context. All location coordinates are rendered-image pixels."""
+                         allow_ocr: bool = True, textpage: fitz.TextPage | None = None,
+                         tables: list | None = None) -> dict:
+    """Return one page's context. All location coordinates are rendered-image pixels. `textpage` is the page's text
+    layer as parsed with TEXT_FLAGS, and `tables` the page's tables as _tables() returns them (computed with the same
+    transform), when the caller has them already: finding tables is the slowest part of a vector page."""
     zoom = fitz.Matrix(sheet.dpi / 72, sheet.dpi / 72)
     transform = page.rotation_matrix * zoom
-    pdf_lines = _join_stacked_fractions(page, _pdf_lines(page, transform), transform)
+    # One parse of the text layer serves every read of it below (each get_text call would parse the page again).
+    if textpage is None:
+        textpage = page.get_textpage(flags=TEXT_FLAGS)
+    pdf_lines = _join_stacked_fractions(page, _pdf_lines(page, transform, textpage), transform, textpage)
     status, error = "ready", None
     if _needs_ocr(page, pdf_lines, sheet):
         try:
@@ -560,7 +575,7 @@ def extract_page_context(page: fitz.Page, sheet: Sheet, *, ocr_words: list[dict]
                                "target_entity_kind": "image", "target_entity_value": owner["name"],
                                "evidence": {"text": row["text"]}})
     if {item["kind"] for item in categories} & TABLE_KINDS:
-        for number, table in enumerate(_tables(page, transform), 1):
+        for number, table in enumerate(_tables(page, transform) if tables is None else tables, 1):
             first = len(texts)
             texts.extend({"text": row["text"], "box": row["box"], "source": "pdf", "kind": "table_row",
                           "block_index": number, "line_index": index} for index, row in enumerate(table["rows"]))

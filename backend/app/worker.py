@@ -13,7 +13,14 @@ celery_app.conf.worker_prefetch_multiplier = 1
 # worker (see docker-compose.yml), so it never holds a slot that page rendering or wall analysis is waiting for.
 INDEXING_QUEUE = "indexing"
 INDEXING_TASKS = ("index_document_context", "embed_document_context", "purge_document_context")
-celery_app.conf.task_routes = {name: {"queue": INDEXING_QUEUE} for name in INDEXING_TASKS}
+# Reading an uploaded PDF (rendering its pages) has its own queue and worker (the renderer service). A busy wall analysis
+# for another project, which waits on model answers, never holds up a new upload.
+RENDER_QUEUE = "render"
+RENDER_TASKS = ("process_file",)
+celery_app.conf.task_routes = {
+    **{name: {"queue": INDEXING_QUEUE} for name in INDEXING_TASKS},
+    **{name: {"queue": RENDER_QUEUE} for name in RENDER_TASKS},
+}
 log = logging.getLogger(__name__)
 
 

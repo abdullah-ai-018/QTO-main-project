@@ -53,10 +53,14 @@ def start_catalog(db: Session, plan: PlanFile, user: User) -> dict:
     prior = workflow.latest_run(db, file_id=plan.id)
     if prior and prior.status in (*workflow.ACTIVE, "done"):
         return workflow.file_state(db, plan)
-    if plan.status != "ready":
-        raise HTTPException(409, "Wait for this PDF to finish rendering before analyzing wall information.")
     if not workflow.configured("jev"):
         raise HTTPException(503, "Set TYPESAFE_API_KEY and turn off AI mock mode to analyze wall information.")
+    if plan.status in workflow.RENDERING_FILE_STATUSES:
+        # Not refused: the analysis of this PDF starts by itself as soon as its pages are read (see
+        # worker._start_uploaded_wall_catalog). The state returned says what it is waiting for.
+        return workflow.file_state(db, plan)
+    if plan.status != "ready":
+        raise HTTPException(409, plan.error or "This PDF could not be read, so it cannot be analyzed. Upload it again.")
     enqueue(db, [AiRun(project_id=plan.project_id, file_id=plan.id, kind=workflow.CATALOG,
                        result={"stage": (prior.result or {}).get("stage", "page_classification")
                                if prior else "page_classification"},

@@ -6,7 +6,8 @@ import os
 import re
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
+import threading
+import time
 from collections import Counter
 from dataclasses import dataclass, field
 from fractions import Fraction
@@ -71,10 +72,11 @@ def fix_text(s: str, inline: bool = False) -> str:
     return s
 
 
-def page_text(page: "fitz.Page") -> str:
-    """All text on a page, one line per PDF text line, with garbled spans repaired span by span."""
+def page_text(page: "fitz.Page", textpage: "fitz.TextPage | None" = None) -> str:
+    """All text on a page, one line per PDF text line, with garbled spans repaired span by span. `textpage` is the page's
+    parsed text layer (TEXT_FLAGS) when the caller already has it: each get_text call parses the page again."""
     lines = []
-    for block in page.get_text("dict", flags=TEXT_FLAGS).get("blocks", []):
+    for block in page.get_text("dict", flags=TEXT_FLAGS, textpage=textpage).get("blocks", []):
         for line in block.get("lines", []):
             lines.append("".join(fix_text(sp["text"], inline=True) for sp in line.get("spans", [])))
     return "\n".join(lines)
@@ -155,6 +157,8 @@ class SheetContext:
     """What only the whole set can tell about one page's title block."""
     repeated: frozenset = frozenset()  # text printed on most title blocks (project, address, firm): never a title
     index: dict = field(default_factory=dict)  # sheet number key -> name, from the printed drawing list
+    # Each page's text lines as sheet_context read them (page index -> lines), so the page is not parsed again for its title
+    lines: dict = field(default_factory=dict)
 
 
 def _number_key(number: str) -> str:
@@ -170,11 +174,11 @@ def _clean_line(text: str) -> str:
     return " ".join(re.sub(r"^[\x00-\x20=|_~•·–—-]+", "", re.sub(r"[\x00-\x1f]", " ", text)).split())
 
 
-def _visible_lines(page: "fitz.Page") -> list[dict]:
+def _visible_lines(page: "fitz.Page", textpage: "fitz.TextPage | None" = None) -> list[dict]:
     """Text lines in visible-page coordinates."""
     rot = page.rotation_matrix  # text coordinates are unrotated; map them to the visible sheet
     out = []
-    for block in page.get_text("dict", flags=TEXT_FLAGS).get("blocks", []):
+    for block in page.get_text("dict", flags=TEXT_FLAGS, textpage=textpage).get("blocks", []):
         for line in block.get("lines", []):
             spans = []
             for sp in line.get("spans", []):
@@ -222,9 +226,10 @@ def sheet_context(document: "fitz.Document") -> SheetContext:
     try:
         seen: Counter = Counter()
         index: dict[str, str] = {}
+        visible: dict[int, list[dict]] = {}
         pages = 0
         for i, page in enumerate(document):
-            lines = _visible_lines(page)
+            lines = visible[i] = _visible_lines(page)
             if i < INDEX_PAGES:
                 for key, name in drawing_list(lines).items():
                     index.setdefault(key, name)
@@ -233,7 +238,8 @@ def sheet_context(document: "fitz.Document") -> SheetContext:
                 pages += 1
                 seen.update(corner)
         needed = max(3, pages // 2 + 1)
-        return SheetContext(frozenset(t for t, n in seen.items() if n >= needed) if pages >= 4 else frozenset(), index)
+        return SheetContext(frozenset(t for t, n in seen.items() if n >= needed) if pages >= 4 else frozenset(), index,
+                            visible)
     except Exception:  # noqa: BLE001 - titles are a nicety; never fail the upload on them
         log.exception("Could not read the set's title blocks and drawing list")
         return SheetContext()
@@ -303,7 +309,8 @@ def _sheet_number(page: "fitz.Page", spans: list[tuple[float, str, float, float]
     return next((c for c in candidates if _number_key(c) in named), candidates[0] if candidates else "")
 
 
-def guess_sheet_info(page: "fitz.Page", context: SheetContext | None = None) -> tuple[str, str]:
+def guess_sheet_info(page: "fitz.Page", context: SheetContext | None = None,
+                     textpage: "fitz.TextPage | None" = None) -> tuple[str, str]:
     """Sheet number and title from the title block (bottom-right). `context` (see sheet_context) says what the rest of
     the set shows; without it the page is read on its own.
 
@@ -311,7 +318,10 @@ def guess_sheet_info(page: "fitz.Page", context: SheetContext | None = None) -> 
     the title block that reads like a drawing title."""
     context = context or SheetContext()
     w = page.rect.width
-    corner = [line for line in _visible_lines(page) if _in_corner(line, page)]
+    lines = context.lines.pop(page.number, None)  # read by sheet_context already
+    if lines is None:
+        lines = _visible_lines(page, textpage)
+    corner = [line for line in lines if _in_corner(line, page)]
     spans = sorted(((size, t, r.x0, r.y0) for line in corner for size, t, r in line["spans"]
                     if r.x0 > w * 0.6 and r.y0 > page.rect.height * 0.6), key=lambda s: -s[0])
     number = _sheet_number(page, spans)
@@ -356,7 +366,9 @@ def check_pdf(path: str) -> tuple[int, str]:
     """(page count, "") for a PDF this app can work with, else (0, what is wrong in plain words)."""
     try:
         with fitz.open(path) as doc:
-            if doc.needs_pass or doc.is_encrypted:
+            # Only a PDF that will not open without a password is refused. A file that is encrypted with an empty user
+            # password (permissions set by the author, as many plan sets are) opens and is read.
+            if doc.needs_pass:
                 return 0, "This PDF is password protected. Remove the password and upload it again."
             if doc.page_count < 1:
                 return 0, "This PDF has no pages."
@@ -368,33 +380,80 @@ def check_pdf(path: str) -> tuple[int, str]:
         return 0, "This file could not be read as a PDF. It may be damaged."
 
 
-RENDER_BATCH = 8  # pages rendered together, then saved one by one so the progress still moves page by page
-RENDER_PROCS = max(1, min(4, os.cpu_count() or 1))
+RENDER_PROCS = max(1, min(6, os.cpu_count() or 1))
+RENDER_STALL_S = 600  # no page finished for this long while the analysis waits: the render processes are stopped
 
 
-def _prerender(path: str, jobs: list[dict]) -> dict[int, tuple[int, int, float]]:
-    """Render pages in several processes at once (a big plan set takes minutes one page at a time). Any trouble
-    returns less, and the caller renders what is missing itself."""
-    if len(jobs) < 2 or RENDER_PROCS < 2:
-        return {}
-    chunks = [jobs[k::RENDER_PROCS] for k in range(RENDER_PROCS)]
+class PageRenderer:
+    """Renders the pages of a PDF that still need an image, in background processes (RENDER_PROCS at once, each taking
+    every RENDER_PROCS-th page). All pages are started at once, not a batch at a time, so the page analysis in this
+    process takes each page as soon as it is ready and never waits for a batch to finish.
 
-    def run(chunk: list[dict]) -> dict:
-        if not chunk:
-            return {}
+    Separate processes because the upload worker is a daemon process, which cannot start child processes with
+    multiprocessing. A page that no process rendered (a failed process, a stalled one) is not returned by `take`, and the
+    caller renders it itself."""
+
+    def __init__(self, path: str, jobs: list[dict]):
+        self._cond = threading.Condition()
+        self._ready: dict[int, tuple[int, int, float, list | None]] = {}
+        self._pending = {job["index"] for job in jobs}
+        self._procs: list[subprocess.Popen] = []
+        self._last_progress = time.monotonic()
+        if not jobs:
+            return
+        for k in range(min(RENDER_PROCS, len(jobs))):
+            chunk = jobs[k::RENDER_PROCS]
+            indexes = {job["index"] for job in chunk}
+            try:
+                proc = subprocess.Popen([sys.executable, "-m", "app.services.documents.render_worker", path, json.dumps(chunk)],
+                                        stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+            except OSError:
+                log.warning("A page render process could not start; its pages are rendered here")
+                self._pending -= indexes
+                continue
+            self._procs.append(proc)
+            threading.Thread(target=self._collect, args=(proc, indexes), daemon=True).start()
+
+    def _collect(self, proc: subprocess.Popen, indexes: set[int]) -> None:
         try:
-            done = subprocess.run([sys.executable, "-m", "app.services.documents.render_worker", path, json.dumps(chunk)],
-                                  capture_output=True, text=True, timeout=900)
-            return json.loads(done.stdout.strip().splitlines()[-1]) if done.returncode == 0 and done.stdout.strip() else {}
-        except (OSError, subprocess.SubprocessError, ValueError):
-            log.warning("A parallel page render failed; those pages are rendered one by one")
-            return {}
+            for line in proc.stdout:
+                try:
+                    item = json.loads(line)
+                except ValueError:  # stray output is not a page result
+                    continue
+                with self._cond:
+                    self._ready[item["index"]] = (item["w"], item["h"], item["dpi"], item.get("tables"))
+                    self._pending.discard(item["index"])
+                    self._last_progress = time.monotonic()
+                    self._cond.notify_all()
+        finally:
+            proc.wait()
+            with self._cond:
+                self._pending -= indexes  # what this process did not render is left to the caller
+                self._cond.notify_all()
 
-    merged: dict[int, tuple[int, int, float]] = {}
-    with ThreadPoolExecutor(RENDER_PROCS) as pool:
-        for part in pool.map(run, chunks):
-            merged.update({int(k): (v[0], v[1], v[2]) for k, v in part.items()})
-    return merged
+    def _stop_locked(self) -> None:
+        for proc in self._procs:
+            if proc.poll() is None:
+                proc.kill()
+        self._pending.clear()
+        self._cond.notify_all()
+
+    def take(self, index: int) -> tuple[int, int, float, list | None] | None:
+        """(width, height, dpi, tables) of the page image once it is on disk, or None when no process rendered it. The
+        tables are None when the process was not asked to find them."""
+        with self._cond:
+            while index in self._pending:
+                if time.monotonic() - self._last_progress > RENDER_STALL_S:
+                    log.warning("Page renders stalled; the remaining pages are rendered in this process")
+                    self._stop_locked()
+                    break
+                self._cond.wait(1.0)
+            return self._ready.get(index)
+
+    def close(self) -> None:
+        with self._cond:
+            self._stop_locked()
 
 
 def _start_context_capture(db, plan: PlanFile, document: fitz.Document) -> bool:
@@ -426,7 +485,8 @@ def _start_context_capture(db, plan: PlanFile, document: fitz.Document) -> bool:
         return False
 
 
-def _save_rendered_context(db, page: fitz.Page, sheet: Sheet, ocr_words: list[dict] | None) -> bool:
+def _save_rendered_context(db, page: fitz.Page, sheet: Sheet, ocr_words: list[dict] | None,
+                          textpage: "fitz.TextPage | None" = None, tables: list | None = None) -> bool:
     sheet_id, file_id = sheet.id, sheet.file_id
     try:
         from app.core.context_db import ContextSessionLocal
@@ -435,7 +495,8 @@ def _save_rendered_context(db, page: fitz.Page, sheet: Sheet, ocr_words: list[di
         from app.services.context.store import save_page_context
 
         try:
-            payload = extract_page_context(page, sheet, ocr_words=ocr_words, allow_ocr=False)
+            payload = extract_page_context(page, sheet, ocr_words=ocr_words, allow_ocr=False, textpage=textpage,
+                                           tables=tables)
         except Exception:
             log.exception("Could not extract context for sheet %s", sheet_id)
             payload = {**page_context_metadata(sheet), "status": "failed", "error": "PDF page context extraction failed."}
@@ -482,8 +543,8 @@ def _title_from_corner(page: "fitz.Page", image_path: str, width: int, height: i
     return number, title
 
 
-def _add_page(db, f: PlanFile, page: "fitz.Page", i: int, out_dir: str, start_order: int, planned: dict, rendered: dict,
-              capture_context: bool, context: "SheetContext | None" = None) -> bool:
+def _add_page(db, f: PlanFile, page: "fitz.Page", i: int, out_dir: str, start_order: int, planned: dict,
+              renderer: "PageRenderer | None", capture_context: bool, context: "SheetContext | None" = None) -> bool:
     """Save one page as a sheet: image, thumbnail, number, title, scale and its saved text. Returns whether context
     capture is still on."""
     file_id = f.id
@@ -499,13 +560,16 @@ def _add_page(db, f: PlanFile, page: "fitz.Page", i: int, out_dir: str, start_or
     sid = planned.get(i) or uid()
     img = os.path.join(out_dir, f"{sid}.png")
     thumb = os.path.join(out_dir, f"{sid}_thumb.png")
-    if i in rendered and os.path.isfile(img) and os.path.isfile(thumb):
-        width, height, dpi = rendered[i]
+    rendered = renderer.take(i) if renderer is not None else None
+    tables = None  # the page's tables, when the render process found them (render_worker)
+    if rendered is not None and os.path.isfile(img) and os.path.isfile(thumb):
+        width, height, dpi, tables = rendered
     else:
         width, height, dpi = _render(page, img, settings.max_render_px, settings.render_dpi, thumb)
 
-    number, title = guess_sheet_info(page, context)
-    text = page_text(page)
+    textpage = page.get_textpage(flags=TEXT_FLAGS)  # parsed once for the title block, the text and the saved context
+    number, title = guess_sheet_info(page, context, textpage)
+    text = page_text(page, textpage)
     words = None
     if is_scanned(page, text):
         # No text layer: read the sheet image with OCR (cached for wall tags and room names later).
@@ -528,7 +592,7 @@ def _add_page(db, f: PlanFile, page: "fitz.Page", i: int, out_dir: str, start_or
     db.add(sheet)
     f.pages_done = max(f.pages_done, i + 1)
     db.commit()
-    return _save_rendered_context(db, page, sheet, words) if capture_context else False
+    return _save_rendered_context(db, page, sheet, words, textpage, tables) if capture_context else False
 
 
 def archive_replaced(db: Session, new: PlanFile) -> int:
@@ -567,42 +631,30 @@ def process_file(file_id: str) -> None:
         with fitz.open(f.path) as doc:
             f.page_count = doc.page_count
             db.commit()
-            capture_context = _start_context_capture(db, f, doc)
-            context = sheet_context(doc)  # repeated title block text and the drawing list need the whole set
-            planned: dict[int, str] = {}
-            rendered: dict[int, tuple[int, int, float]] = {}
-            ahead = None  # the next batch, being rendered in other processes while this one is saved
-
-            def batch_jobs(start: int) -> tuple[dict[int, str], list[dict]]:
-                have = {x for (x,) in db.query(Sheet.page_index).filter(Sheet.file_id == file_id)}
-                chosen = {k: uid() for k in range(start, min(start + RENDER_BATCH, doc.page_count)) if k not in have}
-                return chosen, [{"index": k, "image": os.path.join(out_dir, f"{sid}.png"),
-                                 "thumb": os.path.join(out_dir, f"{sid}_thumb.png"),
-                                 "max_px": settings.max_render_px, "dpi": settings.render_dpi} for k, sid in chosen.items()]
-
-            with ThreadPoolExecutor(1) as renderer:
+            # Every page still missing starts rendering now, in background processes; the analysis below takes each page
+            # when it is ready. The rendering is started before the set is read, so it overlaps with that work.
+            have = {x for (x,) in db.query(Sheet.page_index).filter(Sheet.file_id == file_id)}
+            planned: dict[int, str] = {k: uid() for k in range(doc.page_count) if k not in have}
+            jobs = [{"index": k, "image": os.path.join(out_dir, f"{sid}.png"), "thumb": os.path.join(out_dir, f"{sid}_thumb.png"),
+                     "max_px": settings.max_render_px, "dpi": settings.render_dpi, "tables": True}
+                    for k, sid in planned.items()]
+            renderer = PageRenderer(f.path, jobs)
+            try:
+                capture_context = _start_context_capture(db, f, doc)
+                context = sheet_context(doc)  # repeated title block text and the drawing list need the whole set
                 for i in range(doc.page_count):
-                    if i % RENDER_BATCH == 0:
-                        if ahead is None:
-                            planned, jobs = batch_jobs(i)
-                            rendered = _prerender(f.path, jobs)
-                        else:
-                            planned, waiting = ahead
-                            rendered = waiting.result()
-                        ahead = None
-                        if i + RENDER_BATCH < doc.page_count:
-                            later, jobs = batch_jobs(i + RENDER_BATCH)
-                            ahead = (later, renderer.submit(_prerender, f.path, jobs))
                     f = db.query(PlanFile).filter_by(id=file_id).populate_existing().with_for_update().one_or_none()
                     if f is None:  # the file was deleted while it was being processed
                         return
                     try:
-                        capture_context = _add_page(db, f, doc[i], i, out_dir, start_order, planned, rendered, capture_context,
-                                                    context)
+                        capture_context = _add_page(db, f, doc[i], i, out_dir, start_order, planned, renderer,
+                                                    capture_context, context)
                     except Exception:  # noqa: BLE001 - one damaged page must not lose the other pages
                         db.rollback()
                         log.exception("Page %s of %s could not be processed", i + 1, file_id)
                         unreadable.append(i + 1)
+            finally:
+                renderer.close()
 
         _corner_reads.pop(file_id, None)
         f = db.query(PlanFile).filter_by(id=file_id).populate_existing().with_for_update().one_or_none()

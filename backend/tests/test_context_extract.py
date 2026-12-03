@@ -99,7 +99,7 @@ def test_retry_keeps_original_sheet_ids_and_renders_despite_context_outage(tmp_p
     monkeypatch.setattr(pdf, "_start_context_capture", lambda *_: True)
     captures = []
 
-    def first_write(_db, _page, sheet, _ocr):
+    def first_write(_db, _page, sheet, _ocr, _textpage=None, _tables=None):
         captures.append(sheet.id)
         return False
 
@@ -125,7 +125,7 @@ def test_retry_keeps_original_sheet_ids_and_renders_despite_context_outage(tmp_p
         pages[0].scale_source = "calibrated"
         pages[0].pixels_per_foot = 12
 
-    def save_context(_db, _page, sheet, _ocr):
+    def save_context(_db, _page, sheet, _ocr, _textpage=None, _tables=None):
         captures.append(sheet.id)
         return True
 
