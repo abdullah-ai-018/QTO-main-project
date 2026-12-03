@@ -769,31 +769,10 @@ def _save_failed_page_context(db, f: PlanFile, index: int, page_id: str, error: 
         return False
 
 
-_corner_reads: dict[str, int] = {}  # title block OCR reads done so far for each PDF being processed
-
-
-def _title_from_corner(page: "fitz.Page | PageRead", image_path: str, width: int, height: int, text: str, file_id: str,
-                       number: str, title: str) -> tuple[str, str]:
-    """Sheet number and title for a drawing page with no text layer (outlined text), read from its title block corner.
-
-    Only the bottom-right corner is read with OCR (small and quick), in the worker after the page is rendered, never in
-    the web request. Pages with text, blank pages and pages beyond the per-PDF OCR cap are left as they are."""
-    from app.services.documents import ocr, ocr_fallback
-
-    read = as_read(page)
-    if len(text.strip()) >= 20 or not settings.ocr_enabled or _corner_reads.get(file_id, 0) >= settings.ocr_max_pages_per_pdf:
-        return number, title
-    if not read.has_drawing():
-        return number, title
-    _corner_reads[file_id] = _corner_reads.get(file_id, 0) + 1
-    try:
-        words = ocr_fallback.read_title_corner(image_path)
-        if words:
-            o_num, o_title, _ = ocr.title_block_info(words, width, height)
-            return number or o_num, title or o_title
-    except Exception:  # noqa: BLE001 - a sheet number is a nicety; never fail the upload on it
-        log.exception("Title block OCR failed on %s", image_path)
-    return number, title
+def corner_waits(read: PageRead, text: str) -> bool:
+    """A drawing with no text layer (outlined text) and no sheet number or title: its title block corner is read later,
+    by a queued task (ocr_fallback.read_corner_page), never while the PDF renders."""
+    return settings.ocr_enabled and len(text.strip()) < 20 and read.has_drawing()
 
 
 def _add_page(db, f: PlanFile, page: "fitz.Page", read: PageRead, i: int, out_dir: str, start_order: int, planned: dict,
@@ -819,15 +798,16 @@ def _add_page(db, f: PlanFile, page: "fitz.Page", read: PageRead, i: int, out_di
     else:
         width, height, dpi = _render(page, img, settings.max_render_px, settings.render_dpi, thumb)
 
-    from app.services.documents.ocr_fallback import SCANNED_PENDING, SCANNED_REASON, read_state
+    from app.services.documents.ocr_fallback import CORNER_REASON, SCANNED_PENDING, SCANNED_REASON, read_state
 
     number, title = guess_sheet_info(read, context)
     text = page_text(read)
     scanned = is_scanned(read, text)
-    if not scanned and not (number or title):
-        number, title = _title_from_corner(read, img, width, height, text, f.id, number, title)
-    # A scanned page (no text layer) is not read here: OCR of it takes minutes, so it is saved as waiting and its OCR is
-    # queued once the render has finished (see ocr_fallback.queue_scanned_pages). The upload never waits on it.
+    # A scanned page (no text layer) and a drawing whose title block is outlined are not read here: OCR of them takes
+    # minutes, so each is saved as waiting and its OCR is queued once the render has finished (see
+    # ocr_fallback.queue_scanned_pages). The upload never waits on OCR.
+    waiting_reason = SCANNED_REASON if scanned else (
+        CORNER_REASON if not (number or title) and corner_waits(read, text) else None)
     scale = detect_scale(text)
     sheet = Sheet(
         id=sid, project_id=f.project_id, file_id=f.id, page_index=i, number=number or f"Page {i + 1}", title=title,
@@ -836,12 +816,29 @@ def _add_page(db, f: PlanFile, page: "fitz.Page", read: PageRead, i: int, out_di
         scale_source="detected" if scale else "none", sort_order=start_order + i,
     )
     db.add(sheet)
-    if scanned:
-        db.add(WallPage(sheet_id=sid, ocr=read_state(SCANNED_PENDING, SCANNED_REASON)))
+    if waiting_reason:
+        db.add(WallPage(sheet_id=sid, ocr=read_state(SCANNED_PENDING, waiting_reason)))
     f.pages_done = max(f.pages_done, i + 1)
     db.commit()
-    waiting = {"ocr_pending": True} if scanned else {}
+    waiting = {"ocr_pending": True} if waiting_reason else {}
     return _save_rendered_context(db, read, sheet, None, **waiting) if capture_context else False
+
+
+def refresh_page_after_corner(db, sheet: Sheet, words: list[dict] | None) -> None:
+    """After the title-block corner of a page with no text layer was read: its number and title from those words (only
+    where they are still the defaults), and its context row saved again. The page's full text is still unread, so the
+    context row keeps the "needs OCR" status. Only this page's PDF page is read, never the whole PDF."""
+    from app.services.documents.ocr_fallback import fill_identity
+
+    plan = db.get(PlanFile, sheet.file_id)
+    if plan is None or not os.path.isfile(plan.path):
+        return
+    if words:
+        fill_identity(sheet, words)
+    with fitz.open(plan.path) as document:
+        read = PageRead.from_page(document[sheet.page_index])
+    db.commit()
+    _save_rendered_context(db, read, sheet, [])
 
 
 def refresh_page_after_ocr(db, sheet: Sheet, words: list[dict] | None) -> None:
@@ -947,7 +944,6 @@ def process_file(file_id: str) -> None:
             finally:
                 renderer.close()
 
-        _corner_reads.pop(file_id, None)
         f = db.query(PlanFile).filter_by(id=file_id).populate_existing().with_for_update().one_or_none()
         if f is not None:
             f.status = "ready" if len(unreadable) < f.page_count else "failed"

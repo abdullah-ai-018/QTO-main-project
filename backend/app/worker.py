@@ -12,7 +12,8 @@ celery_app.conf.worker_prefetch_multiplier = 1
 # Reading a PDF's text for the assistant can OCR pages for many minutes. It has its own queue, served by its own
 # worker (see docker-compose.yml), so it never holds a slot that page rendering or wall analysis is waiting for.
 INDEXING_QUEUE = "indexing"
-INDEXING_TASKS = ("index_document_context", "embed_document_context", "purge_document_context", "retry_page_ocr")
+INDEXING_TASKS = ("index_document_context", "embed_document_context", "purge_document_context", "retry_page_ocr",
+                  "read_title_corner")
 # Reading an uploaded PDF (rendering its pages) has its own queue and worker (the renderer service). A busy wall analysis
 # for another project, which waits on model answers, never holds up a new upload.
 RENDER_QUEUE = "render"
@@ -55,9 +56,12 @@ def _queue_scanned_ocr(file_id: str) -> None:
     except Exception:  # noqa: BLE001 - the upload stays ready; the pages keep their state
         log.exception("Could not plan the OCR of the scanned pages of PDF %s", file_id)
         return
-    for sheet_id, time_limit_s in queued:
+    for sheet_id, time_limit_s, kind in queued:
         try:
-            retry_page_ocr_task.delay(sheet_id, time_limit_s)
+            if kind == "corner":
+                read_title_corner_task.delay(sheet_id, time_limit_s)
+            else:
+                retry_page_ocr_task.delay(sheet_id, time_limit_s)
         except (BrokerError, OSError):
             log.warning("Could not queue OCR for sheet %s of PDF %s", sheet_id, file_id)
             with SessionLocal() as db:
@@ -118,6 +122,19 @@ def purge_document_context_task() -> None:
     from app.services.context.indexing import purge_deleted_context
 
     purge_deleted_context()
+
+
+@celery_app.task(name="read_title_corner")
+def read_title_corner_task(sheet_id: str, time_limit_s: float | None = None) -> None:
+    """Read the title block corner of an outlined drawing (queued after its PDF rendered). Never runs in a web request."""
+    from app.core.db import SessionLocal
+    from app.models import Sheet
+    from app.services.documents.ocr_fallback import read_corner_page
+
+    with SessionLocal() as db:
+        sheet = db.get(Sheet, sheet_id)
+        if sheet is not None:
+            read_corner_page(db, sheet, time_limit_s)
 
 
 @celery_app.task(name="retry_page_ocr")

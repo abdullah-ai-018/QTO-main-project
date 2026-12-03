@@ -41,6 +41,7 @@ PENDING_GRACE_S = 600  # a retry marked pending for longer than its time limit p
 # the OCR tasks are queued once the render has finished (queue_scanned_pages), one page at a time.
 SCANNED_PENDING = "ocr pending"
 SCANNED_REASON = "scanned page, OCR queued"
+CORNER_REASON = "title corner, OCR queued"  # an outlined drawing: its title block corner is read by a queued task
 
 
 def has_drawing(page: fitz.Page) -> bool:
@@ -79,7 +80,7 @@ def is_identified(sheet) -> bool:
     return bool((sheet.title or "").strip()) or not str(sheet.number or "").startswith(DEFAULT_NUMBER)
 
 
-def read_title_corner(image_path: str) -> list[dict]:
+def read_title_corner(image_path: str, timeout_s: float | None = None) -> list[dict]:
     """Words in the bottom-right corner of the sheet image (sheet pixels), for the sheet number and title."""
     import cv2
 
@@ -88,7 +89,8 @@ def read_title_corner(image_path: str) -> list[dict]:
     img = cv2.imread(image_path, cv2.IMREAD_COLOR)
     if img is None:
         return []
-    return corner_ocr(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), settings.ocr_page_timeout_s)
+    limit = settings.ocr_page_timeout_s if timeout_s is None else timeout_s
+    return corner_ocr(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), limit)
 
 
 PRIORITY = {"wall_types": 0, "floor_plan": 1, "wall_schedule": 2, "legend": 3, "no_sheet_identity": 4}
@@ -319,10 +321,11 @@ def retry_page(db: Session, sheet: Sheet, time_limit_s: float | None = None) -> 
     return state
 
 
-def queue_scanned_pages(db: Session, file_id: str) -> tuple[list[tuple[str, float]], list[str]]:
-    """Plan the OCR of a PDF's scanned pages once it has rendered. In page order, the first `ocr_max_pages_per_pdf` pages
-    are queued, each with `ocr_page_timeout_s`; the rest get the skipped status. Returns ([(sheet_id, time_limit_s)] to
-    queue, [sheet_id] skipped). The states are saved before any task is queued, so the page list shows them at once.
+def queue_scanned_pages(db: Session, file_id: str) -> tuple[list[tuple[str, float, str]], list[str]]:
+    """Plan the OCR of a PDF's waiting pages once it has rendered: scanned pages (a full-page read) and outlined drawings
+    (a title-block corner read). In page order, the first `ocr_max_pages_per_pdf` pages are queued together, each with
+    `ocr_page_timeout_s`; the rest get the skipped status. Returns ([(sheet_id, time_limit_s, kind)] to queue, where kind
+    is "scanned" or "corner", and [sheet_id] skipped). The states are saved before any task is queued.
 
     A queued page's pending flag lapses after its place in the queue (its turn plus a grace period), so a page waiting
     its turn is not offered a second read."""
@@ -336,18 +339,57 @@ def queue_scanned_pages(db: Session, file_id: str) -> tuple[list[tuple[str, floa
             row.ocr = failed_state("OCR is turned off on this server")
         db.commit()
         return [], []
-    queued: list[tuple[str, float]] = []
+    queued: list[tuple[str, float, str]] = []
     skipped: list[str] = []
     limit = settings.ocr_page_timeout_s
     for row in waiting:
         if len(queued) < settings.ocr_max_pages_per_pdf:
+            kind = "corner" if (row.ocr or {}).get("reason") == CORNER_REASON else "scanned"
             mark_pending(row, limit * (len(queued) + 1))
-            queued.append((row.sheet_id, limit))
+            queued.append((row.sheet_id, limit, kind))
         else:
             row.ocr = read_state(SKIPPED, f"the limit of {settings.ocr_max_pages_per_pdf} OCR pages per PDF was reached")
             skipped.append(row.sheet_id)
     db.commit()
     return queued, skipped
+
+
+def read_corner_page(db: Session, sheet: Sheet, time_limit_s: float | None = None) -> dict:
+    """Read the title-block corner of an outlined drawing (a queued task, never in the upload). Saves the page's state,
+    then its number and title (only where still defaults) and its context row. A failed or timed-out read leaves the
+    page as it was, with its state saying why. Never raises for a page that cannot be read."""
+    page = db.get(WallPage, sheet.id)
+    if page is None:
+        page = WallPage(sheet_id=sheet.id)
+        db.add(page)
+    limit = time_limit_s or settings.ocr_page_timeout_s
+    started = time.monotonic()
+    words: list[dict] = []
+    if not ocr_enabled():
+        state = failed_state("OCR is turned off on this server")
+    else:
+        try:
+            words = read_title_corner(sheet.image_path, limit)
+            engine = ocr.last_engine() or ocr.ocr_engine_name()
+            if words:
+                state = read_state(READ, None, _elapsed(started), engine)
+            else:
+                state = read_state(FAILED, "no text was found in the title block", _elapsed(started), engine)
+        except ocr.OcrTimeout:
+            state = read_state(TIMED_OUT, f"OCR ran past its {limit} second limit", _elapsed(started))
+        except Exception as exc:  # noqa: BLE001 - a failed title block read is reported on the page, never raised
+            log.warning("Title block OCR failed on sheet %s: %s", sheet.id, type(exc).__name__)
+            state = read_state(FAILED, "the OCR engine stopped with an error", _elapsed(started))
+    page.ocr = state
+    db.commit()
+    try:
+        from app.services.documents.pdf_processing import refresh_page_after_corner
+
+        refresh_page_after_corner(db, sheet, words)
+    except Exception:  # noqa: BLE001 - the state is saved; a context that cannot be refreshed never fails the read
+        db.rollback()
+        log.exception("Could not refresh the context of sheet %s after its title block read", sheet.id)
+    return state
 
 
 def refresh_context(db: Session, sheet_id: str) -> None:

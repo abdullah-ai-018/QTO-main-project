@@ -292,42 +292,12 @@ def title_words():
     return [word("A-101", 1500, 900, 1700, 960), word("FIRST FLOOR PLAN", 1300, 1000, 1800, 1030)]
 
 
-def test_a_page_with_no_text_gets_its_number_and_title_from_the_corner(tmp_path, stub, monkeypatch):
-    sheet = make_sheet(tmp_path, "t", size=(2000, 1200))
-    monkeypatch.setattr(fb, "read_title_corner", lambda path: title_words())
-    number, title = pp._title_from_corner(drawing_page(), sheet.image_path, 2000, 1200, "", "file1", "", "")
-    assert (number, title) == ("A-101", "FIRST FLOOR PLAN")
-    # Sheet.number and title are filled only while they are the defaults.
+def test_the_corner_fills_the_number_and_title_only_where_they_are_defaults():
+    # Used by the queued title block read (test_ocr_deferred.py): Sheet.number and title are filled only while defaults.
     s = SimpleNamespace(number="Page 7", title="", width=2000, height=1200)
     assert fb.fill_identity(s, title_words()) and (s.number, s.title) == ("A-101", "FIRST FLOOR PLAN")
     kept = SimpleNamespace(number="A-2.0", title="PLAN", width=2000, height=1200)
     assert not fb.fill_identity(kept, title_words()) and (kept.number, kept.title) == ("A-2.0", "PLAN")
-
-
-def test_the_corner_is_not_read_for_a_page_with_text_or_past_the_cap(tmp_path, monkeypatch):
-    calls = []
-    monkeypatch.setattr(fb, "read_title_corner", lambda path: calls.append(path) or title_words())
-    monkeypatch.setattr(settings, "ocr_enabled", True)
-    monkeypatch.setattr(settings, "ocr_max_pages_per_pdf", 1)
-    pp._corner_reads.clear()
-    text_page = drawing_page("This page has a real text layer on it")
-    assert pp._title_from_corner(text_page, "x.png", 2000, 1200, "This page has a real text layer", "f", "", "") == ("", "")
-    assert calls == []
-    assert pp._title_from_corner(drawing_page(), "x.png", 2000, 1200, "", "f", "", "")[0] == "A-101"
-    assert pp._title_from_corner(drawing_page(), "x.png", 2000, 1200, "", "f", "", "") == ("", "")  # cap of 1 reached
-    assert len(calls) == 1
-    pp._corner_reads.clear()
-
-
-def test_a_failing_corner_read_leaves_the_page_as_it_was(monkeypatch):
-    def boom(path):
-        raise RuntimeError("no model")
-    monkeypatch.setattr(fb, "read_title_corner", boom)
-    monkeypatch.setattr(settings, "ocr_enabled", True)
-    monkeypatch.setattr(settings, "ocr_max_pages_per_pdf", 5)
-    pp._corner_reads.clear()
-    assert pp._title_from_corner(drawing_page(), "x.png", 2000, 1200, "", "g", "", "") == ("", "")
-    pp._corner_reads.clear()
 
 
 # ---------------------------------------------------------------- the workflow

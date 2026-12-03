@@ -37,6 +37,9 @@ def build_pdf(path, kinds):
         page = doc.new_page(width=SIZE[0], height=SIZE[1])
         if kind == "scan":
             page.insert_image(page.rect, stream=buf.getvalue())
+        elif kind == "outline":  # drawn lines only: the text is outlined, there is no text layer and no picture
+            for n in range(40):
+                page.draw_line((20 + n * 12, 20), (20 + n * 12, 380))
         else:
             for n in range(12):
                 page.insert_text((40, 40 + n * 20), f"NOTE {n} GYPSUM BOARD")
@@ -140,8 +143,9 @@ def test_queue_takes_scanned_pages_in_order_up_to_the_cap_and_skips_the_rest(wor
     make_scanned_sheets(world, 15)
     with world.session() as db:
         queued, skipped = fb.queue_scanned_pages(db, "file")
-    assert [sheet_id for sheet_id, _ in queued] == [f"s{i:02d}" for i in range(12)]
-    assert {limit for _, limit in queued} == {600}
+    assert [sheet_id for sheet_id, _, _ in queued] == [f"s{i:02d}" for i in range(12)]
+    assert {limit for _, limit, _ in queued} == {600}
+    assert {kind for _, _, kind in queued} == {"scanned"}
     assert skipped == ["s12", "s13", "s14"]
     with world.session() as db:
         queued_page = db.get(WallPage, "s00").ocr
@@ -237,3 +241,103 @@ def test_a_failed_read_saves_the_context_as_needing_ocr_not_as_pending(world, mo
     assert saved == [[]]  # no words: the page's context row records that no OCR text was found
     with world.session() as db:
         assert fb.page_state(db.get(WallPage, "s00"))["status"] == "could not read"
+
+
+# ---------------------------------------------------------------- outlined drawings: the title block corner
+
+def test_upload_defers_the_title_corner_of_an_outlined_drawing(world):
+    path = build_pdf(world.tmp / "outline.pdf", ["outline", "text"])
+    add_file(world, "file", path, 2, status="processing")
+    world.monkeypatch.setattr(pp, "PageRenderer", lambda path, jobs: NoRender())
+    world.monkeypatch.setattr(pp, "_start_context_capture", lambda db, plan, document: False)
+
+    pp.process_file("file")
+
+    assert world.ocr_calls == []  # the title block is not read while the PDF renders
+    with world.session() as db:
+        plan = db.get(PlanFile, "file")
+        outlined = db.query(Sheet).filter_by(file_id="file", page_index=0).one()
+        states = {row.sheet_id: row.ocr for row in db.query(WallPage).all()}
+    assert plan.status == "ready" and plan.error is None
+    assert outlined.number == "Page 1"
+    assert list(states) == [outlined.id]  # the text page has no OCR state
+    assert states[outlined.id]["status"] == "ocr pending"
+    assert states[outlined.id]["reason"] == "title corner, OCR queued"
+
+
+def test_only_an_outlined_drawing_waits_for_its_title_block(world):
+    text = fitz.open(build_pdf(world.tmp / "text.pdf", ["text"]))
+    outline = fitz.open(build_pdf(world.tmp / "outline2.pdf", ["outline"]))
+    text_read = pp.PageRead.from_page(text[0])
+    outline_read = pp.PageRead.from_page(outline[0])
+    assert not pp.corner_waits(text_read, pp.page_text(text_read))
+    assert pp.corner_waits(outline_read, pp.page_text(outline_read))
+    text.close()
+    outline.close()
+
+
+def test_scanned_and_outlined_pages_share_the_cap_in_page_order(world):
+    add_file(world, "file", str(world.tmp / "none.pdf"), 15)
+    for index in range(15):
+        reason = fb.CORNER_REASON if index % 3 == 0 else fb.SCANNED_REASON
+        add_sheet(world, f"s{index:02d}", "file", index, sheet_png(world.tmp / f"s{index:02d}.png"),
+                  fb.read_state(fb.SCANNED_PENDING, reason))
+    with world.session() as db:
+        queued, skipped = fb.queue_scanned_pages(db, "file")
+    assert [sheet_id for sheet_id, _, _ in queued] == [f"s{i:02d}" for i in range(12)]
+    assert [kind for _, _, kind in queued] == ["corner" if i % 3 == 0 else "scanned" for i in range(12)]
+    assert skipped == ["s12", "s13", "s14"]
+
+
+def add_outlined_page(world, monkeypatch):
+    path = build_pdf(world.tmp / "outline.pdf", ["outline"])
+    add_file(world, "file", path, 1)
+    add_sheet(world, "s00", "file", 0, sheet_png(world.tmp / "s00.png"),
+              fb.read_state(fb.SCANNED_PENDING, fb.CORNER_REASON))
+
+
+def test_the_corner_task_reads_the_title_block_and_saves_the_context_again(world, monkeypatch):
+    add_outlined_page(world, monkeypatch)
+    # The corner is read as its own image: boxes come back offset by the corner origin (360, 240) to sheet pixels.
+    crop_words = [word("A-101", [60, 60, 120, 80]), word("FLOOR PLAN", [60, 100, 200, 120])]
+    monkeypatch.setattr(ocr, "ocr_image", lambda img: list(crop_words))
+    monkeypatch.setattr(pp, "_render", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no render after the read")))
+    saved = []
+    monkeypatch.setattr(pp, "_save_rendered_context",
+                        lambda db, read, sheet, ocr_words, ocr_pending=False: saved.append(
+                            (sheet.number, sheet.title, ocr_words, ocr_pending)) or True)
+
+    worker.read_title_corner_task("s00", 600)
+
+    assert saved == [("A-101", "FLOOR PLAN", [], False)]  # the full text is still unread: the context says so
+    with world.session() as db:
+        sheet = db.get(Sheet, "s00")
+        assert (sheet.number, sheet.title) == ("A-101", "FLOOR PLAN")
+        assert fb.page_state(db.get(WallPage, "s00"))["status"] == "read"
+
+
+def test_a_failed_title_block_read_keeps_the_page_and_the_upload_ready(world, monkeypatch):
+    add_outlined_page(world, monkeypatch)
+
+    def crashed(img):
+        raise RuntimeError("PaddleOCR crashed")
+
+    monkeypatch.setattr(ocr, "ocr_image", crashed)
+    worker.read_title_corner_task("s00", 600)
+    with world.session() as db:
+        assert fb.page_state(db.get(WallPage, "s00"))["status"] == "could not read"
+        assert db.get(Sheet, "s00").number == "Page 1"
+        assert db.get(PlanFile, "file").status == "ready"
+
+
+def test_a_title_block_read_that_runs_out_of_time_is_saved_as_timed_out(world, monkeypatch):
+    add_outlined_page(world, monkeypatch)
+
+    def slow(img):
+        raise ocr.OcrTimeout("slow")
+
+    monkeypatch.setattr(ocr, "ocr_image", slow)
+    worker.read_title_corner_task("s00", 600)
+    with world.session() as db:
+        assert fb.page_state(db.get(WallPage, "s00"))["status"] == "timed out"
+        assert db.get(PlanFile, "file").status == "ready"
