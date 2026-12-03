@@ -60,9 +60,9 @@ function stageLabel(stage: string) {
   return STAGE[stage] || stage.replaceAll("_", " ");
 }
 
-/** The last OCR result of a page, in plain words: "could not read: <reason>" for a failure, the status otherwise. */
+/** The last OCR result of a page, in plain words: "could not read" or "timed out" with the reason, the status otherwise. */
 function ocrText(ocr: OcrState) {
-  if (ocr.status === "could not read") return `could not read${ocr.reason ? `: ${ocr.reason}` : ""}`;
+  if (ocr.status === "could not read" || ocr.status === "timed out") return `${ocr.status}${ocr.reason ? `: ${ocr.reason}` : ""}`;
   return ocr.status ?? "not read yet";
 }
 
@@ -175,6 +175,18 @@ export default function WallDocuments({ projectId, files, workflows, onRefresh, 
             {!!workflow?.pages.length && (
               <details style={{ padding: "10px 16px" }}>
                 <summary className="small">Page classification and wall types</summary>
+                {(() => {
+                  // OCR runs one page at a time: say how many are queued, or how many were stopped and can be retried.
+                  const queued = workflow.pages.filter((page) => page.ocr?.pending).length;
+                  const timedOut = workflow.pages.filter((page) => page.ocr?.status === "timed out" && !page.ocr?.pending).length;
+                  if (queued > 0) {
+                    return <p className="small muted" style={{ margin: "8px 0 0" }}>OCR is running on {queued} page{queued === 1 ? "" : "s"}, one at a time</p>;
+                  }
+                  if (timedOut > 0) {
+                    return <p className="small muted" style={{ margin: "8px 0 0" }}>OCR finished; {timedOut} page{timedOut === 1 ? "" : "s"} timed out, retry {timedOut === 1 ? "it" : "them"} one by one</p>;
+                  }
+                  return null;
+                })()}
                 <div className="table-wrap" style={{ marginTop: 8 }}>
                   <table className="list small">
                     <thead><tr><th>PDF page</th><th>Page classification</th><th>Status</th><th>OCR</th></tr></thead>

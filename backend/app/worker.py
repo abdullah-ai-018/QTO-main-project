@@ -1,6 +1,7 @@
 import logging
 
 from celery import Celery
+from celery.exceptions import SoftTimeLimitExceeded
 from kombu.exceptions import OperationalError as BrokerError
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -43,8 +44,8 @@ def process_file_task(file_id: str, created_by: str | None = None) -> None:
 
 
 def _queue_scanned_ocr(file_id: str) -> None:
-    """After a PDF has rendered, queue one OCR task per scanned page on the indexing queue (in page order, within the
-    per-PDF cap). The upload is already ready; a failure here only leaves pages unread, it never fails the upload."""
+    """After a PDF has rendered, queue one OCR task per page that needs it on the indexing queue (in page order, one at a
+    time). The upload is already ready; a page that cannot be queued is marked could not read; the upload never fails."""
     from app.core.db import SessionLocal
     from app.services.documents.ocr_fallback import fail_queued_page, queue_scanned_pages, refresh_context
 
@@ -62,7 +63,7 @@ def _queue_scanned_ocr(file_id: str) -> None:
                 read_title_corner_task.delay(sheet_id, time_limit_s)
             else:
                 retry_page_ocr_task.delay(sheet_id, time_limit_s)
-        except (BrokerError, OSError):
+        except Exception:  # noqa: BLE001 - any failure to hand a page to the worker: the page says so, the others go on
             log.warning("Could not queue OCR for sheet %s of PDF %s", sheet_id, file_id)
             with SessionLocal() as db:
                 fail_queued_page(db, sheet_id, "could not reach the worker to read this page")
@@ -124,28 +125,40 @@ def purge_document_context_task() -> None:
     purge_deleted_context()
 
 
-@celery_app.task(name="read_title_corner")
+# Each OCR task has a soft limit (the page is saved as timed out and the task returns, so the queue moves on) and a hard
+# limit (the worker kills the task; only if the soft limit could not be acted on). Both come from settings.
+@celery_app.task(name="read_title_corner", time_limit=settings.ocr_task_hard_limit_s,
+                 soft_time_limit=settings.ocr_task_soft_limit_s)
 def read_title_corner_task(sheet_id: str, time_limit_s: float | None = None) -> None:
     """Read the title block corner of an outlined drawing (queued after its PDF rendered). Never runs in a web request."""
     from app.core.db import SessionLocal
     from app.models import Sheet
-    from app.services.documents.ocr_fallback import read_corner_page
+    from app.services.documents.ocr_fallback import read_corner_page, save_timed_out
 
     with SessionLocal() as db:
         sheet = db.get(Sheet, sheet_id)
         if sheet is not None:
-            read_corner_page(db, sheet, time_limit_s)
+            try:
+                read_corner_page(db, sheet, time_limit_s)
+            except SoftTimeLimitExceeded:  # hit outside the OCR step: the page is still saved as timed out
+                db.rollback()
+                save_timed_out(db, sheet_id)
 
 
-@celery_app.task(name="retry_page_ocr")
+@celery_app.task(name="retry_page_ocr", time_limit=settings.ocr_task_hard_limit_s,
+                 soft_time_limit=settings.ocr_task_soft_limit_s)
 def retry_page_ocr_task(sheet_id: str, time_limit_s: float | None = None) -> None:
     """Read one page with OCR: a scanned page queued after its PDF rendered (time_limit_s = ocr_page_timeout_s), or a page
     the estimator asked to read again (no limit given: ocr_retry_timeout_s). Never runs in a web request."""
     from app.core.db import SessionLocal
     from app.models import Sheet
-    from app.services.documents.ocr_fallback import retry_page
+    from app.services.documents.ocr_fallback import retry_page, save_timed_out
 
     with SessionLocal() as db:
         sheet = db.get(Sheet, sheet_id)
         if sheet is not None:
-            retry_page(db, sheet, time_limit_s)
+            try:
+                retry_page(db, sheet, time_limit_s)
+            except SoftTimeLimitExceeded:  # hit outside the OCR step: the page is still saved as timed out
+                db.rollback()
+                save_timed_out(db, sheet_id)

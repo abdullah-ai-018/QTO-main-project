@@ -100,7 +100,8 @@ services:
     command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=2 -Q render -n renderer@%h
 
   # Saves each PDF's text for the assistant and search (OCR where needed, embeddings), one job at a time at a lower
-  # CPU priority, so it never delays wall analysis.
+  # CPU priority, so it never delays wall analysis. Every OCR page task (retry_page_ocr, read_title_corner) runs here,
+  # one at a time: concurrency must stay 1. The render queue has its own worker and runs no OCR.
   indexer:
     image: drywall-takeoff-backend:dev
     env_file: .env

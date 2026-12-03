@@ -2,9 +2,9 @@
 
 Some plan pages have no text layer because the text is drawn as lines (outlined) or the page is a picture. Such a
 page has zero text lines, so its title, wall types and tags cannot be read. PaddleOCR can read it, but it is slow on
-a CPU, so it is never run blindly: only pages that matter are read, at most `ocr_max_pages_per_pdf` per PDF, on a
-shrunk copy of the sheet, and each page gives up after `ocr_page_timeout_s`. A page that is not read keeps a plain
-warning; a skipped or failed OCR never fails the run.
+a CPU, so it is never run blindly: only pages that matter are read, one page at a time, on a shrunk copy of the sheet,
+and each page gives up after `ocr_page_timeout_s`. There is no page cap by default (`ocr_max_pages_per_pdf` = 0). A
+page that is not read keeps a plain warning; a skipped or failed OCR never fails the run.
 
 Every page OCR considers gets a state (see `read_state`): its status, the reason, the seconds it took, the engine and
 the time. The state is saved on the page (`WallPage.ocr`) and shown per page. An estimator can read one page again
@@ -15,11 +15,11 @@ Results go to the same `<sheet>_ocr.json` cache as scans (`ocr.sheet_ocr`), so a
 
 import logging
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 import fitz
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -150,11 +150,14 @@ def text_lines(sheet, document: fitz.Document) -> tuple[list[dict], str | None]:
 
 @dataclass
 class OcrBudget:
-    """OCR pages used so far for one PDF (shared by the title block pass at upload and the analysis)."""
+    """OCR pages used so far for one PDF (shared by the two passes of the analysis). Only used when the per-PDF cap is
+    set (`ocr_max_pages_per_pdf` above 0); with the default 0 there is no limit."""
     used: int = 0
 
-    def left(self) -> int:
-        return max(0, settings.ocr_max_pages_per_pdf - self.used)
+    def left(self) -> int | None:
+        """Pages this PDF may still read, or None when there is no limit."""
+        cap = settings.ocr_max_pages_per_pdf
+        return None if cap <= 0 else max(0, cap - self.used)
 
 
 @dataclass
@@ -171,15 +174,33 @@ def read_state(status: str, reason: str | None = None, seconds: float | None = N
             "at": datetime.now(timezone.utc).isoformat()}
 
 
+def soft_limit_state(seconds: float | None = None) -> dict:
+    """The state of a page whose OCR task reached its soft time limit: timed out, with the plain reason the estimator sees."""
+    minutes = f"{settings.ocr_task_soft_limit_s / 60:g}"
+    return read_state(TIMED_OUT, f"OCR took longer than {minutes} minutes, skipped; you can retry it from the page list",
+                      seconds)
+
+
+def save_timed_out(db: Session, sheet_id: str) -> None:
+    """Save a page as timed out when its task was stopped outside the OCR step (the soft limit hit before or after it)."""
+    page = db.get(WallPage, sheet_id)
+    if page is None:
+        page = WallPage(sheet_id=sheet_id)
+        db.add(page)
+    page.ocr = soft_limit_state()
+    db.commit()
+
+
 def _elapsed(started: float) -> float:
     return round(time.monotonic() - started, 1)
 
 
 def read_pages(sheets: list, budget: OcrBudget) -> OcrOutcome:
-    """OCR the given sheets (in priority order), within the budget. Never raises for a page that cannot be read.
+    """OCR the given sheets (in priority order), one page at a time, within the budget (no limit by default). Never
+    raises for a page that cannot be read.
 
-    A page already in the cache is free. The others are read a few at a time (`ocr_parallel`), the first
-    `budget.left()` of them; the rest get the skipped status. Every sheet given gets a state in the outcome."""
+    A page already in the cache is free. The others are read one after another; with a cap, the first `budget.left()`
+    of them are read and the rest get the skipped status. Every sheet given gets a state in the outcome."""
     outcome = OcrOutcome()
     todo = []
     for sheet in sheets:
@@ -197,35 +218,34 @@ def read_pages(sheets: list, budget: OcrBudget) -> OcrOutcome:
             outcome.failed[sheet.id] = "OCR is turned off on this server"
             outcome.states[sheet.id] = read_state(FAILED, outcome.failed[sheet.id])
         return outcome
-    chosen, rest = todo[:budget.left()], todo[budget.left():]
+    left = budget.left()
+    chosen, rest = (todo, []) if left is None else (todo[:left], todo[left:])
     budget.used += len(chosen)
     outcome.capped = [sheet.id for sheet in rest]
     for sheet in rest:
         outcome.states[sheet.id] = read_state(SKIPPED, f"the limit of {settings.ocr_max_pages_per_pdf} OCR pages per PDF "
                                                        "was reached")
 
-    def read(sheet):
+    for sheet in chosen:  # strictly one page after another: a stuck page only holds up itself until its time limit
         started = time.monotonic()
         try:
             words = sheet_ocr(sheet.image_path, timeout_s=settings.ocr_page_timeout_s)
         except ocr.OcrTimeout:
-            return sheet, read_state(TIMED_OUT, f"OCR ran past its {settings.ocr_page_timeout_s} second limit",
-                                     _elapsed(started))
+            state = read_state(TIMED_OUT, f"OCR ran past its {settings.ocr_page_timeout_s} second limit", _elapsed(started))
         except Exception as exc:  # noqa: BLE001 - OCR is a fallback; any failure leaves the page as it was
             log.warning("OCR fallback failed on sheet %s: %s", sheet.id, exc)
-            return sheet, read_state(FAILED, "the OCR engine stopped with an error", _elapsed(started))
-        engine = ocr.last_engine() or ocr.ocr_engine_name()
-        if not words:
-            return sheet, read_state(FAILED, "no text was found on it", _elapsed(started), engine)
-        return sheet, read_state(READ, None, _elapsed(started), engine)
-
-    with ThreadPoolExecutor(max(1, min(settings.ocr_parallel, len(chosen) or 1))) as pool:
-        for sheet, state in pool.map(read, chosen):
-            outcome.states[sheet.id] = state
-            if state["status"] == READ:
-                outcome.read.append(sheet.id)
+            state = read_state(FAILED, "the OCR engine stopped with an error", _elapsed(started))
+        else:
+            engine = ocr.last_engine() or ocr.ocr_engine_name()
+            if words:
+                state = read_state(READ, None, _elapsed(started), engine)
             else:
-                outcome.failed[sheet.id] = state["reason"] or state["status"]
+                state = read_state(FAILED, "no text was found on it", _elapsed(started), engine)
+        outcome.states[sheet.id] = state
+        if state["status"] == READ:
+            outcome.read.append(sheet.id)
+        else:
+            outcome.failed[sheet.id] = state["reason"] or state["status"]
     return outcome
 
 
@@ -303,6 +323,8 @@ def retry_page(db: Session, sheet: Sheet, time_limit_s: float | None = None) -> 
                 state = read_state(READ, None, _elapsed(started), engine)
             else:
                 state = read_state(FAILED, "no text was found on it", _elapsed(started), engine)
+        except SoftTimeLimitExceeded:  # the task's soft time limit: saved as timed out, so the queue moves on
+            state = soft_limit_state(_elapsed(started))
         except ocr.OcrTimeout:
             which = "limit" if time_limit_s else "retry limit"
             state = read_state(TIMED_OUT, f"OCR ran past its {limit} second {which}", _elapsed(started))
@@ -323,9 +345,10 @@ def retry_page(db: Session, sheet: Sheet, time_limit_s: float | None = None) -> 
 
 def queue_scanned_pages(db: Session, file_id: str) -> tuple[list[tuple[str, float, str]], list[str]]:
     """Plan the OCR of a PDF's waiting pages once it has rendered: scanned pages (a full-page read) and outlined drawings
-    (a title-block corner read). In page order, the first `ocr_max_pages_per_pdf` pages are queued together, each with
-    `ocr_page_timeout_s`; the rest get the skipped status. Returns ([(sheet_id, time_limit_s, kind)] to queue, where kind
-    is "scanned" or "corner", and [sheet_id] skipped). The states are saved before any task is queued.
+    (a title-block corner read). Every waiting page is queued, in page order, each with `ocr_page_timeout_s`; the tasks
+    run one at a time on the indexing queue. Only a per-PDF cap above 0 (`ocr_max_pages_per_pdf`) leaves pages out: those
+    get the skipped status. Returns ([(sheet_id, time_limit_s, kind)] to queue, where kind is "scanned" or "corner", and
+    [sheet_id] skipped). The states are saved before any task is queued.
 
     A queued page's pending flag lapses after its place in the queue (its turn plus a grace period), so a page waiting
     its turn is not offered a second read."""
@@ -342,8 +365,9 @@ def queue_scanned_pages(db: Session, file_id: str) -> tuple[list[tuple[str, floa
     queued: list[tuple[str, float, str]] = []
     skipped: list[str] = []
     limit = settings.ocr_page_timeout_s
+    cap = settings.ocr_max_pages_per_pdf
     for row in waiting:
-        if len(queued) < settings.ocr_max_pages_per_pdf:
+        if cap <= 0 or len(queued) < cap:
             kind = "corner" if (row.ocr or {}).get("reason") == CORNER_REASON else "scanned"
             mark_pending(row, limit * (len(queued) + 1))
             queued.append((row.sheet_id, limit, kind))
@@ -375,6 +399,8 @@ def read_corner_page(db: Session, sheet: Sheet, time_limit_s: float | None = Non
                 state = read_state(READ, None, _elapsed(started), engine)
             else:
                 state = read_state(FAILED, "no text was found in the title block", _elapsed(started), engine)
+        except SoftTimeLimitExceeded:  # the task's soft time limit: saved as timed out, so the queue moves on
+            state = soft_limit_state(_elapsed(started))
         except ocr.OcrTimeout:
             state = read_state(TIMED_OUT, f"OCR ran past its {limit} second limit", _elapsed(started))
         except Exception as exc:  # noqa: BLE001 - a failed title block read is reported on the page, never raised

@@ -65,12 +65,16 @@ class Settings(BaseSettings):
     ocr_enabled: bool = True
     ocr_threads: int = 4
     # Automatic OCR for pages with no usable text (outlined text, pictures). PaddleOCR is slow on a CPU, so it reads a
-    # downscaled copy of the sheet, a few pages per PDF at most, and gives up on a page after a time limit.
-    ocr_max_pages_per_pdf: int = 12  # pages read by the automatic fallback per PDF; the rest get a warning
+    # downscaled copy of the sheet, one page at a time, and gives up on a page after a time limit.
+    # 0 = no limit: every page that needs OCR is read. A number above 0 caps each PDF; the pages past it are marked skipped.
+    ocr_max_pages_per_pdf: int = 0
     ocr_max_side_px: int = 2800  # the sheet image is shrunk to this long side before OCR (150 dpi is 5400 px on 36 in)
     ocr_page_timeout_s: int = 600  # OCR stops starting new tiles on a page after this many seconds
-    ocr_parallel: int = 1  # pages read at once; each page already uses ocr_threads CPU threads
     ocr_retry_timeout_s: int = 900  # a page the estimator asks to read again (a worker task) gets this long instead
+    # Time limits of one OCR task (retry_page_ocr, read_title_corner). At the soft limit the page is saved as timed out
+    # and the queue moves on; the hard limit (the worker kills the task) must stay above the soft one.
+    ocr_task_soft_limit_s: int = 840
+    ocr_task_hard_limit_s: int = 900
     # Which OCR engine reads sheets. paddle = PaddleOCR (default). ocria = OCRia-nano-1 through the LiteParse package
     # (requirements-ocria.txt), with PaddleOCR when it fails or finds nothing. auto = OCRia when it is installed and its
     # weights are pulled, otherwise PaddleOCR. WARNING: the OCRia-nano-1 weights are under the OCRia-nano-1 Model

@@ -30,3 +30,11 @@ def test_compose_serves_every_queue():
                 if "command:" in row and " celery " in row]
     queues = [command.split(" -Q ", 1)[1].split()[0] for command in commands]
     assert sorted(queues) == sorted(["celery", worker.INDEXING_QUEUE, worker.RENDER_QUEUE])
+
+
+def test_the_indexing_worker_runs_one_ocr_task_at_a_time():
+    compose = Path(__file__).resolve().parents[2] / "docker-compose.yml"
+    if not compose.is_file():
+        pytest.skip("docker-compose.yml is not available here")
+    indexer = [row for row in compose.read_text(encoding="utf-8").splitlines() if f"-Q {worker.INDEXING_QUEUE}" in row]
+    assert len(indexer) == 1 and "--concurrency=1" in indexer[0]

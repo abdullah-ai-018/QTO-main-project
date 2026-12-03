@@ -39,7 +39,6 @@ def stub(monkeypatch):
     monkeypatch.setattr(settings, "ocr_enabled", True)
     monkeypatch.setattr(settings, "ocr_max_side_px", 2800)
     monkeypatch.setattr(settings, "ocr_page_timeout_s", 120)
-    monkeypatch.setattr(settings, "ocr_parallel", 1)
     return s
 
 

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import fitz
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
 from PIL import Image
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -15,7 +16,7 @@ from sqlalchemy.pool import StaticPool
 
 from app import worker
 from app.core import db as core_db
-from app.core.config import settings
+from app.core.config import Settings, settings
 from app.core.db import Base
 from app.models import Organization, PlanFile, Project, Sheet, WallPage
 from app.services.documents import ocr, ocr_fallback as fb
@@ -62,7 +63,7 @@ def world(tmp_path, monkeypatch):
         db.add_all([Organization(id="org", name="Org"), Project(id="project", org_id="org", name="Plans")])
         db.commit()
     monkeypatch.setattr(settings, "ocr_enabled", True)
-    monkeypatch.setattr(settings, "ocr_max_pages_per_pdf", 12)
+    monkeypatch.setattr(settings, "ocr_max_pages_per_pdf", 0)  # no cap: every page that needs OCR is queued
     monkeypatch.setattr(settings, "ocr_page_timeout_s", 600)
     monkeypatch.setattr(settings, "ocr_retry_timeout_s", 900)
     monkeypatch.setattr(settings, "storage_dir", str(tmp_path / "storage"))
@@ -139,7 +140,19 @@ def make_scanned_sheets(world, count, file_id="file"):
         add_sheet(world, f"s{index:02d}", file_id, index, sheet_png(world.tmp / f"s{index:02d}.png"), pending_state())
 
 
-def test_queue_takes_scanned_pages_in_order_up_to_the_cap_and_skips_the_rest(world):
+def test_with_no_cap_all_forty_scanned_pages_are_queued_in_page_order(world):
+    make_scanned_sheets(world, 40)
+    with world.session() as db:
+        queued, skipped = fb.queue_scanned_pages(db, "file")
+    assert [sheet_id for sheet_id, _, _ in queued] == [f"s{i:02d}" for i in range(40)]
+    assert skipped == []
+    with world.session() as db:
+        assert all(fb.page_state(db.get(WallPage, f"s{i:02d}"))["pending"] for i in range(40))
+        assert fb.waiting_counts(db, ["file"]) == {"file": 40}
+
+
+def test_a_cap_above_zero_takes_pages_in_order_and_skips_the_rest(world, monkeypatch):
+    monkeypatch.setattr(settings, "ocr_max_pages_per_pdf", 12)
     make_scanned_sheets(world, 15)
     with world.session() as db:
         queued, skipped = fb.queue_scanned_pages(db, "file")
@@ -172,18 +185,86 @@ def test_worker_queues_one_task_per_page_with_the_page_timeout(world, monkeypatc
     assert sent == [("s00", 600), ("s01", 600), ("s02", 600)]
 
 
-def test_a_page_that_cannot_be_queued_is_not_left_pending(world, monkeypatch):
+@pytest.mark.parametrize("error", [OSError("broker down"), RuntimeError("unexpected")])
+def test_a_page_that_cannot_be_queued_is_marked_could_not_read(world, monkeypatch, error):
     make_scanned_sheets(world, 2)
 
     class Down:
         def delay(self, sheet_id, time_limit_s):
-            raise OSError("broker down")
+            raise error
 
     monkeypatch.setattr(worker, "retry_page_ocr_task", Down())
     worker._queue_scanned_ocr("file")
     with world.session() as db:
-        assert fb.page_state(db.get(WallPage, "s00"))["status"] == "could not read"
-        assert fb.page_state(db.get(WallPage, "s00"))["pending"] is False
+        for sheet_id in ("s00", "s01"):  # both pages, not only the first
+            state = fb.page_state(db.get(WallPage, sheet_id))
+            assert state["status"] == "could not read"
+            assert state["reason"] == "could not reach the worker to read this page"
+            assert state["pending"] is False
+
+
+def test_ocr_tasks_have_a_hard_and_a_soft_time_limit_from_settings():
+    assert worker.retry_page_ocr_task.time_limit == settings.ocr_task_hard_limit_s == 900
+    assert worker.retry_page_ocr_task.soft_time_limit == settings.ocr_task_soft_limit_s == 840
+    assert worker.read_title_corner_task.time_limit == 900
+    assert worker.read_title_corner_task.soft_time_limit == 840
+
+
+def test_the_default_cap_is_zero_which_means_no_limit(monkeypatch):
+    monkeypatch.delenv("OCR_MAX_PAGES_PER_PDF", raising=False)
+    assert Settings().ocr_max_pages_per_pdf == 0
+    assert fb.OcrBudget().left() is None  # no limit for a PDF
+
+
+def test_a_stuck_page_times_out_and_the_next_page_still_runs(world, monkeypatch):
+    make_scanned_sheets(world, 2)
+    calls = []
+
+    def stuck_then_fine(img, side, timeout_s=None):
+        calls.append(timeout_s)
+        if len(calls) == 1:
+            raise SoftTimeLimitExceeded()  # the worker's soft time limit reached while this page is read
+        return [word("A-101", [420, 300, 480, 320])]
+
+    monkeypatch.setattr(ocr, "ocr_scaled", stuck_then_fine)
+    monkeypatch.setattr(pp, "_save_rendered_context", lambda *a, **k: True)
+    worker.retry_page_ocr_task("s00", 600)
+    worker.retry_page_ocr_task("s01", 600)
+
+    assert len(calls) == 2  # the second page was read after the first one timed out
+    with world.session() as db:
+        first = fb.page_state(db.get(WallPage, "s00"))
+        second = fb.page_state(db.get(WallPage, "s01"))
+    assert first["status"] == "timed out"
+    assert first["reason"] == "OCR took longer than 14 minutes, skipped; you can retry it from the page list"
+    assert first["pending"] is False
+    assert second["status"] == "read"
+
+
+def test_a_timed_out_page_can_be_retried_and_is_read(world, monkeypatch):
+    add_file(world, "file", str(world.tmp / "none.pdf"), 1)
+    add_sheet(world, "s00", "file", 0, sheet_png(world.tmp / "s00.png"),
+              fb.read_state(fb.TIMED_OUT, "OCR took longer than 14 minutes, skipped; you can retry it from the page list"))
+    monkeypatch.setattr(ocr, "ocr_image", lambda img: [word("A-101", [420, 300, 480, 320])])
+    monkeypatch.setattr(pp, "_save_rendered_context", lambda *a, **k: True)
+    worker.retry_page_ocr_task("s00")  # the estimator's retry: no time given, so the retry limit applies
+    with world.session() as db:
+        state = fb.page_state(db.get(WallPage, "s00"))
+    assert state["status"] == "read" and state["pending"] is False
+
+
+def test_a_title_corner_task_that_hits_the_soft_limit_is_saved_as_timed_out(world, monkeypatch):
+    add_outlined_page(world, monkeypatch)
+
+    def soft(img, side, timeout_s=None):
+        raise SoftTimeLimitExceeded()
+
+    monkeypatch.setattr(ocr, "ocr_scaled", soft)
+    worker.read_title_corner_task("s00", 600)
+    with world.session() as db:
+        state = fb.page_state(db.get(WallPage, "s00"))
+    assert state["status"] == "timed out" and state["pending"] is False
+    assert "OCR took longer than 14 minutes" in state["reason"]
 
 
 # ---------------------------------------------------------------- the OCR task: budget, failure, context
@@ -276,7 +357,8 @@ def test_only_an_outlined_drawing_waits_for_its_title_block(world):
     outline.close()
 
 
-def test_scanned_and_outlined_pages_share_the_cap_in_page_order(world):
+def test_scanned_and_outlined_pages_share_the_cap_in_page_order(world, monkeypatch):
+    monkeypatch.setattr(settings, "ocr_max_pages_per_pdf", 12)
     add_file(world, "file", str(world.tmp / "none.pdf"), 15)
     for index in range(15):
         reason = fb.CORNER_REASON if index % 3 == 0 else fb.SCANNED_REASON
