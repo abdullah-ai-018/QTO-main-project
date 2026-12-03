@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.models import AiRun, Sheet
+from app.models import AiRun, SectionHeightResult, Sheet
 from app.services.ai import vision_providers as vp
 from app.services.ai import wall_workflow
 from app.services.ai.assistant_retrieval import (HEIGHT_SLACK_FT, NOT_A_ROOM, NOT_A_STOREY, _feet, _fold, _plans,
@@ -42,7 +42,10 @@ CROP_LONG_SIDE = 1600           # pixels sent to the model
 MAX_OUTPUT_TOKENS = 800
 PARTIAL_MAX_FT = 7.0            # a dimension printed beside the wall up to this is a partial-height wall
 SAME_HEIGHT_FT = 1 / 96         # heights closer than an eighth of an inch are the same variant
-LOGIC_VERSION = 2               # bump when the rules change: older saved answers are worked out again
+MIN_CONFIDENCE = 0.6            # a measurement the model is less sure of gives no number, only a request to measure
+CANNOT_MEASURE = "could not measure, please measure on the plan"
+PRINTED_METHODS = ("printed", "computed")  # a height the drawing prints or its level marks give always wins over a measurement
+LOGIC_VERSION = 3               # bump when the rules change: older saved answers are worked out again
 NO_STOREY_LIMIT_FT = 30.0       # the tallest partition believed when the set prints no floor-to-floor height
 EXTERIOR = re.compile(r"(?<![a-z])(?:exterior|store\s?front|curtain\s?wall|parapet|facade|siding|eifs|veneer|cladding|"
                       r"roof(?:ing)?|foundation|retaining)(?![a-z])")
@@ -353,7 +356,9 @@ def _checked_measure(answer: dict, crop_height_px: float, dpi: float, scale_in_p
     if not MIN_HEIGHT_FT <= height <= MAX_HEIGHT_FT:
         return None, f"the measured height ({height:.1f} ft) is not believable"
     conf = answer.get("confidence")
-    conf = float(conf) if isinstance(conf, (int, float)) and not isinstance(conf, bool) and 0 <= conf <= 1 else 0.4
+    conf = float(conf) if isinstance(conf, (int, float)) and not isinstance(conf, bool) and 0 <= conf <= 1 else 0.0
+    if conf < MIN_CONFIDENCE:
+        return None, CANNOT_MEASURE  # no number is given for a reading the model is not sure of
     return {"top": top, "height_ft": round(height, 3), "method": "measured", "confidence": conf,
             "note": f"{TOP_WORDS[top].lower()} about {feet_inches(height)}, measured by the system from the drawing at "
                     f"scale {scale:g} in per ft; check it yourself. {str(answer.get('reason') or '')[:160]}".strip()}, ""
@@ -509,12 +514,12 @@ def find_section_heights(db: Session, context: Session, project_id: str, sheet: 
         near = [row for row in lines if _is_near(row["box"], anchors, TITLE_NEAR_IN * (page.dpi or 100))]
         variants = [*printed_variants(lines, entities, anchors, page.dpi), *computed_variants(level_marks(near))]
         variants = _believable(variants, limits, warnings, label)
-        if not any(v["method"] == "printed" for v in variants):
+        if not any(v["method"] in PRINTED_METHODS for v in variants):
             named.append((item, label))
         for variant in variants:
             found.append({**variant, "sheet": page.sheet_number, "page": page.page_number})
-    # One measurement at most, and only when no page prints the height beside the wall.
-    if named and not any(v["method"] == "printed" for v in found):
+    # One measurement at most, and only when no page prints the height (or its level marks give it) beside the wall.
+    if named and not any(v["method"] in PRINTED_METHODS for v in found):
         if ask is None:
             warnings.extend(f"{label}: shows the wall with no printed height; the model was not used" for _, label in named)
         else:
@@ -559,3 +564,91 @@ def record_usage(db: Session, project_id: str, sheet_id: str, user, usage: dict)
     except Exception as exc:  # noqa: BLE001 - booking the cost must never lose the answer
         db.rollback()
         log.warning("Could not record the section height AI cost (%s)", type(exc).__name__)
+
+
+# ------------------------------------------------------------------ saved answers and the automatic check
+
+def save_result(db: Session, sheet: Sheet, tag: str, result: dict, stamp: tuple[int, int], user_id: str | None) -> None:
+    """Keep the answer for one wall type on one floor (one row per sheet and tag, updated in place)."""
+    key = (tag or "").strip().upper()
+    row = db.query(SectionHeightResult).filter_by(sheet_id=sheet.id, tag=key).first()
+    if row is None:
+        row = SectionHeightResult(sheet_id=sheet.id, tag=key)
+        db.add(row)
+    row.result, row.extractor_version, row.page_count, row.created_by = result, stamp[0], stamp[1], user_id
+    db.commit()
+
+
+def stored_rows(db: Session, project_id: str, file_id: str | None = None) -> list[SectionHeightResult]:
+    """Saved answers of the project's live floors (archived floors are left out), optionally of one PDF only."""
+    query = (db.query(SectionHeightResult).join(Sheet, Sheet.id == SectionHeightResult.sheet_id)
+             .filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None)))
+    if file_id:
+        query = query.filter(Sheet.file_id == file_id)
+    return query.order_by(Sheet.page_index, SectionHeightResult.tag).all()
+
+
+def project_answer(db: Session, project_id: str, tag: str) -> SectionHeightResult | None:
+    """The saved answer for this wall type on any floor of the project, the one with heights first. Wall types are
+    defined once for the whole set, so an answer saved on one floor serves the others."""
+    rows = [row for row in stored_rows(db, project_id)
+            if row.result.get("version") == LOGIC_VERSION and tag_key(row.tag) == tag_key(tag)]
+    return max(rows, key=lambda row: len(row.result.get("variants") or []), default=None)
+
+
+def wall_type_answers(db: Session, project_id: str) -> dict[str, dict]:
+    """Each wall type's saved height variants: {tag_key: {"tag", "variants"}} (for the wall picker and the floor list)."""
+    out: dict[str, dict] = {}
+    for row in stored_rows(db, project_id):
+        if row.result.get("version") != LOGIC_VERSION:
+            continue
+        variants = row.result.get("variants") or []
+        if variants and len(variants) > len(out.get(tag_key(row.tag), {}).get("variants", [])):
+            out[tag_key(row.tag)] = {"tag": row.tag, "variants": variants}
+    return out
+
+
+def project_cap() -> int:
+    """The most model measurements the automatic check may book for one project (all its PDFs and floors)."""
+    return max(0, int(getattr(settings, "section_measure_project_cap", 6)))
+
+
+def measured_calls(db: Session, project_id: str) -> int:
+    """Model calls already booked by section checks of this project (automatic or asked for)."""
+    rows = db.query(AiRun.result).filter(AiRun.project_id == project_id, AiRun.kind == "section_heights").all()
+    return sum(int((result or {}).get("calls") or 0) for (result,) in rows)
+
+
+def measure_wall_types(db: Session, context: Session, *, project_id: str, file_id: str, floor_sheet: Sheet,
+                       entries: list[dict], ask: Ask | None, load_image=None) -> list[dict]:
+    """The automatic check of the wall workflow: for each legend wall type that has no height in its legend and no saved
+    answer for this PDF, look at its sections once (at most one model call per wall type) and save the answer. Printed
+    and computed heights are saved without a call. Stops at the project cap, leaving the rest for a later run. With no
+    model (ask None) nothing is done and nothing is saved, so a later run can still measure. Returns what was done."""
+    from app.services.takeoff import wall_runs
+
+    report: list[dict] = []
+    if ask is None:
+        return report
+    done = {tag_key(row.tag) for row in stored_rows(db, project_id, file_id=file_id)
+            if row.result.get("version") == LOGIC_VERSION}
+    booked, cap = measured_calls(db, project_id), project_cap()
+    for entry in entries:
+        tag = str(entry.get("tag") or "").strip().upper()
+        if not tag or tag_key(tag) in done:
+            continue  # already answered for this PDF: never asked again unless someone refreshes it by hand
+        if wall_runs.height_hint(entry.get("description")):
+            report.append({"tag": tag, "action": "skipped", "why": "the legend states the height"})
+            continue
+        if booked >= cap:
+            report.append({"tag": tag, "action": "skipped", "why": f"the project cap of {cap} measurements is used up"})
+            break
+        stamp = context_stamp(context, db, project_id)
+        result = find_section_heights(db, context, project_id, floor_sheet, tag, ask=ask, load_image=load_image)
+        booked += int(result["usage"].get("calls") or 0)
+        record_usage(db, project_id, floor_sheet.id, None, result["usage"])
+        save_result(db, floor_sheet, tag, result, stamp, None)
+        done.add(tag_key(tag))
+        measured = [v for v in result["variants"] if v["method"] == "measured"]
+        report.append({"tag": tag, "action": "measured" if measured else "saved", "variants": len(result["variants"])})
+    return report

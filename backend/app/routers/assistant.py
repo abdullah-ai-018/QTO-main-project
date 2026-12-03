@@ -92,13 +92,17 @@ def sheet_heights(sheet_id: str, db: Session = Depends(get_db), user: User = Dep
     """Every height the drawings print for the floor this plan shows (sections, named heights, ceiling notes), read
     from the saved page text with no model call. The wall height is picked from this list after each trace."""
     sheet = get_sheet(db, sheet_id, user)
+    from app.services.ai import section_heights as sh
     from app.services.ai.assistant_retrieval import floor_height_list
 
+    # The wall types' saved section heights (measured ones carry their warning) come with the floor's list, no model call.
+    wall_types = list(sh.wall_type_answers(db, sheet.project_id).values())
     try:
         with _context_session() as context:
-            return floor_height_list(db, context, sheet.project_id, sheet)
+            return {**floor_height_list(db, context, sheet.project_id, sheet), "wall_types": wall_types}
     except (ContextUnavailable, SQLAlchemyError):
-        return {"floor": [], "heights": [], "note": "The saved drawing text is not available right now."}
+        return {"floor": [], "heights": [], "note": "The saved drawing text is not available right now.",
+                "wall_types": wall_types}
 
 
 def _cached_section_heights(db: Session, sheet_id: str, tag: str) -> SectionHeightResult | None:
@@ -108,13 +112,14 @@ def _cached_section_heights(db: Session, sheet_id: str, tag: str) -> SectionHeig
 @router.get("/sheets/{sheet_id}/section-heights", response_model=SectionHeightsOut)
 def get_section_heights(sheet_id: str, tag: Annotated[str, Query(min_length=1, max_length=30)],
                         db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """The last saved answer for this wall type (no model call; any role that can see the project). Empty, with
-    cached false, when nobody has asked yet."""
-    from app.services.ai.section_heights import LOGIC_VERSION
+    """The last saved answer for this wall type (no model call; any role that can see the project). A wall type is the
+    same on every floor, so when this floor has no answer of its own the project's answer for the type is shown. Empty,
+    with cached false, when nobody has asked yet."""
+    from app.services.ai import section_heights as sh
 
     sheet = get_sheet(db, sheet_id, user)
-    row = _cached_section_heights(db, sheet.id, tag)
-    if row is None or row.result.get("version") != LOGIC_VERSION:  # an answer of older rules is not shown
+    row = _cached_section_heights(db, sheet.id, tag) or sh.project_answer(db, sheet.project_id, tag)
+    if row is None or row.result.get("version") != sh.LOGIC_VERSION:  # an answer of older rules is not shown
         return SectionHeightsOut(tag=tag.strip().upper())
     return SectionHeightsOut(**{**row.result, "cached": True})
 
@@ -146,9 +151,5 @@ def find_section_heights(sheet_id: str, body: SectionHeightsIn, db: Session = De
         log.warning("Section heights could not read the context database (%s)", type(exc).__name__)
         raise HTTPException(503, "The saved drawing text is not available right now.") from exc
     sh.record_usage(db, sheet.project_id, sheet.id, user, result["usage"])
-    if row is None:
-        row = SectionHeightResult(sheet_id=sheet.id, tag=tag)
-        db.add(row)
-    row.result, row.extractor_version, row.page_count, row.created_by = result, stamp[0], stamp[1], user.id
-    db.commit()
+    sh.save_result(db, sheet, tag, result, stamp, user.id)
     return SectionHeightsOut(**result)

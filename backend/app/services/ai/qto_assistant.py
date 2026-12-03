@@ -15,6 +15,7 @@ from app.core.config import settings
 from app.models import AiRun, Sheet
 from app.services.ai import assistant_guard as guard
 from app.services.ai import llm, vision_providers as vp
+from app.services.ai.assistant_traced import measured_note
 from app.services.ai.pricing import estimate_cost
 
 log = logging.getLogger(__name__)
@@ -437,7 +438,8 @@ def _answer(db, context, project_id: str, user, message: str, sheet_id: str | No
         return _reply("\n\n".join(part for part in (guard.not_sure(evidence), legend) if part), "no_answer",
                       suggestions=_suggestions(db, context, project_id, sheet_id, question))
     text, citations = verified
-    note = "\n\n".join(part for part in (note, legend, _uncertain_note(evidence)) if part)
+    measured = measured_note(db, project_id, plan["tags"])  # the app's own line: a measured height is always labelled
+    note = "\n\n".join(part for part in (note, legend, measured, _uncertain_note(evidence)) if part)
     if note:
         text = f"{text}\n\n{note}"
     return _reply(text, "answered", citations, _suggestions(db, context, project_id, sheet_id, question))

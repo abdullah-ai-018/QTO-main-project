@@ -186,7 +186,7 @@ def test_the_crop_sent_is_at_most_1600_pixels_on_its_long_side(world):
 def test_the_models_scale_is_used_only_when_the_page_prints_none(world):
     world.page("A-300", "WALL SECTIONS", [line("WALL SECTIONS", 100, 50), line("A3", 1500, 785)])
     answer = {"shows_wall": True, "top": "ceiling", "floor_y": 600, "top_y": 178.125, "scale": "3/4\" = 1'-0\"",
-              "confidence": 0.5, "reason": ""}
+              "confidence": 0.7, "reason": ""}
     (variant,) = world.find(ask=stub(answer), load_image=blank_image)["variants"]
     assert variant["height_ft"] == pytest.approx(9.0, abs=0.001)
 
