@@ -29,6 +29,7 @@ def process_file_task(file_id: str, created_by: str | None = None) -> None:
     from app.services.documents.pdf_processing import process_file
 
     process_file(file_id)
+    _queue_scanned_ocr(file_id)
     try:
         if created_by is not None:
             _start_uploaded_wall_catalog(file_id, created_by)
@@ -38,6 +39,30 @@ def process_file_task(file_id: str, created_by: str | None = None) -> None:
                 index_document_context_task.delay(file_id)
             except (BrokerError, OSError):
                 log.warning("Could not dispatch follow-up context indexing for PDF %s", file_id)
+
+
+def _queue_scanned_ocr(file_id: str) -> None:
+    """After a PDF has rendered, queue one OCR task per scanned page on the indexing queue (in page order, within the
+    per-PDF cap). The upload is already ready; a failure here only leaves pages unread, it never fails the upload."""
+    from app.core.db import SessionLocal
+    from app.services.documents.ocr_fallback import fail_queued_page, queue_scanned_pages, refresh_context
+
+    try:
+        with SessionLocal() as db:
+            queued, skipped = queue_scanned_pages(db, file_id)
+            for sheet_id in skipped:  # over the cap: the context row stops saying it waits for OCR
+                refresh_context(db, sheet_id)
+    except Exception:  # noqa: BLE001 - the upload stays ready; the pages keep their state
+        log.exception("Could not plan the OCR of the scanned pages of PDF %s", file_id)
+        return
+    for sheet_id, time_limit_s in queued:
+        try:
+            retry_page_ocr_task.delay(sheet_id, time_limit_s)
+        except (BrokerError, OSError):
+            log.warning("Could not queue OCR for sheet %s of PDF %s", sheet_id, file_id)
+            with SessionLocal() as db:
+                fail_queued_page(db, sheet_id, "could not reach the worker to read this page")
+                refresh_context(db, sheet_id)
 
 
 def _start_uploaded_wall_catalog(file_id: str, created_by: str) -> None:
@@ -96,8 +121,9 @@ def purge_document_context_task() -> None:
 
 
 @celery_app.task(name="retry_page_ocr")
-def retry_page_ocr_task(sheet_id: str) -> None:
-    """Read one page again with OCR (asked for by the estimator from the page list). Never runs in a web request."""
+def retry_page_ocr_task(sheet_id: str, time_limit_s: float | None = None) -> None:
+    """Read one page with OCR: a scanned page queued after its PDF rendered (time_limit_s = ocr_page_timeout_s), or a page
+    the estimator asked to read again (no limit given: ocr_retry_timeout_s). Never runs in a web request."""
     from app.core.db import SessionLocal
     from app.models import Sheet
     from app.services.documents.ocr_fallback import retry_page
@@ -105,4 +131,4 @@ def retry_page_ocr_task(sheet_id: str) -> None:
     with SessionLocal() as db:
         sheet = db.get(Sheet, sheet_id)
         if sheet is not None:
-            retry_page(db, sheet)
+            retry_page(db, sheet, time_limit_s)

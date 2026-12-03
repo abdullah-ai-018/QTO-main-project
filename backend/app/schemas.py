@@ -103,6 +103,8 @@ class PlanFileOut(ORM):
     page_count: int
     pages_done: int
     replaces_id: str | None = None
+    # Scanned pages still waiting for their OCR (queued or being read). The file is ready without them.
+    ocr_pending: int = 0
     # Set when this upload was a PDF read here before: "restored" (it had been deleted or replaced) or
     # "already_here" (it is in use). Its earlier work comes back and nothing is read again.
     restored: str | None = None

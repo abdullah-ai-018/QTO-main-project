@@ -9,7 +9,7 @@ from sqlalchemy import text
 from app.core.config import settings
 from app.core.context_db import ContextSessionLocal, init_context_database
 from app.core.db import SessionLocal
-from app.models import ContextDeletion, PlanFile, Sheet
+from app.models import ContextDeletion, PlanFile, Sheet, WallPage
 
 log = logging.getLogger(__name__)
 
@@ -83,9 +83,14 @@ def _index_pages(source, context, plan, retry_incomplete: bool) -> None:
                     if status is None:
                         return
                     statuses[sheet.id] = status
+            # A page whose OCR is already planned or was tried (a scanned page) is never read again here: that read has its
+            # own time limit and saves the page's context itself. Other pages keep the fallback read.
+            ocr_planned = {row.sheet_id for row in source.query(WallPage).join(Sheet, Sheet.id == WallPage.sheet_id)
+                           .filter(Sheet.file_id == file_id) if row.ocr}
             for page_index, sheet in sheets.items():
-                if statuses[sheet.id] != "ready":
-                    if _index_sheet(source, context, file_id, pdf[page_index], sheet, allow_ocr=True) is None:
+                if statuses[sheet.id] not in ("ready", "ocr_pending"):  # a page waiting for its queued OCR keeps that state
+                    if _index_sheet(source, context, file_id, pdf[page_index], sheet,
+                                    allow_ocr=sheet.id not in ocr_planned) is None:
                         return
 
 

@@ -20,8 +20,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.db import SessionLocal
-from app.models import PlanFile, Sheet, uid
-from app.services.documents.ocr import sheet_ocr, title_block_info
+from app.models import PlanFile, Sheet, WallPage, uid
+from app.services.documents.ocr import title_block_info
 
 log = logging.getLogger(__name__)
 THUMB_PX = 400
@@ -713,16 +713,24 @@ def _start_context_capture(db, plan: PlanFile, document: fitz.Document) -> bool:
         return False
 
 
-def _save_rendered_context(db, read: PageRead, sheet: Sheet, ocr_words: list[dict] | None) -> bool:
+def _save_rendered_context(db, read: PageRead, sheet: Sheet, ocr_words: list[dict] | None,
+                           ocr_pending: bool = False) -> bool:
+    """Save one page's context row. `ocr_pending`: a scanned page whose OCR is queued; it is saved as waiting for that OCR
+    (no OCR runs here). `ocr_words` given: the words of that OCR, used as they are."""
     sheet_id, file_id = sheet.id, sheet.file_id
     try:
         from app.core.context_db import ContextSessionLocal
         from app.services.context.extract import extract_page_context, page_context_metadata
         from app.services.context.models import ContextPage
         from app.services.context.store import save_page_context
+        from app.services.documents.ocr_fallback import SCANNED_REASON
 
         try:
-            payload = extract_page_context(read, sheet, ocr_words=ocr_words, allow_ocr=False)
+            if ocr_pending:
+                payload = extract_page_context(read, sheet, ocr_words=[], allow_ocr=False)
+                payload = {**payload, "status": "ocr_pending", "error": SCANNED_REASON}
+            else:
+                payload = extract_page_context(read, sheet, ocr_words=ocr_words, allow_ocr=False)
         except Exception:
             log.exception("Could not extract context for sheet %s", sheet_id)
             payload = {**page_context_metadata(sheet), "status": "failed", "error": "PDF page context extraction failed."}
@@ -811,20 +819,15 @@ def _add_page(db, f: PlanFile, page: "fitz.Page", read: PageRead, i: int, out_di
     else:
         width, height, dpi = _render(page, img, settings.max_render_px, settings.render_dpi, thumb)
 
+    from app.services.documents.ocr_fallback import SCANNED_PENDING, SCANNED_REASON, read_state
+
     number, title = guess_sheet_info(read, context)
     text = page_text(read)
-    words = None
-    if is_scanned(read, text):
-        # No text layer: read the sheet image with OCR (cached for wall tags and room names later).
-        try:
-            words = sheet_ocr(img)
-            if words:
-                o_num, o_title, text = title_block_info(words, width, height)
-                number, title = number or o_num, title or o_title
-        except Exception:  # noqa: BLE001 - OCR is a nice-to-have; never fail the upload on it
-            log.exception("OCR failed on page %s of %s", i + 1, f.filename)
-    elif not (number or title):
+    scanned = is_scanned(read, text)
+    if not scanned and not (number or title):
         number, title = _title_from_corner(read, img, width, height, text, f.id, number, title)
+    # A scanned page (no text layer) is not read here: OCR of it takes minutes, so it is saved as waiting and its OCR is
+    # queued once the render has finished (see ocr_fallback.queue_scanned_pages). The upload never waits on it.
     scale = detect_scale(text)
     sheet = Sheet(
         id=sid, project_id=f.project_id, file_id=f.id, page_index=i, number=number or f"Page {i + 1}", title=title,
@@ -833,9 +836,33 @@ def _add_page(db, f: PlanFile, page: "fitz.Page", read: PageRead, i: int, out_di
         scale_source="detected" if scale else "none", sort_order=start_order + i,
     )
     db.add(sheet)
+    if scanned:
+        db.add(WallPage(sheet_id=sid, ocr=read_state(SCANNED_PENDING, SCANNED_REASON)))
     f.pages_done = max(f.pages_done, i + 1)
     db.commit()
-    return _save_rendered_context(db, read, sheet, words) if capture_context else False
+    waiting = {"ocr_pending": True} if scanned else {}
+    return _save_rendered_context(db, read, sheet, None, **waiting) if capture_context else False
+
+
+def refresh_page_after_ocr(db, sheet: Sheet, words: list[dict] | None) -> None:
+    """After OCR has read one page, give it the number, title and scale its title block shows, and save its context row
+    again from those words. Only this page is read (its PDF page, not a render of the whole PDF). `words` None or empty
+    means the read found nothing: the context row then says so."""
+    from app.services.documents.ocr_fallback import fill_identity
+
+    plan = db.get(PlanFile, sheet.file_id)
+    if plan is None or not os.path.isfile(plan.path):
+        return
+    if words:
+        fill_identity(sheet, words)
+        _, _, ocr_text = title_block_info(words, sheet.width, sheet.height)
+        scale = detect_scale(ocr_text)
+        if scale and sheet.scale_source == "none":
+            sheet.scale_text, sheet.pixels_per_foot, sheet.scale_source = scale[0], sheet.dpi * scale[1], "detected"
+    with fitz.open(plan.path) as document:
+        read = PageRead.from_page(document[sheet.page_index])
+    db.commit()
+    _save_rendered_context(db, read, sheet, words or [])
 
 
 def archive_replaced(db: Session, new: PlanFile) -> int:

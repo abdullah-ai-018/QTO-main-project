@@ -37,6 +37,10 @@ DEFAULT_NUMBER = "Page "  # a sheet number the title block never gave starts wit
 # The per-page statuses the estimator sees. A failed read has the status "could not read" and a plain reason.
 READ, CACHED, SKIPPED, TIMED_OUT, FAILED = "read", "read from cache", "skipped: over the per-PDF limit", "timed out", "could not read"
 PENDING_GRACE_S = 600  # a retry marked pending for longer than its time limit plus this is treated as lost
+# A scanned page (no text layer, only an image) is not read while its PDF renders. It is saved as waiting for OCR, and
+# the OCR tasks are queued once the render has finished (queue_scanned_pages), one page at a time.
+SCANNED_PENDING = "ocr pending"
+SCANNED_REASON = "scanned page, OCR queued"
 
 
 def has_drawing(page: fitz.Page) -> bool:
@@ -273,16 +277,20 @@ def clear_pending(page: WallPage) -> None:
     page.ocr = {key: value for key, value in (page.ocr or {}).items() if key != "pending_until"} or None
 
 
-def retry_page(db: Session, sheet: Sheet) -> dict:
-    """Read one page again with the longer retry limit. Runs in the worker, never in a web request.
+def retry_page(db: Session, sheet: Sheet, time_limit_s: float | None = None) -> dict:
+    """Read one page again. Runs in the worker, never in a web request.
 
-    The cache file is replaced only when the new read finds words. The page's state is saved either way."""
+    `time_limit_s` is the page's limit (the queued OCR of a scanned page passes `ocr_page_timeout_s`; the estimator's
+    retry button uses the longer `ocr_retry_timeout_s`). The cache file is replaced only when the new read finds words.
+    The page's state is saved either way, and then the page's context row is saved again from the new words, so the
+    page's text, title and scale reflect the OCR. Only this page is read: the PDF is not rendered again."""
     page = db.get(WallPage, sheet.id)
     if page is None:
         page = WallPage(sheet_id=sheet.id)
         db.add(page)
-    limit = settings.ocr_retry_timeout_s
+    limit = time_limit_s or settings.ocr_retry_timeout_s
     started = time.monotonic()
+    words = None
     if not ocr_enabled():
         state = failed_state("OCR is turned off on this server")
     else:
@@ -294,10 +302,79 @@ def retry_page(db: Session, sheet: Sheet) -> dict:
             else:
                 state = read_state(FAILED, "no text was found on it", _elapsed(started), engine)
         except ocr.OcrTimeout:
-            state = read_state(TIMED_OUT, f"OCR ran past its {limit} second retry limit", _elapsed(started))
-        except Exception as exc:  # noqa: BLE001 - a failed retry is reported on the page, never raised
-            log.warning("OCR retry failed on sheet %s: %s", sheet.id, type(exc).__name__)
+            which = "limit" if time_limit_s else "retry limit"
+            state = read_state(TIMED_OUT, f"OCR ran past its {limit} second {which}", _elapsed(started))
+        except Exception as exc:  # noqa: BLE001 - a failed read is reported on the page, never raised
+            log.warning("OCR read failed on sheet %s: %s", sheet.id, type(exc).__name__)
             state = read_state(FAILED, "the OCR engine stopped with an error", _elapsed(started))
-    page.ocr = state  # the last result; a failed retry keeps the cache file, so the page still has the words read before
+    page.ocr = state  # the last result; a failed read keeps the cache file, so the page still has the words read before
     db.commit()
+    try:
+        from app.services.documents.pdf_processing import refresh_page_after_ocr
+
+        refresh_page_after_ocr(db, sheet, words)
+    except Exception:  # noqa: BLE001 - the state is saved; a context that cannot be refreshed never fails the read
+        db.rollback()
+        log.exception("Could not refresh the context of sheet %s after OCR", sheet.id)
     return state
+
+
+def queue_scanned_pages(db: Session, file_id: str) -> tuple[list[tuple[str, float]], list[str]]:
+    """Plan the OCR of a PDF's scanned pages once it has rendered. In page order, the first `ocr_max_pages_per_pdf` pages
+    are queued, each with `ocr_page_timeout_s`; the rest get the skipped status. Returns ([(sheet_id, time_limit_s)] to
+    queue, [sheet_id] skipped). The states are saved before any task is queued, so the page list shows them at once.
+
+    A queued page's pending flag lapses after its place in the queue (its turn plus a grace period), so a page waiting
+    its turn is not offered a second read."""
+    rows = (db.query(WallPage).join(Sheet, Sheet.id == WallPage.sheet_id)
+            .filter(Sheet.file_id == file_id).order_by(Sheet.page_index).all())
+    waiting = [row for row in rows if (row.ocr or {}).get("status") == SCANNED_PENDING]
+    if not waiting:
+        return [], []
+    if not ocr_enabled():
+        for row in waiting:
+            row.ocr = failed_state("OCR is turned off on this server")
+        db.commit()
+        return [], []
+    queued: list[tuple[str, float]] = []
+    skipped: list[str] = []
+    limit = settings.ocr_page_timeout_s
+    for row in waiting:
+        if len(queued) < settings.ocr_max_pages_per_pdf:
+            mark_pending(row, limit * (len(queued) + 1))
+            queued.append((row.sheet_id, limit))
+        else:
+            row.ocr = read_state(SKIPPED, f"the limit of {settings.ocr_max_pages_per_pdf} OCR pages per PDF was reached")
+            skipped.append(row.sheet_id)
+    db.commit()
+    return queued, skipped
+
+
+def refresh_context(db: Session, sheet_id: str) -> None:
+    """Save a page's context row again from its saved state, with no new words (used when its OCR will not run)."""
+    from app.services.documents.pdf_processing import refresh_page_after_ocr
+
+    sheet = db.get(Sheet, sheet_id)
+    if sheet is not None:
+        refresh_page_after_ocr(db, sheet, None)
+
+
+def fail_queued_page(db: Session, sheet_id: str, reason: str) -> None:
+    """A queued page whose task could not be sent to the worker: it is saved as could not read, with the reason."""
+    page = db.get(WallPage, sheet_id)
+    if page is not None:
+        page.ocr = failed_state(reason)
+        db.commit()
+
+
+def waiting_counts(db: Session, file_ids: list[str]) -> dict[str, int]:
+    """How many scanned pages of each PDF are still waiting for their OCR (queued or being read)."""
+    if not file_ids:
+        return {}
+    rows = (db.query(Sheet.file_id, WallPage.ocr).join(WallPage, WallPage.sheet_id == Sheet.id)
+            .filter(Sheet.file_id.in_(file_ids)).all())
+    counts: dict[str, int] = {}
+    for file_id, ocr_state in rows:
+        if (ocr_state or {}).get("status") == SCANNED_PENDING:
+            counts[file_id] = counts.get(file_id, 0) + 1
+    return counts

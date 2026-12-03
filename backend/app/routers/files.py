@@ -12,7 +12,7 @@ from app.core.db import get_db
 from app.core.deps import get_file, get_project
 from app.models import PlanFile, User, uid
 from app.schemas import PlanFileOut
-from app.services.documents import revisions
+from app.services.documents import ocr_fallback, revisions
 from app.services.documents.pdf_processing import check_pdf
 from app.worker import index_document_context_task, process_file_task
 
@@ -117,8 +117,12 @@ async def upload_file(project_id: str, file: UploadFile, replaces: str | None = 
 @router.get("/projects/{project_id}/files", response_model=list[PlanFileOut])
 def list_files(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     get_project(db, project_id, user)
-    return (db.query(PlanFile).filter(PlanFile.project_id == project_id, PlanFile.archived_at.is_(None))
-            .order_by(PlanFile.created_at).all())
+    files = (db.query(PlanFile).filter(PlanFile.project_id == project_id, PlanFile.archived_at.is_(None))
+             .order_by(PlanFile.created_at).all())
+    waiting = ocr_fallback.waiting_counts(db, [f.id for f in files])
+    for f in files:
+        f.ocr_pending = waiting.get(f.id, 0)
+    return files
 
 
 @router.post("/files/{file_id}/document-context/retry", status_code=202)
