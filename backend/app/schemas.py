@@ -345,6 +345,27 @@ class AssistantChatOut(BaseModel):
     suggestions: list[str] = Field(default_factory=list)
 
 
+class OcrStateOut(BaseModel):
+    status: str | None = None  # read | read from cache | skipped: over the per-PDF limit | timed out | could not read
+    reason: str | None = None
+    seconds: float | None = None
+    engine: str | None = None
+    at: str | None = None
+    pending: bool = False  # a retry is queued or running
+
+
+class OcrPageOut(BaseModel):
+    sheet_id: str
+    ocr: OcrStateOut | None = None
+
+
+class OcrRetryOut(BaseModel):
+    sheet_id: str
+    task_id: str
+    state: str
+    ocr: OcrStateOut | None = None
+
+
 class SectionHeightsIn(BaseModel):
     tag: str = Field(min_length=1, max_length=30)
     refresh: bool = False

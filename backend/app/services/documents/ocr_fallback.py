@@ -6,16 +6,25 @@ a CPU, so it is never run blindly: only pages that matter are read, at most `ocr
 shrunk copy of the sheet, and each page gives up after `ocr_page_timeout_s`. A page that is not read keeps a plain
 warning; a skipped or failed OCR never fails the run.
 
+Every page OCR considers gets a state (see `read_state`): its status, the reason, the seconds it took, the engine and
+the time. The state is saved on the page (`WallPage.ocr`) and shown per page. An estimator can read one page again
+from the page list; that runs as a worker task (`retry_page`) with the longer `ocr_retry_timeout_s`.
+
 Results go to the same `<sheet>_ocr.json` cache as scans (`ocr.sheet_ocr`), so a page is never read twice.
 """
 
 import logging
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 
 import fitz
+from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.models import Sheet, WallPage
+from app.services.documents import ocr
 from app.services.documents.ocr import ocr_enabled, sheet_ocr
 from app.services.documents.search import page_lines
 
@@ -24,6 +33,10 @@ log = logging.getLogger(__name__)
 MIN_TEXT_LINES = 8  # fewer text lines than this on a drawing means the text is outlined or the page is a picture
 MATTERING_KINDS = ("floor_plan", "wall_schedule", "legend")  # pages where wall types and tags are read
 DEFAULT_NUMBER = "Page "  # a sheet number the title block never gave starts with this
+
+# The per-page statuses the estimator sees. A failed read has the status "could not read" and a plain reason.
+READ, CACHED, SKIPPED, TIMED_OUT, FAILED = "read", "read from cache", "skipped: over the per-PDF limit", "timed out", "could not read"
+PENDING_GRACE_S = 600  # a retry marked pending for longer than its time limit plus this is treated as lost
 
 
 def has_drawing(page: fitz.Page) -> bool:
@@ -123,9 +136,9 @@ def text_lines(sheet, document: fitz.Document) -> tuple[list[dict], str | None]:
     if len(lines) >= MIN_TEXT_LINES:
         return lines, "text"
     words = sheet_ocr(sheet.image_path, run=False) or []
-    ocr = [{"text": word["text"], "box": word["box"]} for word in words]
-    if ocr:
-        return ocr, "ocr"
+    ocr_lines = [{"text": word["text"], "box": word["box"]} for word in words]
+    if ocr_lines:
+        return ocr_lines, "ocr"
     return (lines, "text") if lines else ([], None)
 
 
@@ -143,13 +156,24 @@ class OcrOutcome:
     read: list[str] = field(default_factory=list)  # sheet ids OCR read now or had cached
     capped: list[str] = field(default_factory=list)  # left unread because the per-PDF cap was reached
     failed: dict[str, str] = field(default_factory=dict)  # sheet id -> plain reason (timeout, error, OCR off)
+    states: dict[str, dict] = field(default_factory=dict)  # sheet id -> read_state() of every page considered
+
+
+def read_state(status: str, reason: str | None = None, seconds: float | None = None, engine: str | None = None) -> dict:
+    """The state saved for one page: what happened, why, how long it took, which engine, and when."""
+    return {"status": status, "reason": reason, "seconds": seconds, "engine": engine,
+            "at": datetime.now(timezone.utc).isoformat()}
+
+
+def _elapsed(started: float) -> float:
+    return round(time.monotonic() - started, 1)
 
 
 def read_pages(sheets: list, budget: OcrBudget) -> OcrOutcome:
     """OCR the given sheets (in priority order), within the budget. Never raises for a page that cannot be read.
 
     A page already in the cache is free. The others are read a few at a time (`ocr_parallel`), the first
-    `budget.left()` of them; the rest are reported as capped."""
+    `budget.left()` of them; the rest get the skipped status. Every sheet given gets a state in the outcome."""
     outcome = OcrOutcome()
     todo = []
     for sheet in sheets:
@@ -159,41 +183,60 @@ def read_pages(sheets: list, budget: OcrBudget) -> OcrOutcome:
             cached = None
         if cached:
             outcome.read.append(sheet.id)
+            outcome.states[sheet.id] = read_state(CACHED)
         else:
             todo.append(sheet)
     if todo and not ocr_enabled():
-        outcome.failed.update({sheet.id: "OCR is turned off on this server" for sheet in todo})
+        for sheet in todo:
+            outcome.failed[sheet.id] = "OCR is turned off on this server"
+            outcome.states[sheet.id] = read_state(FAILED, outcome.failed[sheet.id])
         return outcome
-    chosen, outcome.capped = todo[:budget.left()], [sheet.id for sheet in todo[budget.left():]]
+    chosen, rest = todo[:budget.left()], todo[budget.left():]
     budget.used += len(chosen)
+    outcome.capped = [sheet.id for sheet in rest]
+    for sheet in rest:
+        outcome.states[sheet.id] = read_state(SKIPPED, f"the limit of {settings.ocr_max_pages_per_pdf} OCR pages per PDF "
+                                                       "was reached")
 
     def read(sheet):
+        started = time.monotonic()
         try:
             words = sheet_ocr(sheet.image_path, timeout_s=settings.ocr_page_timeout_s)
+        except ocr.OcrTimeout:
+            return sheet, read_state(TIMED_OUT, f"OCR ran past its {settings.ocr_page_timeout_s} second limit",
+                                     _elapsed(started))
         except Exception as exc:  # noqa: BLE001 - OCR is a fallback; any failure leaves the page as it was
             log.warning("OCR fallback failed on sheet %s: %s", sheet.id, exc)
-            return sheet, None, "it took too long" if type(exc).__name__ == "OcrTimeout" else "OCR could not read it"
-        return sheet, words, None
+            return sheet, read_state(FAILED, "the OCR engine stopped with an error", _elapsed(started))
+        engine = ocr.last_engine() or ocr.ocr_engine_name()
+        if not words:
+            return sheet, read_state(FAILED, "no text was found on it", _elapsed(started), engine)
+        return sheet, read_state(READ, None, _elapsed(started), engine)
 
     with ThreadPoolExecutor(max(1, min(settings.ocr_parallel, len(chosen) or 1))) as pool:
-        for sheet, words, problem in pool.map(read, chosen):
-            if problem:
-                outcome.failed[sheet.id] = problem
-            elif words:
+        for sheet, state in pool.map(read, chosen):
+            outcome.states[sheet.id] = state
+            if state["status"] == READ:
                 outcome.read.append(sheet.id)
             else:
-                outcome.failed[sheet.id] = "no text was found on it"
+                outcome.failed[sheet.id] = state["reason"] or state["status"]
     return outcome
 
 
 def warning_for(outcome: OcrOutcome, sheet_id: str) -> str | None:
     """The plain-language note a page keeps when OCR did not read it."""
-    if sheet_id in outcome.capped:
-        return ("OCR was skipped for this page (the limit of "
-                f"{settings.ocr_max_pages_per_pdf} OCR pages per PDF was reached), so its text could not be read. "
-                "Raise OCR_MAX_PAGES_PER_PDF or upload the pages that matter as a smaller PDF.")
-    if sheet_id in outcome.failed:
-        return f"This page has no text layer and OCR could not read it ({outcome.failed[sheet_id]}). Wall types and tags on it may be missed."
+    state = outcome.states.get(sheet_id) or {}
+    status = state.get("status")
+    if status == SKIPPED:
+        return ("OCR was skipped for this page because the limit of "
+                f"{settings.ocr_max_pages_per_pdf} OCR pages per PDF was reached, so its text could not be read. "
+                "Retry OCR on this page from the page list.")
+    if status == TIMED_OUT:
+        return ("OCR ran out of time reading this page, so its text is missing. "
+                "Retry OCR on this page from the page list.")
+    if status == FAILED:
+        return (f"OCR could not read this page ({state.get('reason')}). Wall types and tags on it may be missed. "
+                "Retry OCR on this page from the page list.")
     return None
 
 
@@ -203,3 +246,58 @@ def summary(outcome: OcrOutcome) -> str | None:
     if not skipped:
         return None
     return f"OCR was skipped for {skipped} page{'s' if skipped != 1 else ''} with no text layer."
+
+
+def failed_state(reason: str) -> dict:
+    return read_state(FAILED, reason)
+
+
+def page_state(page: WallPage | None) -> dict | None:
+    """The OCR state the read model and the API show for a page, with `pending` while a retry is queued or running."""
+    if page is None or not page.ocr:
+        return None
+    raw = dict(page.ocr)
+    until = raw.pop("pending_until", None)
+    pending = bool(until) and datetime.fromisoformat(until) > datetime.now(timezone.utc)
+    return {"status": raw.get("status"), "reason": raw.get("reason"), "seconds": raw.get("seconds"),
+            "engine": raw.get("engine"), "at": raw.get("at"), "pending": pending}
+
+
+def mark_pending(page: WallPage, time_limit_s: float) -> None:
+    """Mark a retry as queued on the page. Its pending flag lapses by itself if the worker never finishes."""
+    until = datetime.now(timezone.utc) + timedelta(seconds=time_limit_s + PENDING_GRACE_S)
+    page.ocr = {**(page.ocr or {}), "pending_until": until.isoformat()}
+
+
+def clear_pending(page: WallPage) -> None:
+    page.ocr = {key: value for key, value in (page.ocr or {}).items() if key != "pending_until"} or None
+
+
+def retry_page(db: Session, sheet: Sheet) -> dict:
+    """Read one page again with the longer retry limit. Runs in the worker, never in a web request.
+
+    The cache file is replaced only when the new read finds words. The page's state is saved either way."""
+    page = db.get(WallPage, sheet.id)
+    if page is None:
+        page = WallPage(sheet_id=sheet.id)
+        db.add(page)
+    limit = settings.ocr_retry_timeout_s
+    started = time.monotonic()
+    if not ocr_enabled():
+        state = failed_state("OCR is turned off on this server")
+    else:
+        try:
+            words = ocr.reread_sheet(sheet.image_path, limit)
+            engine = ocr.last_engine() or ocr.ocr_engine_name()
+            if words:
+                state = read_state(READ, None, _elapsed(started), engine)
+            else:
+                state = read_state(FAILED, "no text was found on it", _elapsed(started), engine)
+        except ocr.OcrTimeout:
+            state = read_state(TIMED_OUT, f"OCR ran past its {limit} second retry limit", _elapsed(started))
+        except Exception as exc:  # noqa: BLE001 - a failed retry is reported on the page, never raised
+            log.warning("OCR retry failed on sheet %s: %s", sheet.id, type(exc).__name__)
+            state = read_state(FAILED, "the OCR engine stopped with an error", _elapsed(started))
+    page.ocr = state  # the last result; a failed retry keeps the cache file, so the page still has the words read before
+    db.commit()
+    return state

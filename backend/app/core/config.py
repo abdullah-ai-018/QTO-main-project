@@ -68,6 +68,7 @@ class Settings(BaseSettings):
     ocr_max_side_px: int = 2800  # the sheet image is shrunk to this long side before OCR (150 dpi is 5400 px on 36 in)
     ocr_page_timeout_s: int = 600  # OCR stops starting new tiles on a page after this many seconds
     ocr_parallel: int = 1  # pages read at once; each page already uses ocr_threads CPU threads
+    ocr_retry_timeout_s: int = 900  # a page the estimator asks to read again (a worker task) gets this long instead
     # Which OCR engine reads sheets. paddle = PaddleOCR (default). ocria = OCRia-nano-1 through the LiteParse package
     # (requirements-ocria.txt), with PaddleOCR when it fails or finds nothing. auto = OCRia when it is installed and its
     # weights are pulled, otherwise PaddleOCR. WARNING: the OCRia-nano-1 weights are under the OCRia-nano-1 Model

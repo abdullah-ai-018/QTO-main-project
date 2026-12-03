@@ -12,7 +12,7 @@ celery_app.conf.worker_prefetch_multiplier = 1
 # Reading a PDF's text for the assistant can OCR pages for many minutes. It has its own queue, served by its own
 # worker (see docker-compose.yml), so it never holds a slot that page rendering or wall analysis is waiting for.
 INDEXING_QUEUE = "indexing"
-INDEXING_TASKS = ("index_document_context", "embed_document_context", "purge_document_context")
+INDEXING_TASKS = ("index_document_context", "embed_document_context", "purge_document_context", "retry_page_ocr")
 # Reading an uploaded PDF (rendering its pages) has its own queue and worker (the renderer service). A busy wall analysis
 # for another project, which waits on model answers, never holds up a new upload.
 RENDER_QUEUE = "render"
@@ -93,3 +93,16 @@ def purge_document_context_task() -> None:
     from app.services.context.indexing import purge_deleted_context
 
     purge_deleted_context()
+
+
+@celery_app.task(name="retry_page_ocr")
+def retry_page_ocr_task(sheet_id: str) -> None:
+    """Read one page again with OCR (asked for by the estimator from the page list). Never runs in a web request."""
+    from app.core.db import SessionLocal
+    from app.models import Sheet
+    from app.services.documents.ocr_fallback import retry_page
+
+    with SessionLocal() as db:
+        sheet = db.get(Sheet, sheet_id)
+        if sheet is not None:
+            retry_page(db, sheet)

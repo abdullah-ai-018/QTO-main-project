@@ -1,10 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { sheetTypeLabel } from "@/lib/format";
-import type { PlanFile } from "@/lib/types";
+import type { OcrState, PlanFile } from "@/lib/types";
 
 export interface WallPageStatus {
   sheet_id: string;
@@ -14,6 +14,7 @@ export interface WallPageStatus {
   stage: string;
   error: string | null;
   warning?: string | null;
+  ocr?: OcrState | null;
 }
 
 interface ExtractedWallType {
@@ -59,6 +60,12 @@ function stageLabel(stage: string) {
   return STAGE[stage] || stage.replaceAll("_", " ");
 }
 
+/** The last OCR result of a page, in plain words: "could not read: <reason>" for a failure, the status otherwise. */
+function ocrText(ocr: OcrState) {
+  if (ocr.status === "could not read") return `could not read${ocr.reason ? `: ${ocr.reason}` : ""}`;
+  return ocr.status ?? "not read yet";
+}
+
 export default function WallDocuments({ projectId, files, workflows, onRefresh, onDelete, onReplace }: {
   projectId: string;
   files: PlanFile[];
@@ -70,6 +77,30 @@ export default function WallDocuments({ projectId, files, workflows, onRefresh, 
   const [submitting, setSubmitting] = useState<string[]>([]);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const byFile = new Map(workflows.map((workflow) => [workflow.file_id, workflow]));
+
+  // While an OCR retry is queued or running, the page list is refreshed until the worker has written its result.
+  const ocrPending = workflows.some((workflow) => workflow.pages.some((page) => page.ocr?.pending));
+  const refresh = useRef(onRefresh);
+  refresh.current = onRefresh;
+  useEffect(() => {
+    if (!ocrPending) return;
+    const timer = window.setInterval(() => void refresh.current(), 3000);
+    return () => window.clearInterval(timer);
+  }, [ocrPending]);
+
+  async function retryOcr(sheetId: string) {
+    const key = `ocr:${sheetId}`;
+    setSubmitting((list) => [...list, key]);
+    setErrors((current) => ({ ...current, [key]: "" }));
+    try {
+      await api(`/sheets/${sheetId}/ocr/retry`, { method: "POST" });
+      await onRefresh();
+    } catch (error) {
+      setErrors((current) => ({ ...current, [key]: (error as Error).message }));
+    } finally {
+      setSubmitting((list) => list.filter((id) => id !== key));
+    }
+  }
 
   async function start(fileId: string) {
     setSubmitting((files) => [...files, fileId]);
@@ -146,18 +177,43 @@ export default function WallDocuments({ projectId, files, workflows, onRefresh, 
                 <summary className="small">Page classification and wall types</summary>
                 <div className="table-wrap" style={{ marginTop: 8 }}>
                   <table className="list small">
-                    <thead><tr><th>PDF page</th><th>Page classification</th><th>Status</th></tr></thead>
+                    <thead><tr><th>PDF page</th><th>Page classification</th><th>Status</th><th>OCR</th></tr></thead>
                     <tbody>
-                      {workflow.pages.map((page) => (
-                        <tr key={page.sheet_id}>
-                          <td><Link href={`/projects/${projectId}/sheets/${page.sheet_id}`}>Page {page.page_number}</Link></td>
-                          <td>{page.kind ? sheetTypeLabel(page.kind) : "Pending"}</td>
-                          <td>
-                            {page.error || (page.has_wall_types && page.stage === "ready" ? "Wall information checked" : stageLabel(page.stage))}
-                            {page.warning && <div className="xs warn">{page.warning}</div>}
-                          </td>
-                        </tr>
-                      ))}
+                      {workflow.pages.map((page) => {
+                        const key = `ocr:${page.sheet_id}`;
+                        const ocrBusy = !!page.ocr?.pending || submitting.includes(key);
+                        return (
+                          <tr key={page.sheet_id}>
+                            <td><Link href={`/projects/${projectId}/sheets/${page.sheet_id}`}>Page {page.page_number}</Link></td>
+                            <td>{page.kind ? sheetTypeLabel(page.kind) : "Pending"}</td>
+                            <td>
+                              {page.error || (page.has_wall_types && page.stage === "ready" ? "Wall information checked" : stageLabel(page.stage))}
+                              {page.warning && <div className="xs warn">{page.warning}</div>}
+                            </td>
+                            <td>
+                              {page.ocr ? (
+                                <>
+                                  <span className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                                    {ocrBusy && <span className="po-mini" aria-hidden="true" />}
+                                    <span>{ocrBusy ? "Reading again…" : ocrText(page.ocr)}</span>
+                                    <button className="ghost small" disabled={ocrBusy} onClick={() => void retryOcr(page.sheet_id)}>
+                                      Retry OCR
+                                    </button>
+                                  </span>
+                                  {page.ocr.seconds != null && !ocrBusy && (
+                                    <div className="xs muted">
+                                      {page.ocr.seconds} s{page.ocr.engine ? ` · ${page.ocr.engine}` : ""}
+                                    </div>
+                                  )}
+                                </>
+                              ) : (
+                                <span className="muted">No OCR</span>
+                              )}
+                              {errors[key] && <div className="xs error" role="alert">{errors[key]}</div>}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

@@ -224,6 +224,9 @@ class WallPage(Base):
     red_ready_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     detection_model: Mapped[str | None] = mapped_column(String(100), nullable=True)
     detection_coverage: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # OCR state of this page: status, reason, seconds, engine, at (see services/documents/ocr_fallback.py). Kept apart
+    # from detection_coverage, which a rescan replaces.
+    ocr: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 

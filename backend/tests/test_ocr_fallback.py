@@ -136,11 +136,98 @@ def test_ocr_that_fails_or_times_out_gives_a_warning_not_an_error(tmp_path, stub
     stub.error = ocr.OcrTimeout("slow")
     slow = make_sheet(tmp_path, "slow")
     outcome = fb.read_pages([slow], fb.OcrBudget())
-    assert outcome.read == [] and "took too long" in fb.warning_for(outcome, "slow")
+    assert outcome.read == [] and "ran out of time" in fb.warning_for(outcome, "slow")
+    assert outcome.states["slow"]["status"] == "timed out"
     stub.error = RuntimeError("model missing")
     outcome = fb.read_pages([make_sheet(tmp_path, "broken")], fb.OcrBudget())
     assert "could not read" in fb.warning_for(outcome, "broken")
     assert ocr.sheet_ocr(slow.image_path, run=False) is None  # nothing half-read is cached
+
+
+def test_every_page_read_gets_a_state_and_the_cap_is_recorded(tmp_path, stub, monkeypatch):
+    monkeypatch.setattr(settings, "ocr_max_pages_per_pdf", 2)
+    monkeypatch.setattr(settings, "ocr_engine", "paddle")
+    cached = make_sheet(tmp_path, "c")
+    ocr.save_cache(cached.image_path, [word("OLD", 1, 1, 9, 9)])
+    sheets = [cached] + [make_sheet(tmp_path, f"p{i}") for i in range(3)]
+    outcome = fb.read_pages(sheets, fb.OcrBudget())
+    assert set(outcome.states) == {"c", "p0", "p1", "p2"}
+    assert outcome.states["c"]["status"] == "read from cache" and outcome.states["c"]["engine"] is None
+    assert outcome.states["p0"]["status"] == "read" and outcome.states["p0"]["engine"] == "paddle"
+    assert outcome.states["p0"]["seconds"] >= 0 and outcome.states["p0"]["at"]
+    skipped = outcome.states["p2"]
+    assert skipped["status"] == "skipped: over the per-PDF limit" and "limit of 2" in skipped["reason"]
+    assert skipped["seconds"] is None and outcome.capped == ["p2"]
+
+
+def test_the_ocr_pass_gives_each_considered_page_its_state_and_leaves_the_run_done(tmp_path, stub, monkeypatch):
+    monkeypatch.setattr(settings, "ocr_max_pages_per_pdf", 1)
+    document = pdf_with_pages(tmp_path)
+    sheets = [make_sheet(tmp_path, "s0"), make_sheet(tmp_path, "s3")]
+    sheets[0].page_index, sheets[1].page_index = 0, 3
+    pages = [SimpleNamespace(classification={"kind": "floor_plan"}, catalog_warning=None, ocr=None) for _ in sheets]
+    run = SimpleNamespace(result=None, status="done")
+    ww._ocr_pass(Db(), run, document, list(zip(sheets, pages)), fb.OcrBudget(), {}, after_classification=True)
+    assert pages[0].ocr["status"] == "read"
+    assert pages[1].ocr["status"] == "skipped: over the per-PDF limit"
+    assert run.status == "done"
+
+
+def test_a_failed_page_ocr_is_a_plain_warning_and_the_run_stays_done(tmp_path, stub, monkeypatch):
+    stub.error = RuntimeError("engine crashed")
+    document = pdf_with_pages(tmp_path)
+    sheet = make_sheet(tmp_path, "f0")
+    page = SimpleNamespace(classification={"kind": "floor_plan"}, catalog_warning=None, ocr=None)
+    run = SimpleNamespace(result=None, status="done")
+    notes = {}
+    ww._ocr_pass(Db(), run, document, [(sheet, page)], fb.OcrBudget(), notes, after_classification=True)
+    assert page.ocr["status"] == "could not read" and page.ocr["reason"] == "the OCR engine stopped with an error"
+    assert page.catalog_warning.startswith("OCR could not read this page (the OCR engine stopped with an error).")
+    assert run.status == "done" and notes == {"f0": page.catalog_warning}
+
+
+def test_a_broken_ocr_pass_still_gives_its_pages_a_state(tmp_path, monkeypatch):
+    def boom(*args, **kwargs):
+        raise RuntimeError("paddle crashed")
+    monkeypatch.setattr(fb, "read_pages", boom)
+    document = pdf_with_pages(tmp_path)
+    sheet = SimpleNamespace(id="s0", page_index=0, dpi=150, number="Page 1", title="")
+    page = SimpleNamespace(classification=None, ocr=None, catalog_warning=None)
+    run = SimpleNamespace(result=None, status="done")
+    ww._ocr_pass(Db(), run, document, [(sheet, page)], fb.OcrBudget(), {}, after_classification=False)
+    assert page.ocr["status"] == "could not read" and page.ocr["reason"] == "the OCR step stopped early"
+    assert run.status == "done"
+
+
+def test_a_retry_replaces_the_cache_only_when_the_new_read_has_words(tmp_path, stub, monkeypatch):
+    monkeypatch.setattr(settings, "ocr_engine", "paddle")
+    sheet = make_sheet(tmp_path, "r")
+    ocr.save_cache(sheet.image_path, [word("OLD", 1, 1, 9, 9)])
+    db = FakeDb()
+    stub.words = []
+    state = fb.retry_page(db, sheet)
+    assert state["status"] == "could not read" and state["reason"] == "no text was found on it"
+    assert ocr.sheet_ocr(sheet.image_path, run=False)[0]["text"] == "OLD"  # nothing found: the cache is kept
+    stub.words = [word("NEW", 1, 1, 9, 9)]
+    state = fb.retry_page(db, sheet)
+    assert state["status"] == "read" and state["engine"] == "paddle" and state["seconds"] >= 0
+    assert ocr.sheet_ocr(sheet.image_path, run=False)[0]["text"] == "NEW"
+    assert db.page.ocr == state and db.commits == 2
+
+
+def test_a_retry_uses_the_retry_limit_and_a_timeout_keeps_the_cache(tmp_path, stub, monkeypatch):
+    monkeypatch.setattr(settings, "ocr_retry_timeout_s", 900)
+    limits = []
+    real = ocr.reread_sheet
+    monkeypatch.setattr(ocr, "reread_sheet", lambda path, timeout: limits.append(timeout) or real(path, timeout))
+    sheet = make_sheet(tmp_path, "t")
+    ocr.save_cache(sheet.image_path, [word("OLD", 1, 1, 9, 9)])
+    stub.error = ocr.OcrTimeout("slow")
+    db = FakeDb()
+    state = fb.retry_page(db, sheet)
+    assert limits == [900]
+    assert state["status"] == "timed out" and "900 second retry limit" in state["reason"]
+    assert ocr.sheet_ocr(sheet.image_path, run=False)[0]["text"] == "OLD"
 
 
 def test_ocr_turned_off_is_reported_for_the_pages_that_needed_it(tmp_path, stub, monkeypatch):
@@ -254,6 +341,20 @@ class Db:
 
     def rollback(self):
         pass
+
+
+class FakeDb(Db):
+    """A session with one WallPage for the retry: get returns it, commit counts."""
+
+    def __init__(self):
+        super().__init__()
+        self.page = SimpleNamespace(ocr=None)
+
+    def get(self, model, key):
+        return self.page
+
+    def add(self, obj):
+        self.page = obj
 
 
 def test_the_ocr_pass_warns_the_capped_pages_and_the_run_goes_on(tmp_path, stub, monkeypatch):

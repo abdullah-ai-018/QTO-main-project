@@ -114,6 +114,16 @@ export interface WorkflowWall {
   history: { at: string; by: string; action: string; tag?: string | null; note?: string | null }[];
 }
 
+/** OCR state of one page: what happened to its text, and the last result. `pending` while a retry is queued or running. */
+export interface OcrState {
+  status: "read" | "read from cache" | "skipped: over the per-PDF limit" | "timed out" | "could not read" | null;
+  reason?: string | null;
+  seconds?: number | null;
+  engine?: string | null;
+  at?: string | null;
+  pending?: boolean;
+}
+
 export interface WallWorkflow {
   sheet_id: string;
   file_id: string;

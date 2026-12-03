@@ -93,6 +93,11 @@ def ocr_engine_name() -> str:
     return name
 
 
+def last_engine() -> str | None:
+    """The engine that read the last sheet on this thread ("paddle" or "ocria"), or None."""
+    return getattr(_limit, "engine", None)
+
+
 def ocr_image(img: np.ndarray) -> list[dict]:
     """img: RGB uint8. Returns [{text, score, box: [x0, y0, x1, y1]}] in image px.
 
@@ -100,6 +105,7 @@ def ocr_image(img: np.ndarray) -> list[dict]:
     OCRia is not ready (auto, or ocria with a warning), raises, or finds no text. A time limit still stops the page.
     """
     engine = ocr_engine_name()
+    _limit.engine = None
     if engine == "paddle":
         return paddle_image(img)
     from app.services.documents import ocria
@@ -108,6 +114,7 @@ def ocr_image(img: np.ndarray) -> list[dict]:
         _check_time()
         words = ocria.ocr_image(img)
         if words:
+            _limit.engine = "ocria"
             return words
         log.warning("OCRia-nano-1 found no text on this sheet; PaddleOCR reads it instead")
     except OcrTimeout:
@@ -121,6 +128,7 @@ def ocr_image(img: np.ndarray) -> list[dict]:
 
 def paddle_image(img: np.ndarray) -> list[dict]:
     """PaddleOCR on the image in overlapping tiles. img: RGB uint8. Returns [{text, score, box}] in image px."""
+    _limit.engine = "paddle"
     if img.ndim == 2:
         img = np.stack([img] * 3, axis=-1)
     h, w = img.shape[:2]
@@ -207,6 +215,28 @@ def cache_path(image_path: str) -> str:
     return os.path.splitext(image_path)[0] + "_ocr.json"
 
 
+def save_cache(image_path: str, words: list[dict]) -> None:
+    path = cache_path(image_path)
+    tmp = f"{path}.{os.getpid()}.tmp"  # the analysis and indexing workers may read one sheet at the same time
+    with open(tmp, "w") as fh:
+        json.dump(words, fh)
+    os.replace(tmp, path)
+
+
+def reread_sheet(image_path: str, timeout_s: float | None) -> list[dict]:
+    """Read the sheet again now, with a time limit. The cache file is replaced only when the new read finds words, so
+    a read that finds nothing (or runs out of time) never throws away the words already saved."""
+    import cv2
+
+    img = cv2.imread(image_path, cv2.IMREAD_COLOR)
+    if img is None:
+        raise OSError("the sheet image is missing")
+    words = ocr_scaled(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), settings.ocr_max_side_px, timeout_s)
+    if words:
+        save_cache(image_path, words)
+    return words
+
+
 def sheet_ocr(image_path: str, run: bool = True, *, retry_empty: bool = False,
               timeout_s: float | None = None) -> list[dict] | None:
     """OCR words for a sheet image, from cache or (if run) by reading it now. No time limit unless `timeout_s` is given:
@@ -231,10 +261,7 @@ def sheet_ocr(image_path: str, run: bool = True, *, retry_empty: bool = False,
     if img is None:
         return None
     words = ocr_scaled(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), settings.ocr_max_side_px, timeout_s)
-    tmp = f"{path}.{os.getpid()}.tmp"  # the analysis and indexing workers may read one sheet at the same time
-    with open(tmp, "w") as fh:
-        json.dump(words, fh)
-    os.replace(tmp, path)
+    save_cache(image_path, words)
     return words
 
 

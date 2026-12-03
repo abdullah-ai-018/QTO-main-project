@@ -178,6 +178,7 @@ def file_state(db: Session, plan: PlanFile) -> dict:
             "stage": page.catalog_stage if page else "page_classification",
             "error": page.catalog_error if page else None,
             "warning": page.catalog_warning if page else None,
+            "ocr": ocr_fallback.page_state(page),
         } for sheet, page in rows],
     }
 
@@ -217,6 +218,7 @@ def sheet_state(db: Session, sheet: Sheet) -> dict:
         "wall_types": catalog(db, sheet) if source and source.status == "done" else [],
         "walls": walls, "progress": (run.result or {}).get("progress") if run else None,
         "coverage": page.detection_coverage if page else None,
+        "ocr": ocr_fallback.page_state(page),
         "rescanning": bool(run and run.status in ACTIVE and (run.result or {}).get("rescan")),
     }
 
@@ -309,28 +311,38 @@ def _ocr_pass(db: Session, run: AiRun, document: fitz.Document, planned: list[tu
     """Read pages that have no usable text with OCR, inside the budget (see services/documents/ocr_fallback.py).
 
     Never fails the run: a page that is skipped (cap), times out or cannot be read keeps a plain warning in `notes`
-    (and on the page), and the analysis goes on without its text."""
+    (and on the page), and the analysis goes on without its text. Every page the pass considers gets its OCR state
+    (`WallPage.ocr`): read, read from cache, skipped, timed out or could not read. The run's own status is never touched."""
+    wanted, states = [], {}
     try:
         wanted = ocr_fallback.pages_needing_ocr(planned, document, after_classification=after_classification)
         if not wanted:
             return
         _stage(db, run, "ocr", progress={"completed": 0, "total": len(wanted)})
         outcome = ocr_fallback.read_pages(wanted, budget)
+        states = outcome.states
         pages = {sheet.id: page for sheet, page in planned}
         for sheet in wanted:
             if sheet.id in outcome.read and ocr_fallback.fill_identity(
                     sheet, ocr_fallback.sheet_ocr(sheet.image_path, run=False)):
                 db.commit()
+            pages[sheet.id].ocr = states.get(sheet.id) or ocr_fallback.failed_state("the OCR step stopped early")
             note = ocr_fallback.warning_for(outcome, sheet.id)
             if note:
                 notes[sheet.id] = _join_warnings(notes.get(sheet.id), note)
                 pages[sheet.id].catalog_warning = _join_warnings(pages[sheet.id].catalog_warning, note)
+        db.commit()
         _stage(db, run, "ocr", progress={"completed": len(wanted), "total": len(wanted)}, ocr_note=ocr_fallback.summary(outcome))
     except llm.AIError:
         raise
     except Exception:  # noqa: BLE001 - OCR is a fallback; the analysis must go on without it
         log.exception("The OCR fallback failed; the analysis goes on without it")
         db.rollback()
+        # The pages it had considered still say what happened to them (the states read so far, or that the step stopped).
+        pages = {sheet.id: page for sheet, page in planned}
+        for sheet in wanted:
+            pages[sheet.id].ocr = states.get(sheet.id) or ocr_fallback.failed_state("the OCR step stopped early")
+        db.commit()
 
 
 NO_TEXT_WARNING = ("This page looks like it holds wall types, but it has no readable text, so none could be read. "
