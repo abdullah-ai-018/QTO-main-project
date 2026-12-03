@@ -23,6 +23,11 @@ export default function MaterialsPopup({ tag, color, run, onEdit, onClose }: Pro
         <strong><span className="swatch" style={{ background: color, marginRight: 6 }} />{tag} wall{run.double ? " · double traced" : ""} — materials</strong>
         <span className="xs muted">{n(run.length_ft)} ft · {n(run.wall_sqft, 0)} sq ft of wall</span>
       </div>
+      {run.flag ? (
+        <p className="xs warn" role="note" style={{ margin: "0 0 6px" }}>
+          <b>{run.flag}:</b> {(run.input_needed || []).join("; ")}. Change materials to choose the boards.
+        </p>
+      ) : null}
       {!run.board_applies ? (
         <p className="xs muted" style={{ margin: 0 }}>No drywall board is counted on this wall (concrete or masonry, or no layers chosen).</p>
       ) : (

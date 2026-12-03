@@ -23,6 +23,7 @@ LAYERS = re.compile(r"\(?\b(one|two|three|[123])\)?\s+layers?\b", re.I)
 ONE_SIDE = re.compile(r"\b(?:one|1)\s+side\b|\bone-sided\b", re.I)
 LAYER_WORDS = {"one": 1, "two": 2, "three": 3, "1": 1, "2": 2, "3": 3}
 NO_BOARD = ("masonry (CMU) wall", "concrete wall")
+NEEDS_INPUT = "needs estimator input"  # the flag on a traced wall whose faces the PDF does not settle
 
 
 # What a legend says about how high a wall type goes. Read only from the printed words; no phrase, no hint.
@@ -107,6 +108,12 @@ def describe_faces(text: str | None) -> dict:
         return {"kind": "same_both", "faces": faces, "label": f"Two-sided, same board: {words[0]} on each face"}
     return {"kind": "different", "faces": faces,
             "label": f"Double sided, different boards: side A {words[0]}, side B {words[1]}"}
+
+
+def mixed_without_board(category: str | None, text: str | None) -> bool:
+    """A masonry or concrete wall with studs (furred out) whose legend names no board on any face: counted with no board
+    (condition_defaults), so this is the one place the estimator must be told that the board is not in the PDF."""
+    return bool(category) and str(category).startswith("mixed") and not legend_faces(text)
 
 
 def find_condition(db: Session, project_id: str, tag: str) -> Classification | None:
@@ -200,12 +207,26 @@ def _run(item, condition, here, project_settings, ppf, heights, height=None) -> 
            "height_ft": round(height, 2), "height_label": label, "parts": parts,
            "own_build": bool((item.evidence or {}).get("build")), "double": (item.evidence or {}).get("face") == "A",
            "board_applies": own["board_applies"], "sides_detail": own["sides_detail"], **{key: own[key] for key in NUMBERS}}
+    run["input_needed"] = []
     if own["board_applies"]:
         status = side_status(item, condition)
-        run["needs_material"] = status["missing"]
+        # A face with no printed material, or a board the legend does not place on a face, is asked of the estimator
+        # (the popup offers the materials of this PDF first). The quantities keep the legend's reading meanwhile.
+        if status["missing"]:
+            run["input_needed"].append("a face has no material printed in the PDF")
+        if status["unnamed"]:
+            run["input_needed"].append("the PDF names no side for its board: say which faces take it")
+        run["needs_material"] = bool(run["input_needed"])
         run["needs_double"] = status["differs"] and not run["double"]
     else:
         run["needs_material"] = run["needs_double"] = False
+        category = (condition.drywall_proof or {}).get("category")
+        if mixed_without_board(category, condition.notes):
+            # Furred stud walls on a masonry wall: the legend prints no board, so none is counted. A furred stud face
+            # usually takes board, so the estimator is asked (the popup adds it if so).
+            run["input_needed"].append("masonry with studs: the PDF prints no board, so none is counted")
+            run["needs_material"] = True
+    run["flag"] = NEEDS_INPUT if run["input_needed"] else None
     if run["double"] and twin is not None:
         run["twin_id"] = twin.id
     run["calc"] = _calc(run, condition, project_settings)
