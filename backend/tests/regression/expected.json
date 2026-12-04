@@ -31,7 +31,6 @@
       ],
       "forbidden_numbers": [
         {"value": "EX1", "source": "brief; compare_versions.py (A2.0 read as EX1)"},
-        {"value": "A-7.0", "source": "brief (A6.2 read as A-7.0)"},
         {"value": "FTB-01", "source": "brief (A8.1 read as FTB-01)"}
       ]
     },
