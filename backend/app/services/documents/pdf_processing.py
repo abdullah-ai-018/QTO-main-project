@@ -92,13 +92,28 @@ SHIFT_MIN_WORDS = 3          # dictionary words a shift must decode to, and more
 PRINTABLE_CODES = frozenset(range(33, 127))
 
 
+class _ShiftTable(dict):
+    """The str.translate table of one shift, filled as characters are met."""
+
+    def __init__(self, shift: int):
+        super().__init__()
+        self.shift = shift
+
+    def __missing__(self, ordinal: int) -> int:
+        code = ordinal + self.shift
+        self[ordinal] = value = code if 0 <= code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF else ordinal
+        return value
+
+
+_SHIFT_TABLES: dict[int, _ShiftTable] = {}
+
+
 def shift_text(text: str, shift: int) -> str:
     """Each character moved by `shift` code points; a code that is not a character stays as it is."""
-    out = []
-    for c in text:
-        code = ord(c) + shift
-        out.append(chr(code) if 0 <= code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF else c)
-    return "".join(out)
+    table = _SHIFT_TABLES.get(shift)
+    if table is None:
+        table = _SHIFT_TABLES[shift] = _ShiftTable(shift)
+    return text.translate(table)
 
 
 def _word_hits(text: str) -> int:
@@ -213,6 +228,10 @@ class PageRead:
     @classmethod
     def from_page(cls, page: "fitz.Page", textpage: "fitz.TextPage | None" = None) -> "PageRead":
         rect = page.rect
+        if textpage is None:
+            # One reading of the page serves both the blocks and the words: building a text page interprets the whole
+            # drawing, and TEXT_FLAGS are the words' own default flags.
+            textpage = page.get_textpage(flags=TEXT_FLAGS)
         data = page.get_text("dict", flags=TEXT_FLAGS, textpage=textpage)
         blocks = data.get("blocks", [])
         shifted = repair_shifted_fonts(blocks)

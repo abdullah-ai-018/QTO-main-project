@@ -55,16 +55,18 @@ def read_pdf(path: Path) -> dict:
 
     from app.services.ai import wall_pipeline_providers as wp  # noqa: PLC0415
     from app.services.ai.local_page_kind import classify_page_from_text, demote_non_wall_sheet  # noqa: PLC0415
-    from app.services.documents.pdf_processing import guess_sheet_info, sheet_context  # noqa: PLC0415
+    from app.services.documents.pdf_processing import PageRead, guess_sheet_info, sheet_context  # noqa: PLC0415
     from app.services.documents.search import page_lines  # noqa: PLC0415
 
     blank = Image.new("RGB", (8, 8), "white")  # the text rules read the text lines; the image is not used
     pages: list[dict] = []
     tags: list[str] = []
     with fitz.open(str(path)) as document:
-        context = sheet_context(document)
+        # Each page is read once, as the upload does.
+        reads = {index: PageRead.from_page(document[index]) for index in range(document.page_count)}
+        context = sheet_context(reads)
         for index in range(document.page_count):
-            page = document[index]
+            page = reads[index]
             number, title = guess_sheet_info(page, context)
             lines = page_lines(page, DPI)
             outcome = classify_page_from_text(lines, number or None, title or None)
