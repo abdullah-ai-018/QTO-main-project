@@ -619,17 +619,6 @@ def attach_tags(walls: list[Wall], words: list[tuple[float, float, str]],
     return len(matched)
 
 
-def _point_segment(px, py, ax, ay, bx, by, with_clamp: bool = False):
-    """Distance from a point to a segment: project onto the segment, clamp to its ends.
-    With with_clamp, also says whether the foot of the perpendicular fell outside the segment."""
-    vx, vy = bx - ax, by - ay
-    L2 = vx * vx + vy * vy
-    t_raw = 0.0 if L2 == 0 else ((px - ax) * vx + (py - ay) * vy) / L2
-    t = max(0.0, min(1.0, t_raw))
-    d = math.hypot(px - (ax + t * vx), py - (ay + t * vy))
-    return (d, t != t_raw) if with_clamp else d
-
-
 def page_words(page: fitz.Page, scale: float) -> list[tuple[float, float, str]]:
     m = (page.rotation_matrix if page.rotation else fitz.Identity) * fitz.Matrix(scale, scale)
     out = []

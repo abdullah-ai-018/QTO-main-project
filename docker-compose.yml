@@ -1,5 +1,9 @@
 name: drywall-takeoff
 
+# The one place the context database URL is given to the four Python services (its default applies when .env leaves it empty).
+x-context-env: &context-env
+  CONTEXT_DATABASE_URL: ${CONTEXT_DATABASE_URL:-postgresql+psycopg://drywall_context:drywall_context@context-db:5432/drywall_context}
+
 services:
   db:
     image: postgres:16-alpine
@@ -48,7 +52,7 @@ services:
     env_file: .env
     environment:
       PYTHONPATH: /app
-      CONTEXT_DATABASE_URL: ${CONTEXT_DATABASE_URL:-postgresql+psycopg://drywall_context:drywall_context@context-db:5432/drywall_context}
+      <<: *context-env
     volumes:
       - ./backend:/app  # code, tests, scripts, pytest.ini (hot reload)
       - ./data/plansets:/app/data/plansets:ro  # client plan sets (git-ignored)
@@ -68,7 +72,7 @@ services:
     image: drywall-takeoff-backend:dev
     env_file: .env
     environment:
-      CONTEXT_DATABASE_URL: ${CONTEXT_DATABASE_URL:-postgresql+psycopg://drywall_context:drywall_context@context-db:5432/drywall_context}
+      <<: *context-env
     volumes:
       - ./backend:/app
       - storage:/data/storage
@@ -87,7 +91,7 @@ services:
     image: drywall-takeoff-backend:dev
     env_file: .env
     environment:
-      CONTEXT_DATABASE_URL: ${CONTEXT_DATABASE_URL:-postgresql+psycopg://drywall_context:drywall_context@context-db:5432/drywall_context}
+      <<: *context-env
     volumes:
       - ./backend:/app
       - storage:/data/storage
@@ -106,7 +110,7 @@ services:
     image: drywall-takeoff-backend:dev
     env_file: .env
     environment:
-      CONTEXT_DATABASE_URL: ${CONTEXT_DATABASE_URL:-postgresql+psycopg://drywall_context:drywall_context@context-db:5432/drywall_context}
+      <<: *context-env
     volumes:
       - ./backend:/app
       - storage:/data/storage

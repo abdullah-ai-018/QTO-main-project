@@ -1,13 +1,15 @@
-import time
+import logging
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy.exc import OperationalError
 
 from app import models  # noqa: F401 - register tables
-from app.core.config import settings
+from app.core.config import ai_mode, settings
 from app.core.migrate import migrate
+
+logging.basicConfig(level=logging.INFO)  # no-op when a server has already set up the root logger
+log = logging.getLogger(__name__)
 from app.routers import ai, assistant, auth, classifications, document_context, files, items, markups, ocr, projects, reports, rooms_doors, sheets, team, training, wall_takeoff, walls
 
 app = FastAPI(title="Protake API", version="0.1.0")
@@ -41,13 +43,9 @@ for r in (auth, projects, files, sheets, classifications, items, reports, ai, wa
 
 @app.on_event("startup")
 def create_tables():
-    # Creates tables and adds new columns. Switch to Alembic migrations before production.
-    for attempt in range(20):
-        try:
-            migrate()
-            return
-        except OperationalError:
-            time.sleep(1.5)
+    # Creates tables and adds new columns (ad-hoc until Alembic; see core/migrate.py). Each step is logged and retried
+    # on a lock wait or a lost connection; after the retries it raises MigrationError and the start fails with its message.
+    log.info("AI mode: %s", ai_mode(settings))
     migrate()
 
 

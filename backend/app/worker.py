@@ -5,7 +5,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from kombu.exceptions import OperationalError as BrokerError
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.core.config import settings
+from app.core.config import ai_mode, settings
 
 celery_app = Celery("drywall", broker=settings.redis_url)
 celery_app.conf.task_acks_late = True
@@ -24,13 +24,21 @@ celery_app.conf.task_routes = {
     **{name: {"queue": RENDER_QUEUE} for name in RENDER_TASKS},
 }
 log = logging.getLogger(__name__)
+log.info("AI mode: %s", ai_mode(settings))
 
 
-@celery_app.task(name="process_file")
+# Every task has a soft limit (SoftTimeLimitExceeded is raised in it, logged, and the task ends) and a hard limit (the
+# worker kills it). Values come from config.py; the hard limit is above the soft one.
+@celery_app.task(name="process_file", time_limit=settings.render_task_hard_limit_s,
+                 soft_time_limit=settings.render_task_soft_limit_s)
 def process_file_task(file_id: str, created_by: str | None = None) -> None:
     from app.services.documents.pdf_processing import process_file
 
-    process_file(file_id)
+    try:
+        process_file(file_id)
+    except SoftTimeLimitExceeded:
+        log.error("Rendering PDF %s stopped at its soft time limit", file_id)
+        raise
     _queue_scanned_ocr(file_id)
     try:
         if created_by is not None:
@@ -93,11 +101,16 @@ def _start_uploaded_wall_catalog(file_id: str, created_by: str) -> None:
             log.warning("Could not auto-queue wall analysis for PDF %s (%s)", file_id, error.status_code)
 
 
-@celery_app.task(name="run_ai_job")
+@celery_app.task(name="run_ai_job", time_limit=settings.ai_job_task_hard_limit_s,
+                 soft_time_limit=settings.ai_job_task_soft_limit_s)
 def run_ai_job_task(run_id: str) -> None:
     from app.services.ai.ai_tasks import run_ai_job
 
-    run_ai_job(run_id)
+    try:
+        run_ai_job(run_id)
+    except SoftTimeLimitExceeded:
+        log.error("AI job %s stopped at its soft time limit", run_id)
+        raise
 
 
 # The document context tasks: a soft limit (the task saves what it finished and returns, so the queue moves on) and a hard
@@ -136,7 +149,8 @@ def embed_document_task(file_id: str) -> None:
 
 
 @celery_app.task(name="purge_document_context", autoretry_for=(SQLAlchemyError,), retry_backoff=10,
-                 retry_backoff_max=120, max_retries=5)
+                 retry_backoff_max=120, max_retries=5, time_limit=settings.context_task_hard_limit_s,
+                 soft_time_limit=settings.context_task_soft_limit_s)
 def purge_document_context_task() -> None:
     from app.services.context.indexing import purge_deleted_context
 

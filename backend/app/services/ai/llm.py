@@ -3,7 +3,6 @@
 import base64
 import io
 import json
-import os
 
 import anthropic
 from PIL import Image
@@ -18,8 +17,8 @@ class AIError(Exception):
 
 
 def api_key() -> str:
-    """The Anthropic key the client is built with: the environment first, then settings."""
-    return os.environ.get("ANTHROPIC_API_KEY") or settings.anthropic_api_key
+    """The Anthropic key the client is built with (read once, in config.py)."""
+    return settings.anthropic_api_key
 
 
 _client: anthropic.Anthropic | None = None
