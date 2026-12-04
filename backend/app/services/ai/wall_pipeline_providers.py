@@ -333,10 +333,12 @@ def _continuation(anchor: dict, lines: list[dict], used: list[dict]) -> list[dic
             break
         nxt = min(under, key=lambda other: other["box"][1])
         row = _center(nxt["box"])[1]
-        another_row = any(id(tag) not in {id(item) for item in used} and len(tag["text"].strip()) <= 6 and (LEGEND_TAG.fullmatch(tag["text"].strip())
-                                                           or CELL_TAG.match(tag["text"].strip()))
-                          and -0.5 * height <= nxt["box"][0] - tag["box"][2] <= 6 * height  # the tag just left of this line
+        # The position is tested first: it rules out almost every line, and the patterns are the slow part.
+        used_ids = {id(item) for item in used}
+        another_row = any(-0.5 * height <= nxt["box"][0] - tag["box"][2] <= 6 * height  # the tag just left of this line
                           and abs(_center(tag["box"])[1] - row) <= 0.8 * height
+                          and id(tag) not in used_ids and len(tag["text"].strip()) <= 6
+                          and (LEGEND_TAG.fullmatch(tag["text"].strip()) or CELL_TAG.match(tag["text"].strip()))
                           for tag in lines)
         if another_row:
             break

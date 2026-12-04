@@ -12,6 +12,7 @@ from app.models import Sheet
 from app.services.ai.wall_pipeline_providers import LEGEND_TAG, MATERIAL, _legend_candidates, tag_key
 from app.services.documents.ocr import ocr_enabled, sheet_ocr
 from app.services.context.store import PAGE_NEEDS_OCR, PAGE_NO_TEXT, PAGE_OK
+from app.services.context.table_speed import fast_tables
 from app.services.documents.pdf_processing import PageRead, as_read, budgeted, fix_text, printed_scales
 
 log = logging.getLogger(__name__)
@@ -476,6 +477,11 @@ def _tables(page: fitz.Page, transform: fitz.Matrix) -> list[dict]:
     """Ruled tables (schedules, legends) as rows: [{"rows": [{text, box, cells}], "box", "header"}]. The search is slow on
     CAD pages, so callers run it within a time budget (page_tables). A failure of the search itself is raised to that
     caller, which records it as a note on the page."""
+    with fast_tables():
+        return _found_tables(page, transform)
+
+
+def _found_tables(page: fitz.Page, transform: fitz.Matrix) -> list[dict]:
     found = page.find_tables().tables[:MAX_TABLES]
     tables = []
     for table in found:

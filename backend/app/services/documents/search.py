@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.services.documents.ocr import sheet_ocr
-from app.services.documents.pdf_processing import fix_text, page_dict
+from app.services.documents.pdf_processing import PageRead, fix_text, page_dict
 
 log = logging.getLogger(__name__)
 MAX_HITS = 300
@@ -25,13 +25,14 @@ def _cache_path(image_path: str) -> str:
     return os.path.splitext(image_path)[0] + "_text.json"
 
 
-def page_lines(page: fitz.Page, dpi: float) -> list[dict]:
+def page_lines(page: "fitz.Page | PageRead", dpi: float) -> list[dict]:
     """[{text, box: [x0, y0, x1, y1]}] per PDF text line, in the sheet image's pixels (as seen on screen)."""
     m = page.rotation_matrix * fitz.Matrix(dpi / 72, dpi / 72)
     out = []
     # page_dict uses the text flags without pictures (decoding them doubles the time on a drawing sheet) and decodes
     # shifted fonts exactly as the upload's saved text does.
-    for block in page_dict(page).get("blocks", []):
+    # A PageRead holds the same blocks already: the page is not read again.
+    for block in page.blocks if isinstance(page, PageRead) else page_dict(page).get("blocks", []):
         for line in block.get("lines", []):
             text = "".join(fix_text(sp["text"], inline=True) for sp in line.get("spans", [])).strip()
             if text:
