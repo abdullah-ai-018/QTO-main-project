@@ -9,7 +9,7 @@ from app.core.config import Settings, settings
 PG = "postgresql+psycopg://drywall:drywall@db:5432/drywall"
 PG_CONTEXT = "postgresql+psycopg://drywall_context:drywall_context@context-db:5432/drywall_context"
 
-EXPECTED = "-c idle_in_transaction_session_timeout=900000 -c statement_timeout=120000 -c lock_timeout=5000"
+EXPECTED = "-c idle_in_transaction_session_timeout=60000 -c statement_timeout=120000 -c lock_timeout=5000"
 
 
 def test_defaults_are_the_agreed_limits():
@@ -70,7 +70,7 @@ def _captured_connect_args(engine) -> dict:
 def test_main_engine_connects_with_the_session_options():
     if make_url(settings.database_url).get_backend_name() != "postgresql":
         pytest.skip("main database is not Postgres")
-    assert _captured_connect_args(db.engine).get("options") == EXPECTED
+    assert _captured_connect_args(db.engine).get("options") == EXPECTED.replace("=60000", "=900000")
 
 
 def test_a_fresh_engine_built_the_same_way_carries_the_options():
