@@ -1,0 +1,71 @@
+{
+  "_about": "Known plan sets and what the offline text rules must read from them. Paths are resolved from the PLAN_DIR environment variable at run time; no hashes are stored. Sources: 'brief' = the regression brief for this check; 'compare_versions' = backend/scripts/compare_versions.py (EXPECTED sets and checks). Tags are compared after upper-casing and removing non-alphanumeric characters, so '1A' and '1-A' are the same tag. Sheet numbers are compared the same way.",
+  "sets": [
+    {
+      "name": "hartman",
+      "file": "616 Hartman Lane, Approved NB-GC Plans Q01112944.I1 8.26.26.pdf",
+      "path": "${PLAN_DIR}/616 Hartman Lane, Approved NB-GC Plans Q01112944.I1 8.26.26.pdf",
+      "wall_tags": {
+        "expected": ["1A", "1B", "1C", "1D", "1E", "1F", "2A", "2B", "2C", "2D", "2E", "2F", "3A", "3B", "3C", "3D", "3E", "3F"],
+        "source": "compare_versions.py HARTMAN_TAGS; brief: 18 tags 1A-1F 2A-2F 3A-3F"
+      },
+      "sheets": [
+        {"number": "A-100", "title": "PROPOSED CELLAR FLOOR", "scale": "1/8", "source": "brief"}
+      ],
+      "forbidden_titles": [
+        {"value": "616 HARTMAN LANE", "source": "brief; compare_versions.py score()"}
+      ]
+    },
+    {
+      "name": "spark",
+      "file": "2026-09-10 Spark Lake Grove - Permit Set.pdf",
+      "path": "${PLAN_DIR}/2026-09-10 Spark Lake Grove - Permit Set.pdf",
+      "wall_tags": {
+        "expected": ["A", "B", "C", "D", "E", "F"],
+        "source": "compare_versions.py SPARK_TAGS; brief"
+      },
+      "sheets": [
+        {"number": "A2.0", "source": "brief; compare_versions.py 'sheet A2.0 not read as EX1'"},
+        {"number": "A6.2", "source": "brief"},
+        {"number": "A8.1", "source": "brief"}
+      ],
+      "forbidden_numbers": [
+        {"value": "EX1", "source": "brief; compare_versions.py (A2.0 read as EX1)"},
+        {"value": "A-7.0", "source": "brief (A6.2 read as A-7.0)"},
+        {"value": "FTB-01", "source": "brief (A8.1 read as FTB-01)"}
+      ]
+    },
+    {
+      "name": "queens",
+      "file": "plans.pdf",
+      "path": "${PLAN_DIR}/plans.pdf",
+      "wall_tags": {
+        "expected": ["1", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "2A", "3A", "3B", "4", "5A", "6A", "6B", "7", "8", "9"],
+        "source": "compare_versions.py QUEENS_TAGS; brief: 21 tags"
+      }
+    },
+    {
+      "name": "denny",
+      "file": "denny.pdf",
+      "path": "${PLAN_DIR}/denny.pdf",
+      "wall_tags": {
+        "expected": ["A1", "A2", "A3", "A4"],
+        "source": "compare_versions.py DENNY_TAGS; brief"
+      },
+      "forbidden_tags": [
+        {"value": "TP-1", "source": "compare_versions.py DENNY_TAGS note; brief: TP-1 must not appear"}
+      ]
+    },
+    {
+      "name": "negative_3.1",
+      "file": "3.1-all-architectural-darwings.pdf",
+      "path": "${PLAN_DIR}/3.1-all-architectural-darwings.pdf",
+      "negative": true,
+      "wall_tags": {
+        "expected": [],
+        "source": "brief: negative test, expect 0 wall tags"
+      },
+      "max_wall_schedule_pages": {"value": 1, "source": "brief: no more than 1 wall_schedule page"}
+    }
+  ]
+}

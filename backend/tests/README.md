@@ -74,6 +74,7 @@ evaluate the live Jev, Gemini and Claude results.
 | `test_markup_pdf.py` | Marked-up PDF: items drawn where measured (also on rotated pages), legend totals |
 | `test_search.py` | Text search on sheets: positions in sheet pixels, repaired text, rotated pages, cache |
 | `test_compare.py` | Revision compare: alignment after a shift and resize, added and removed work, affected takeoff |
+| `regression/test_regression_offline.py` | Skipped unless `PLAN_DIR` is set; runs `regression/run_regression.py` (offline text rules on the known plan sets, no AI, no database) and fails on any difference from `regression/expected.json` |
 
 | File | Covers |
 |---|---|

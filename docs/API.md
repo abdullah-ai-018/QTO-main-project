@@ -57,8 +57,16 @@ Interactive documentation with request and response shapes is served by the back
 |---|---|---|
 | DELETE | `/files/{file_id}` | Delete a PDF with its sheets and saved text |
 | POST | `/files/{file_id}/document-context/retry` | Save the page text of a PDF again |
-| GET | `/projects/{project_id}/files` | The project's PDFs (replaced copies are not listed) |
+| GET | `/projects/{project_id}/files` | The project's PDFs (replaced copies are not listed), each with `processing_done` and `processing_steps` |
+| GET | `/projects/{project_id}/processing` | The processing gate: `processing_done` for the project and, per PDF, its steps (render, page_text, title_block, classify, ocr) and the step it is blocked on. The upload popup reads it |
 | POST | `/projects/{project_id}/files` | Upload a PDF (checked; an older copy of the same plan is archived) |
+
+## OCR
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | `/sheets/{sheet_id}/ocr` | The page's OCR state (read, read from cache, skipped, timed out, could not read, or `pending`) with its reason |
+| POST | `/sheets/{sheet_id}/ocr/retry` | Read this page with OCR again, one task with the longer limit. 202 at once; 409 when OCR is off or the page is already being read |
 
 ## Projects
 

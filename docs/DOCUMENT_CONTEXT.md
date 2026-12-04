@@ -44,8 +44,11 @@ Each PDF page has one context row, whatever happens to it. Its `status` is one o
 | `needs_ocr` | The page has no text layer, or its text layer is not all there. Its OCR is queued or was not readable; `error` says which. |
 | `no_text` | The page has no text at all (no text layer, no OCR text). Its `text_source` is empty and `error` says so. |
 | `failed` | The page could not be saved. Its `error` gives the reason and the retry button saves it again. |
+| `pending` | The indexing run reached its time limit before this page was saved. The next run (or the retry) saves it; until then the page's `page_text` step is not done. |
 
-A page with no text is never dropped. `GET /files/{id}/document-context` lists the status of every page.
+A page with no text is never dropped. `GET /files/{id}/document-context` lists the status of every page. Older releases
+wrote `ready` for a fully saved page; it is still read as saved, so projects analysed before the rename do not stay
+locked. A page saved again gets one of the names above.
 
 ## Processing gate
 
@@ -55,21 +58,22 @@ computes the gate from the saved records; nothing is stored separately, so it ca
 | Key | Done when | Message while not done |
 |---|---|---|
 | `render` | The PDF is `ready` and every page has a sheet | Rendering pages: n of m |
-| `page_text` | Every page's context row has status `ok`, `needs_ocr` or `no_text` | Saving page text: n of m (failed: names the pages) |
+| `page_text` | Every page's context row has status `ok`, `needs_ocr`, `no_text` (or the legacy `ready`) | Saving page text: n of m (failed: names the pages) |
 | `title_block` | No sheet is waiting for its title block corner to be read | Reading sheet numbers and titles: n left |
 | `classify` | Every page has its page classification | Classifying pages: n of m |
 | `ocr` | No scanned page is waiting for OCR (pending count 0) | Reading scanned pages with OCR: n left |
 
-Each step is `done`, `running` or `failed`. `processing_done` is true only when all five are done. The file list
-(`GET /projects/{id}/files`) carries `processing_done` and `processing_steps` on each PDF, and
-`GET /projects/{id}/processing` gives the project's gate with each PDF's steps and the step it is blocked on. While the
+Each step is `done`, `running` or `failed`. `processing_done` is true only when all five are done. `GET /projects/{id}/processing`
+returns the project's `processing_done` and, for each PDF, `processing_done`, `steps` (key, label, state, message) and
+`blocking` (the message of the first step not done). The file list (`GET /projects/{id}/files`) carries the same
+`processing_done` and `processing_steps` on each PDF. While the
 gate is closed, `GET /sheets/{id}`, `GET /sheets/{id}/image`, `POST /sheets/{id}/wall-runs` and
 `POST /sheets/{id}/wall-workflow` answer 409 with `Processing is not finished yet: <step message>`. OCR runs only on a page
 with no text layer; a page that has text is never sent to OCR.
 
 ## Rendering and retries
 
-The renderer commits each sheet and its image artifacts before saving native and cached text in a separate transaction. Once rendering completes and the wall catalog is queued, a follow-up task runs any additional OCR and fills missing context. Existing upload size settings determine which files the server accepts. Context extraction runs locally, from the page reads above.
+The renderer commits each sheet and its image artifacts before saving native and cached text in a separate transaction. Once rendering completes, each scanned page is queued as its own OCR task on the `indexing` queue, one page at a time, in page order (a timed-out page is saved as "timed out" and the queue moves on; the retry endpoint is described in `PIPELINE.md`). Existing upload size settings determine which files the server accepts. Context extraction runs locally, from the page reads above.
 
 The saved text is not shown as a screen: the chatbot and the plan viewer read it. A retry runs from `POST /files/{id}/document-context/retry`, and a page whose text could not be saved can be indexed again without rendering.
 

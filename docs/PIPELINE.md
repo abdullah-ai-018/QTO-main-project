@@ -45,6 +45,12 @@ that were never checked get a "not checked" assessment and can be reverified one
 Stages 6 to 9 run once per PDF for the whole project, not per user. While they run, the project page shows the
 progress; a teammate who did not upload sees a slim notice.
 
+**The processing popup.** On upload the popup (`frontend/components/project/ProcessingPopup.tsx`) reads
+`GET /projects/{id}/processing` and shows the steps of each PDF in order: render, page_text, title_block, classify and
+ocr. Each step is `done`, `running` or `failed` with its message (the step it is blocked on comes from the response's
+`blocking`). The popup says "Done. You can open the floor plans now." when `processing_done` is true, and has a Close button
+while processing runs. Sheets and the wall analysis answer 409 until the gate is done (see `DOCUMENT_CONTEXT.md`).
+
 ## Timings
 
 Measured on a real 34-page, 25 MB plan set (Queens), on a laptop with Docker:
@@ -97,7 +103,10 @@ floor plans are the plans, and that the wall tags are the tags the legend prints
 
 ## Added stages (OCR fallback, section heights, wall parts)
 
-- **OCR fallback (worker):** pages with fewer than 8 text lines that are drawings and matter (floor plans, wall information, legends, pages with no sheet number) are read with OCR on a shrunk image, within `OCR_MAX_PAGES_PER_PDF`, `OCR_MAX_SIDE_PX` and `OCR_PAGE_TIMEOUT_S`. Results are cached in `*_ocr.json`; a skipped page keeps a warning. The title block corner of a text-less page is read the same way (`services/documents/ocr_fallback.py`).
+- **OCR queue (indexing queue, `services/documents/ocr_fallback.py`):** pages with fewer than 8 text lines that are drawings and matter (floor plans, wall information, legends, pages with no sheet number) are read with OCR on a shrunk image (`OCR_MAX_SIDE_PX`, default 2800). Once the PDF has rendered, each such page is queued as its own OCR task, one page at a time, in page order. A page that has a text layer is never sent to OCR.
+  - **Timeout:** each task has a soft limit of `OCR_PAGE_TIMEOUT_S` (default 600 s). A page that runs past it is saved as "timed out" with its reason, the task returns and the queue moves on to the next page.
+  - **Retry:** `POST /sheets/{id}/ocr/retry` queues one more read of that page with the longer `OCR_RETRY_TIMEOUT_S` limit (default 900 s) and returns 202 at once. The page shows `pending` while it runs. The cached result is replaced only when the new read finds words. It answers 409 when OCR is off or the page is already being read. `GET /sheets/{id}/ocr` gives the page's state (read, read from cache, skipped, timed out, could not read) with its reason.
+  - **Limit:** `OCR_MAX_PAGES_PER_PDF` (default 0, no cap). Results are cached in `*_ocr.json`; a skipped page keeps a warning. The title block corner of a text-less page is read the same way.
 - **OCR engine (`OCR_ENGINE`, `services/documents/ocria.py`):** `paddle` (default) reads sheets with PaddleOCR. `ocria` reads them with OCRia-nano-1 through the LiteParse package (`requirements-ocria.txt`, weights pulled once with `lit models pull ocria-nano`), with PaddleOCR when OCRia is not ready, raises or finds no text; `auto` uses OCRia only when it is ready. Both engines return the same word list in sheet pixels, so the cache (`*_ocr.json`) and everything that reads it are unchanged. **Licence warning:** the OCRia-nano-1 weights are under a modified Open RAIL-M licence, free only for organisations under $2M revenue and under $2M funding and never for a product that competes with LlamaParse or LlamaCloud; do not switch to `ocria` or `auto` without reading it.
 - **Section heights:** `services/ai/section_heights.py` finds the height variants of a wall type from the sections (printed, computed from level marks, or measured by one Gemini crop only when no printed number exists). The wall analysis never calls the model for heights. An editor asks for one wall type at a time from the chatbot ("Measure from the section with AI"), which calls `POST /sheets/{id}/section-heights {tag, refresh}`; the answer is cached in `section_height_results` and booked as `ai_runs` kind `section_heights`. A measured height is written to a traced wall only when the estimator chooses it ("Use this height", `PUT /items/{id}/wall-heights`, source `section`). `GET /sheets/{id}/section-heights?tag=` returns the saved answer.
 - **Chatbot heights:** `POST /projects/{id}/assistant/chat` also returns `height_options` (each height with its source, sheet and page, copied from the saved context) and, for an editor, `measure_action` when a wall type has no legend or section height. A traced wall type with a saved split is answered with its split (`Traced walls (A3): 10 ft and 8 ft, half each.`).
