@@ -72,6 +72,17 @@ touching the takeoff.
 
 Files: `/data/storage/projects/<project>/files` (the PDFs) and `.../sheets` (page images and thumbnails).
 
+### Database sessions and migrations
+
+Every connection to both databases carries Postgres limits (`core/pg_session.py`, values in `config.py`): an idle
+transaction is ended after 60 s, a statement after 120 s (15 s on the context database), a lock wait after 5 s. The
+startup migration (`core/migrate.py`) runs each step in its own transaction with a 600 s statement limit, logs every
+step, and retries a step that waits on a lock or loses its connection; after `MIGRATE_MAX_RETRIES` attempts the start
+stops with a message that names the step.
+
+Known: migrations are ad-hoc; Alembic is planned. Until then the `STATEMENTS` list in `core/migrate.py` is the schema
+history, every statement uses `IF NOT EXISTS`, and a new column or index is added there rather than edited in place.
+
 ## Accounts and teams
 
 Login sets an HttpOnly session cookie. An owner can add up to three `member` accounts to a project; a member sees

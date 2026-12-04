@@ -84,6 +84,30 @@ class Settings(BaseSettings):
     # License (modified Open RAIL-M): free only for organisations under $2M revenue AND under $2M funding, and never for
     # a product that competes with LlamaParse or LlamaCloud. Read the licence before using ocria or auto.
     ocr_engine: str = "paddle"  # paddle | ocria | auto
+    # Time limits of the render task (process_file, reading an uploaded PDF) and the AI job task (run_ai_job, wall
+    # analysis). Soft: the task stops with SoftTimeLimitExceeded and is logged. Hard: the worker kills it. Hard above soft.
+    render_task_soft_limit_s: int = 5400
+    render_task_hard_limit_s: int = 6000
+    ai_job_task_soft_limit_s: int = 5400
+    ai_job_task_hard_limit_s: int = 6000
+    # Postgres session limits, applied to every connection of both databases (main and context). Milliseconds on the
+    # server. An idle transaction is ended after db_idle_in_transaction_timeout_s, so a session left open cannot block an
+    # ALTER TABLE at startup. A statement or lock wait longer than these fails instead of hanging.
+    db_idle_in_transaction_timeout_s: int = 60
+    db_statement_timeout_s: int = 120
+    db_lock_timeout_s: int = 5
+    # The context database keeps its own, shorter statement limit (row deletes there must stay quick, see indexing.py).
+    context_db_statement_timeout_s: int = 15
+    # The startup migration (core/migrate.py) runs longer statements, and retries a step that fails on a lock or a lost
+    # connection: migrate_max_retries attempts, migrate_retry_delay_s apart, then it stops with a clear message.
+    migrate_statement_timeout_s: int = 600
+    migrate_max_retries: int = 20
+    migrate_retry_delay_s: float = 3.0
+
+
+def ai_mode(s: Settings) -> str:
+    """'mock' when AI_MOCK is on (canned answers, the wall pipeline is off), otherwise 'live'."""
+    return "mock" if s.ai_mock else "live"
 
 
 def startup_problems(s: Settings) -> list[str]:

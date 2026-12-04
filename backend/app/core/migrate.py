@@ -1,12 +1,29 @@
 """Tiny additive migrations for columns added after a table was first created.
 
 create_all() creates missing tables but never adds columns to existing ones.
-Each statement is idempotent. Replace with Alembic before production.
+Each statement is idempotent (IF NOT EXISTS) and runs in its own transaction, so a step that stopped half way is
+simply run again on the next start. Known: migrations are ad-hoc; Alembic is planned (see docs/ARCHITECTURE.md).
+
+A step that waits too long for a lock (lock_timeout) or loses its connection is retried; after
+settings.migrate_max_retries attempts the start stops with a MigrationError that names the step.
 """
 
-from sqlalchemy import text
+import logging
+import time
+from collections.abc import Callable
 
+from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
+
+from app.core.config import settings
 from app.core.db import Base, engine
+
+log = logging.getLogger(__name__)
+
+
+class MigrationError(RuntimeError):
+    """A migration step failed for good; the message says which step and what to do."""
+
 
 STATEMENTS = [
     "ALTER TABLE classifications ADD COLUMN IF NOT EXISTS tag VARCHAR(30) NOT NULL DEFAULT ''",
@@ -50,8 +67,61 @@ STATEMENTS = [
 ]
 
 
-def migrate() -> None:
-    Base.metadata.create_all(engine)
+LOCK_NOT_AVAILABLE = "55P03"  # lock_timeout ran out
+QUERY_CANCELED = "57014"  # statement_timeout ran out
+
+
+def _reason(error: OperationalError) -> str:
+    code = str(getattr(error.orig, "sqlstate", None) or getattr(error.orig, "pgcode", None) or "")
+    if code == LOCK_NOT_AVAILABLE:
+        return "waiting for a lock on a table (another session holds it)"
+    if code == QUERY_CANCELED:
+        return "statement timed out"
+    return "database not reachable or connection lost"
+
+
+def _run_step(name: str, action: Callable[[], None]) -> None:
+    """Run one migration step, retrying it on a lock wait, a timeout or a lost connection."""
+    attempts = settings.migrate_max_retries
+    for attempt in range(1, attempts + 1):
+        try:
+            action()
+            return
+        except OperationalError as error:
+            reason = _reason(error)
+            if attempt == attempts:
+                raise MigrationError(
+                    f"Migration step failed after {attempts} attempts: {name}. Last error: {reason}. Stop the session "
+                    f"that holds the table (an idle transaction is ended after {settings.db_idle_in_transaction_timeout_s} s) "
+                    "and start the backend again."
+                ) from error
+            log.warning("Migration step %r: %s (attempt %d of %d), retrying in %.1f s", name, reason, attempt, attempts,
+                        settings.migrate_retry_delay_s)
+            time.sleep(settings.migrate_retry_delay_s)
+
+
+def _run_statement(sql: str) -> None:
+    """One statement in its own transaction. Postgres: a longer statement limit than the app's, the same lock limit."""
     with engine.begin() as conn:
-        for s in STATEMENTS:
-            conn.execute(text(s))
+        if conn.dialect.name == "postgresql":
+            conn.execute(text(f"SET LOCAL statement_timeout = {int(settings.migrate_statement_timeout_s * 1000)}"))
+            conn.execute(text(f"SET LOCAL lock_timeout = {int(settings.db_lock_timeout_s * 1000)}"))
+        conn.execute(text(sql))
+
+
+def _short(sql: str) -> str:
+    flat = " ".join(sql.split())
+    return flat if len(flat) <= 90 else flat[:87] + "..."
+
+
+def migrate() -> None:
+    total = len(STATEMENTS) + 1
+    log.info("Migrations: %d steps", total)
+    log.info("Migration 1/%d: create missing tables", total)
+    _run_step("create missing tables", lambda: Base.metadata.create_all(engine))
+    log.info("Migration 1/%d done", total)
+    for number, sql in enumerate(STATEMENTS, start=2):
+        log.info("Migration %d/%d: %s", number, total, _short(sql))
+        _run_step(_short(sql), lambda sql=sql: _run_statement(sql))
+        log.info("Migration %d/%d done", number, total)
+    log.info("Migrations finished")

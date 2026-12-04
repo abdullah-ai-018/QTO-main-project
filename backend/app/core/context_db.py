@@ -8,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
 from app.core.config import settings
+from app.core.pg_session import connect_args_for
 
 
 class ContextBase(DeclarativeBase):
@@ -42,7 +43,12 @@ def init_context_database() -> bool:
         ):
             raise SQLAlchemyError("Document context requires a separate database.")
         postgres = context.get_backend_name() == "postgresql"
-        connect_args = {"connect_timeout": 4, "options": "-c statement_timeout=15000"} if postgres else {}
+        connect_args = connect_args_for(
+            settings.context_database_url, idle_in_transaction_s=settings.db_idle_in_transaction_timeout_s,
+            statement_s=settings.context_db_statement_timeout_s, lock_s=settings.db_lock_timeout_s,
+        )
+        if postgres:
+            connect_args["connect_timeout"] = 4
         engine = create_engine(context, pool_pre_ping=True, pool_timeout=5, connect_args=connect_args)
         if context.get_backend_name() == "sqlite":
             @event.listens_for(engine, "connect")

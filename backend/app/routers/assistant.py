@@ -72,6 +72,7 @@ def assistant_chat(
 ):
     get_project(db, project_id, user)
     open_sheet = _open_sheet_id(db, project_id, body.sheet_id, user)
+    db.commit()  # end the read transaction: the answer waits on the model, and an idle transaction is cut off
     unavailable = AssistantChatOut(answer=guard.UNAVAILABLE, status="unavailable")
     try:
         with _context_session() as context:

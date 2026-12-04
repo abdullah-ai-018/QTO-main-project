@@ -268,6 +268,7 @@ def _call_many(db: Session, run: AiRun, provider: str, func, jobs: list[tuple]) 
     if not jobs:
         return []
     _check_budget(db, run)
+    db.commit()  # end the read transaction: the calls below can take minutes, and an idle transaction is cut off
 
     def one(job):
         try:
@@ -290,6 +291,7 @@ def _call_many(db: Session, run: AiRun, provider: str, func, jobs: list[tuple]) 
 
 def _call(db: Session, run: AiRun, provider: str, func, *args):
     _check_budget(db, run)
+    db.commit()  # end the read transaction before the model call (see _call_many)
     try:
         output, usage = func(*args)
     except llm.AIError as exc:
