@@ -566,7 +566,7 @@ def record_usage(db: Session, project_id: str, sheet_id: str, user, usage: dict)
         log.warning("Could not record the section height AI cost (%s)", type(exc).__name__)
 
 
-# ------------------------------------------------------------------ saved answers and the automatic check
+# ------------------------------------------------------------------ saved answers
 
 def save_result(db: Session, sheet: Sheet, tag: str, result: dict, stamp: tuple[int, int], user_id: str | None) -> None:
     """Keep the answer for one wall type on one floor (one row per sheet and tag, updated in place)."""
@@ -608,47 +608,3 @@ def wall_type_answers(db: Session, project_id: str) -> dict[str, dict]:
     return out
 
 
-def project_cap() -> int:
-    """The most model measurements the automatic check may book for one project (all its PDFs and floors)."""
-    return max(0, int(getattr(settings, "section_measure_project_cap", 6)))
-
-
-def measured_calls(db: Session, project_id: str) -> int:
-    """Model calls already booked by section checks of this project (automatic or asked for)."""
-    rows = db.query(AiRun.result).filter(AiRun.project_id == project_id, AiRun.kind == "section_heights").all()
-    return sum(int((result or {}).get("calls") or 0) for (result,) in rows)
-
-
-def measure_wall_types(db: Session, context: Session, *, project_id: str, file_id: str, floor_sheet: Sheet,
-                       entries: list[dict], ask: Ask | None, load_image=None) -> list[dict]:
-    """The automatic check of the wall workflow: for each legend wall type that has no height in its legend and no saved
-    answer for this PDF, look at its sections once (at most one model call per wall type) and save the answer. Printed
-    and computed heights are saved without a call. Stops at the project cap, leaving the rest for a later run. With no
-    model (ask None) nothing is done and nothing is saved, so a later run can still measure. Returns what was done."""
-    from app.services.takeoff import wall_runs
-
-    report: list[dict] = []
-    if ask is None:
-        return report
-    done = {tag_key(row.tag) for row in stored_rows(db, project_id, file_id=file_id)
-            if row.result.get("version") == LOGIC_VERSION}
-    booked, cap = measured_calls(db, project_id), project_cap()
-    for entry in entries:
-        tag = str(entry.get("tag") or "").strip().upper()
-        if not tag or tag_key(tag) in done:
-            continue  # already answered for this PDF: never asked again unless someone refreshes it by hand
-        if wall_runs.height_hint(entry.get("description")):
-            report.append({"tag": tag, "action": "skipped", "why": "the legend states the height"})
-            continue
-        if booked >= cap:
-            report.append({"tag": tag, "action": "skipped", "why": f"the project cap of {cap} measurements is used up"})
-            break
-        stamp = context_stamp(context, db, project_id)
-        result = find_section_heights(db, context, project_id, floor_sheet, tag, ask=ask, load_image=load_image)
-        booked += int(result["usage"].get("calls") or 0)
-        record_usage(db, project_id, floor_sheet.id, None, result["usage"])
-        save_result(db, floor_sheet, tag, result, stamp, None)
-        done.add(tag_key(tag))
-        measured = [v for v in result["variants"] if v["method"] == "measured"]
-        report.append({"tag": tag, "action": "measured" if measured else "saved", "variants": len(result["variants"])})
-    return report

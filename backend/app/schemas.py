@@ -351,11 +351,37 @@ class AssistantCitation(BaseModel):
     quote: str = ""
 
 
+class HeightOption(BaseModel):
+    """One height the saved context holds, copied from it (never computed by the model)."""
+    label: str
+    height_ft: float
+    source: Literal["legend", "section", "traced", "drawing"]
+    sheet: str | None = None
+    page: int | None = None
+    method: Literal["printed", "computed", "measured", "traced"]
+    tag: str = ""
+    note: str = ""
+    share: float | None = None
+    room: str = ""
+    from_level: str = ""
+    to_level: str = ""
+    more_sources: list[dict] = Field(default_factory=list)
+
+
+class MeasureAction(BaseModel):
+    """Offered to an editor when a wall type has no legend or section height: one section measurement for this tag."""
+    tag: str
+    sheet_id: str | None = None
+    item_ids: list[str] = Field(default_factory=list)  # the traced runs of this wall type a chosen height is saved to
+
+
 class AssistantChatOut(BaseModel):
     answer: str
     status: Literal["answered", "no_answer", "out_of_scope", "other_trade", "unavailable", "not_ready"]
     citations: list[AssistantCitation] = Field(default_factory=list)
     suggestions: list[str] = Field(default_factory=list)
+    height_options: list[HeightOption] = Field(default_factory=list)
+    measure_action: MeasureAction | None = None
 
 
 class OcrStateOut(BaseModel):

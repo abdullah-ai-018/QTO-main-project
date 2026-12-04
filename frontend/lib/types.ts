@@ -343,6 +343,27 @@ export interface AssistantReply {
   status: AssistantStatus;
   citations: AssistantCitation[];
   suggestions: string[];
+  heightOptions?: AssistantHeightOption[];
+  measure?: AssistantMeasureAction | null;
+}
+
+/** A height the saved context holds, copied from it (POST /projects/{id}/assistant/chat, height_options). */
+export interface AssistantHeightOption {
+  label: string;
+  height_ft: number;
+  source: "legend" | "section" | "traced" | "drawing";
+  sheet: string | null;
+  page: number | null;
+  method: "printed" | "computed" | "measured" | "traced";
+  tag: string;
+  note: string;
+}
+
+/** Offered to an editor when a wall type has no legend or section height (measure_action). */
+export interface AssistantMeasureAction {
+  tag: string;
+  sheet_id: string | null;
+  item_ids: string[];
 }
 
 export interface AssistantHistoryTurn {
@@ -358,6 +379,8 @@ export interface AssistantMessage {
   status?: AssistantStatus;
   citations?: AssistantCitation[];
   suggestions?: string[];
+  heightOptions?: AssistantHeightOption[];
+  measure?: AssistantMeasureAction | null;
   note?: string | null;
   greeting?: boolean;
   /** The question to send again when this message is a failure notice. */

@@ -159,6 +159,135 @@ def measured_note(db: Session, project_id: str, tags: list[str]) -> str:
     return "\n".join(lines[:3])
 
 
+# A height printed in a legend row: "4'-0\" HIGH", "9'-0\" HT", "8'-0\" tall". Read from the printed words only.
+LEGEND_HEIGHT = re.compile(r"(?<![0-9])(\d{1,2})\s*['′]\s*-?\s*(?:(\d{1,2})\s*(?:\"|in\b)?)?\s*(?:high|ht\b|tall)",
+                           re.I)
+MEASURE_ITEMS = 50  # traced runs whose height a measured value would be saved to (the estimator picks, the app saves)
+
+
+def legend_height(text: str | None) -> float | None:
+    """The height a legend row prints for its wall type, in feet, or None when it prints none."""
+    found = LEGEND_HEIGHT.search(text or "")
+    if not found:
+        return None
+    feet = int(found.group(1)) + (int(found.group(2) or 0) / 12)
+    return feet if 3 <= feet <= 60 else None
+
+
+def split_sentence(tag: str, lengths: dict[float, float]) -> str | None:
+    """The saved split of a traced wall type, in words: "Traced walls (A3): 10 ft and 8 ft, half each."."""
+    if len(lengths) < 2:
+        return None
+    total = sum(lengths.values()) or 1.0
+    heights = [f"{_num(h, 2)} ft" for h in sorted(lengths, reverse=True)]
+    names = heights[0] if len(heights) == 1 else f"{', '.join(heights[:-1])} and {heights[-1]}"
+    shares = [lengths[h] / total for h in sorted(lengths, reverse=True)]
+    if len(shares) == 2 and all(abs(share - 0.5) < 0.01 for share in shares):
+        tail = "half each"
+    else:
+        tail = ", ".join(f"{share * 100:.0f}% at {_num(h, 2)} ft" for share, h in zip(shares, sorted(lengths, reverse=True)))
+    return f"Traced walls ({tag}): {names}, {tail}."
+
+
+def _option(label: str, feet: float, source: str, method: str, sheet: str | None, page: int | None, tag: str,
+            **extra) -> dict:
+    return {"label": label, "height_ft": round(float(feet), 3), "source": source, "sheet": sheet or None, "page": page,
+            "method": method, "tag": tag, **extra}
+
+
+def wall_type_heights(db: Session, context, project_id: str, tag: str, wall_heights: dict[str, float | None]) -> dict:
+    """What the saved context holds for one wall type, with no model call:
+    - the height its legend row prints (source "legend"),
+    - the heights the sections gave it, printed, computed or measured and saved (source "section"),
+    - the heights its traced runs were given, and the split when the runs are split (source "traced").
+    `options` carries the numbers, `split` the sentence the answer must keep, `item_ids` the traced runs."""
+    from app.models import Classification, TakeoffItem
+    from app.services.ai import assistant_retrieval as retrieval
+    from app.services.ai import section_heights
+    from app.services.ai.wall_pipeline_providers import tag_key
+    from app.services.takeoff.materials import second_face, valid_parts
+
+    key = tag_key(tag)
+    options: list[dict] = []
+    entry = next((e for e in retrieval._catalog(db, project_id, None) if tag_key(e["tag"]) == key), None)
+    feet = legend_height((entry or {}).get("description"))
+    if entry and feet:
+        sheet = db.get(Sheet, entry["sheet_id"]) if entry.get("sheet_id") else None
+        options.append(_option(f"{tag}: legend text prints {feet_inches(feet)} high", feet, "legend", "printed",
+                               sheet.number if sheet else None, entry.get("page_number"), tag))
+    row = section_heights.project_answer(db, project_id, tag)
+    for variant in (row.result.get("variants") or []) if row else []:
+        if isinstance(variant.get("height_ft"), (int, float)) and variant.get("method"):
+            options.append(_option(f"{tag}: {variant.get('label') or 'height from the sections'}", variant["height_ft"],
+                                   "section", variant["method"], variant.get("sheet"), variant.get("page"), tag,
+                                   note=variant.get("note") or ""))
+    classes = [c for c in db.query(Classification).filter(Classification.project_id == project_id,
+                                                          Classification.kind == "linear")
+               if c.tag and tag_key(c.tag) == key]
+    items = (db.query(TakeoffItem).join(Sheet, Sheet.id == TakeoffItem.sheet_id)
+             .filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None), TakeoffItem.deleted_at.is_(None),
+                     TakeoffItem.kind == "linear", TakeoffItem.classification_id.in_([c.id for c in classes])).all()
+             if classes else [])
+    ids = {i.id for i in items}
+    lengths: dict[float, float] = defaultdict(float)
+    for item in items:
+        if second_face(item, ids):
+            continue  # the second face of a double-traced wall is the same wall
+        length, ev = item.quantity or 0.0, item.evidence or {}
+        split = valid_parts(ev)
+        if split:
+            for part in split:
+                lengths[round(part["height_ft"], 2)] += length * part["share"]
+        else:
+            height = ev.get("height_ft") or wall_heights.get(item.sheet_id)
+            if height:
+                lengths[round(float(height), 2)] += length
+    total = sum(lengths.values()) or 1.0
+    for height in sorted(lengths):
+        options.append(_option(f"{tag}: traced at {feet_inches(height)}", height, "traced", "traced", None, None, tag,
+                               share=round(lengths[height] / total, 3)))
+    return {"options": options, "split": split_sentence(tag, lengths),
+            "item_ids": [i.id for i in items if not second_face(i, ids)][:MEASURE_ITEMS]}
+
+
+def height_block(db: Session, context, project_id: str, question: str, tags: list[str], *, sheet_id: str | None,
+                 editor: bool) -> dict:
+    """The structured height answer: height_options (chips), measure_action (editor only, when a wall type has no legend
+    or section height) and the split sentence of a traced wall type. Every number is copied from the saved context."""
+    from app.services.ai import assistant_retrieval as retrieval
+
+    wall_heights = {s.id: s.wall_height_ft for s in db.query(Sheet).filter(Sheet.project_id == project_id,
+                                                                          Sheet.archived_at.is_(None))}
+    options: list[dict] = []
+    splits: list[str] = []
+    measure = None
+    for tag in dict.fromkeys(tags):
+        found = wall_type_heights(db, context, project_id, tag, wall_heights)
+        options += found["options"]
+        if found["split"]:
+            splits.append(found["split"])
+        if measure is None and editor and not any(o["source"] in ("legend", "section") for o in found["options"]):
+            measure = {"tag": tag, "sheet_id": sheet_id or _first_sheet_id(db, project_id), "item_ids": found["item_ids"]}
+    if _FLOOR_ASK.search(question) and retrieval._floor_key(question):
+        for group in retrieval.floor_height_options(db, context, project_id, question):
+            first = (group["sources"] or [{}])[0]
+            method = "computed" if group["group"] == "computed" else "printed"
+            options.append(_option(f"{group['group_label']}: {group['value']}", group["feet"], "drawing", method,
+                                   first.get("sheet"), first.get("page"), "",
+                                   from_level=group["from"], to_level=group["to"], room=group["room"],
+                                   more_sources=[s for s in group["sources"][1:]]))
+    return {"height_options": options, "measure_action": measure, "split_text": " ".join(splits) or None}
+
+
+def _first_sheet_id(db: Session, project_id: str) -> str | None:
+    sheet = db.query(Sheet).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None)).order_by(
+        Sheet.page_index, Sheet.id).first()
+    return sheet.id if sheet else None
+
+
+_FLOOR_ASK = re.compile(r"\b(?:heights?|tall|high|ceilings?|clg|decks?|floor[\s-]to[\s-]floor|storey|story)\b", re.I)
+
+
 def _block(text: str, sheet: Sheet | None, front: bool = True) -> dict:
     return {"kind": "traced_walls", "text": text[:TRACED_CAP], "sheet_id": sheet.id if sheet else None,
             "file_id": sheet.file_id if sheet else None, "page_number": sheet.page_index + 1 if sheet else None,

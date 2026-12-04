@@ -34,8 +34,6 @@ class Settings(BaseSettings):
     wall_check_tier2: str = "claude-sonnet-5-5"  # verification model override; empty uses claude_model
     ai_parallel: int = 4  # pages sent to the model at the same time during analysis
     wall_check_max_walls: int = 400  # per floor plan
-    # Model measurements of wall heights from the sections the automatic check may book per project (one per wall type).
-    section_measure_project_cap: int = 6
     # DeepSeek answers the QTO Assistant's questions from the saved PDF context only (text, never images).
     deepseek_api_key: str = ""
     kreo_api_key: str = ""  # only for scripts/kreo_probe.py, an evaluation tool; the app does not call Kreo

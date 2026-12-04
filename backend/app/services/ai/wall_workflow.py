@@ -475,28 +475,10 @@ def _catalog_job(run: AiRun, db: Session) -> None:
                 page.catalog_error = str(exc)[:1000] if isinstance(exc, llm.AIError) else "Wall information extraction failed."
                 db.commit()
                 raise
-    _measure_wall_heights(run, db, plan, planned)
+    # Wall heights are not measured here: no model reads the sections during the analysis. The estimator asks for a
+    # measurement one wall type at a time from the chatbot (POST /sheets/{id}/section-heights).
     _mark_all_floor_plans(run, db, planned)
     _stage(db, run, "wall_identification", progress={"completed": len(planned), "total": len(planned)})
-
-
-def _measure_wall_heights(run: AiRun, db: Session, plan: PlanFile, planned: list[tuple[Sheet, WallPage]]) -> None:
-    """Once the wall types are read: for each wall type with no height in its legend, look at its section once to find
-    the height the drawing shows (printed heights win, a measurement is labelled for the estimator to check). It never
-    stops the wall analysis: a failure here is logged and the walls are still marked."""
-    from app.core.context_db import ContextSessionLocal, init_context_database
-    from app.services.ai import section_heights as sh
-
-    floor = next((sheet for sheet, page in planned if (page.classification or {}).get("kind") == FLOOR_PLAN), None)
-    if floor is None or not configured("gemini") or not init_context_database():
-        return  # no floor plan to look from, no model, or no saved drawing text: nothing measured, nothing saved
-    try:
-        with ContextSessionLocal() as context:
-            sh.measure_wall_types(db, context, project_id=run.project_id, file_id=plan.id, floor_sheet=floor,
-                                  entries=catalog(db, floor), ask=sh.default_ask)
-    except Exception as exc:  # noqa: BLE001 - the section check must never stop the wall analysis
-        db.rollback()
-        log.warning("Wall heights from the sections were not checked (%s)", type(exc).__name__)
 
 
 def _mark_all_floor_plans(run: AiRun, db: Session, planned: list[tuple[Sheet, WallPage]]) -> None:
