@@ -124,7 +124,7 @@ def test_real_render_processes_write_the_images(tmp_path):
     for job, item in zip(jobs, rendered):
         assert (tmp_path / f"{job['index']}.png").is_file() and (tmp_path / f"{job['index']}_t.png").is_file()
         assert max(item["w"], item["h"]) <= 1000 and item["dpi"] <= 150
-        assert item["tables"] == [] and item["table_note"] == ""  # asked for, found none on a page of plain text
+        assert item["tables"] == [] and item["table_note"] == "no tables"  # asked for, found none on a page of plain text
         assert item["read"]["index"] == job["index"]  # the page's one read travels with its image
 
 

@@ -13,6 +13,7 @@ from app.core.deps import get_project, get_sheet
 from app.models import PlanFile, Sheet, TakeoffItem, User
 from app.schemas import SheetOut, SheetPatch
 from app.services.documents.compare import affected_items, compare
+from app.services.documents.pdf_processing import require_processed
 from app.services.documents.scale_verification import recalculate_quantities
 from app.services.documents.search import search_sheets
 
@@ -40,7 +41,9 @@ def search_text(project_id: str, q: str = Query(max_length=100), db: Session = D
 
 @router.get("/sheets/{sheet_id}", response_model=SheetOut)
 def read_sheet(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    return get_sheet(db, sheet_id, user)
+    sheet = get_sheet(db, sheet_id, user)
+    require_processed(db, sheet)  # 409 until the PDF's processing is done
+    return sheet
 
 
 @router.patch("/sheets/{sheet_id}", response_model=SheetOut)
@@ -85,6 +88,7 @@ def update_sheet(sheet_id: str, body: SheetPatch, db: Session = Depends(get_db),
 @router.get("/sheets/{sheet_id}/image")
 def sheet_image(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     s = get_sheet(db, sheet_id, user)
+    require_processed(db, s)  # 409 until the PDF's processing is done
     return FileResponse(s.image_path, media_type="image/png", headers=IMAGE_HEADERS)
 
 

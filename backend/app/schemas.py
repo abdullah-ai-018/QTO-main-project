@@ -93,6 +93,14 @@ class ProjectOut(ORM):
 
 
 # ---------- files & sheets ----------
+class ProcessingStep(BaseModel):
+    """One step of a PDF's processing gate: state is done, running or failed; message is for the progress popup."""
+    key: str
+    label: str
+    state: Literal["done", "running", "failed"]
+    message: str
+
+
 class PlanFileOut(ORM):
     id: str
     project_id: str
@@ -105,6 +113,9 @@ class PlanFileOut(ORM):
     replaces_id: str | None = None
     # Scanned pages still waiting for their OCR (queued or being read). The file is ready without them.
     ocr_pending: int = 0
+    # True only when render, page text, title block, classification and OCR are all finished. Sheets open only then.
+    processing_done: bool = False
+    processing_steps: list[ProcessingStep] = []
     # Set when this upload was a PDF read here before: "restored" (it had been deleted or replaced) or
     # "already_here" (it is in use). Its earlier work comes back and nothing is read again.
     restored: str | None = None

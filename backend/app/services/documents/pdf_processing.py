@@ -16,11 +16,13 @@ from datetime import datetime, timezone
 
 import fitz  # PyMuPDF
 from PIL import Image
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.models import PlanFile, Sheet, WallPage, uid
+from app.services.context.store import PAGE_FINAL, PAGE_OK
 from app.services.documents.ocr import title_block_info
 
 log = logging.getLogger(__name__)
@@ -272,39 +274,38 @@ class _OverBudget(BaseException):
 
 
 TABLE_BUDGET_NOTE = "tables skipped: time limit"
+TABLE_FAILED_NOTE = "tables skipped: search failed"
 
 
 def budgeted(work, budget_s: float) -> tuple[object, str]:
-    """Run work() in its own thread for at most budget_s seconds. The thread stops itself at the next Python call once the
-    time is up (so the search does not keep using the processor), and the caller gets (None, TABLE_BUDGET_NOTE)."""
-    outcome: dict = {}
+    """Run work() in the calling thread, for at most budget_s seconds, and return (result, "") or (None, note).
+
+    The search runs inside the caller's document lifetime: it has finished (or stopped) when this returns, so the caller
+    may close the document at once and no search is left holding a page of a closed document. The time limit is enforced
+    by a trace function that runs at each new Python call (find_tables is made of such calls); a failure is a note,
+    never an exception. A call that never returns to Python cannot be stopped this way; that is the one limit."""
     deadline = time.monotonic() + budget_s
 
-    def run() -> None:
-        def stop_at_deadline(frame, event, arg):  # called on every new call: cheap, and it is the only place a search can stop
-            if time.monotonic() > deadline:
-                raise _OverBudget()
-            return None
+    def stop_at_deadline(frame, event, arg):  # called on every new call: cheap, and it is the only place a search can stop
+        if time.monotonic() > deadline:
+            raise _OverBudget()
+        return None
 
-        sys.settrace(stop_at_deadline)
-        try:
-            outcome["value"] = work()
-        except _OverBudget:
-            outcome["timeout"] = True
-        except Exception:  # noqa: BLE001 - a failed search is a note on the page, never a failed upload
-            log.warning("A page's table search failed", exc_info=True)
-            outcome["error"] = True
-        finally:
-            sys.settrace(None)
-
-    worker = threading.Thread(target=run, daemon=True)
-    worker.start()
-    worker.join(budget_s + 1.0)
-    if "value" in outcome:
-        return outcome["value"], ""
-    if outcome.get("error"):
-        return None, "tables skipped: search failed"
-    return None, TABLE_BUDGET_NOTE
+    previous = sys.gettrace()
+    failure = None
+    sys.settrace(stop_at_deadline)
+    try:
+        value = work()
+        note = ""
+    except _OverBudget:
+        value, note = None, TABLE_BUDGET_NOTE
+    except Exception as exc:  # noqa: BLE001 - a failed search is a note on the page, never a failed upload
+        value, note, failure = None, TABLE_FAILED_NOTE, exc
+    finally:
+        sys.settrace(previous)  # restored before anything is logged, so the log call is never stopped
+    if failure is not None:
+        log.warning("A page's table search failed: %s", failure, exc_info=failure)
+    return value, note
 
 
 def _to_inches(text: str) -> float:
@@ -728,7 +729,7 @@ def _save_rendered_context(db, read: PageRead, sheet: Sheet, ocr_words: list[dic
         try:
             if ocr_pending:
                 payload = extract_page_context(read, sheet, ocr_words=[], allow_ocr=False)
-                payload = {**payload, "status": "ocr_pending", "error": SCANNED_REASON}
+                payload = {**payload, "status": "needs_ocr", "error": SCANNED_REASON}
             else:
                 payload = extract_page_context(read, sheet, ocr_words=ocr_words, allow_ocr=False)
         except Exception:
@@ -739,8 +740,8 @@ def _save_rendered_context(db, read: PageRead, sheet: Sheet, ocr_words: list[dic
             db.rollback()
             return False
         with ContextSessionLocal() as context:
-            previous = context.get(ContextPage, sheet_id) if payload["status"] != "ready" else None
-            if previous is None or previous.status != "ready":
+            previous = context.get(ContextPage, sheet_id) if payload["status"] != PAGE_OK else None
+            if previous is None or previous.status != PAGE_OK:
                 save_page_context(context, document_id=file_id, **payload)
                 context.commit()
         db.commit()
@@ -827,7 +828,8 @@ def _add_page(db, f: PlanFile, page: "fitz.Page", read: PageRead, i: int, out_di
 def refresh_page_after_corner(db, sheet: Sheet, words: list[dict] | None) -> None:
     """After the title-block corner of a page with no text layer was read: its number and title from those words (only
     where they are still the defaults), and its context row saved again. The page's full text is still unread, so the
-    context row keeps the "needs OCR" status. Only this page's PDF page is read, never the whole PDF."""
+    context row keeps the "needs OCR" status. Only this page's PDF page is read, never the whole PDF. The context is saved
+    while the document is open: the page's tables are searched on it."""
     from app.services.documents.ocr_fallback import fill_identity
 
     plan = db.get(PlanFile, sheet.file_id)
@@ -837,8 +839,8 @@ def refresh_page_after_corner(db, sheet: Sheet, words: list[dict] | None) -> Non
         fill_identity(sheet, words)
     with fitz.open(plan.path) as document:
         read = PageRead.from_page(document[sheet.page_index])
-    db.commit()
-    _save_rendered_context(db, read, sheet, [])
+        db.commit()
+        _save_rendered_context(db, read, sheet, [])
 
 
 def refresh_page_after_ocr(db, sheet: Sheet, words: list[dict] | None) -> None:
@@ -858,8 +860,8 @@ def refresh_page_after_ocr(db, sheet: Sheet, words: list[dict] | None) -> None:
             sheet.scale_text, sheet.pixels_per_foot, sheet.scale_source = scale[0], sheet.dpi * scale[1], "detected"
     with fitz.open(plan.path) as document:
         read = PageRead.from_page(document[sheet.page_index])
-    db.commit()
-    _save_rendered_context(db, read, sheet, words or [])
+        db.commit()
+        _save_rendered_context(db, read, sheet, words or [])
 
 
 def archive_replaced(db: Session, new: PlanFile) -> int:
@@ -962,3 +964,128 @@ def process_file(file_id: str) -> None:
         raise
     finally:
         db.close()
+
+
+# ---------- processing gate ----------
+# A PDF is ready to open (its sheets can be read, floor plans opened and marked) only when every step below is done. The
+# steps are the PDF's own work, in order: the pages rendered, each page's text saved in the document context, each sheet's
+# number and title read, each page classified, and no scanned page still waiting for its OCR.
+PROCESSING_STEPS = {
+    "render": "Rendering pages",
+    "page_text": "Saving page text",
+    "title_block": "Reading sheet numbers and titles",
+    "classify": "Classifying pages",
+    "ocr": "Reading scanned pages with OCR",
+}
+DONE, RUNNING, FAILED = "done", "running", "failed"
+
+
+def _step(key: str, state: str, message: str) -> dict:
+    return {"key": key, "label": PROCESSING_STEPS[key], "state": state, "message": message}
+
+
+def _context_statuses(plan_id: str) -> dict[str, str] | None:
+    """sheet id -> saved context status for this PDF; None when the context storage cannot be reached."""
+    from app.core.context_db import ContextSessionLocal, init_context_database
+    from app.services.context import store
+
+    if not init_context_database():
+        return None
+    try:
+        with ContextSessionLocal() as context:
+            return store.page_statuses(context, plan_id)
+    except Exception:  # noqa: BLE001 - an unreachable context database is a failed step, never a crash of the page
+        log.exception("Could not read the saved page text of PDF %s", plan_id)
+        return None
+
+
+def processing_state(db: Session, plan: PlanFile) -> dict:
+    """The PDF's processing gate: {"processing_done": bool, "steps": [{key, label, state, message}], "blocking": the
+    message of the first step not done, or ""}. A step is done, running or failed. Nothing here starts any work."""
+    from app.services.documents import ocr_fallback
+    from app.services.documents.ocr_fallback import CORNER_REASON, SCANNED_PENDING
+
+    sheets: dict[int, Sheet] = {}
+    for sheet in db.query(Sheet).filter(Sheet.file_id == plan.id).order_by(Sheet.page_index, Sheet.created_at, Sheet.id):
+        sheets.setdefault(sheet.page_index, sheet)
+    total = plan.page_count or len(sheets)
+    steps: list[dict] = []
+
+    # 1. render: every page of the PDF is rendered and saved as a sheet.
+    if plan.status == "failed":
+        steps.append(_step("render", FAILED, plan.error or "The PDF could not be read."))
+    elif plan.status != "ready" or len(sheets) < total:
+        shown = f"{max(plan.pages_done or 0, len(sheets))} of {total}" if total else "the PDF"
+        steps.append(_step("render", RUNNING, f"Rendering pages: {shown}"))
+    else:
+        steps.append(_step("render", DONE, f"{total} pages rendered"))
+    rendered = steps[0]["state"] == DONE
+
+    def after_render(key: str, waiting: str) -> None:
+        if steps[0]["state"] == FAILED:
+            steps.append(_step(key, FAILED, "Not run: the PDF could not be read."))
+        else:
+            steps.append(_step(key, RUNNING, waiting))
+
+    # 2. page_text: every page's context row is saved with a final status (ok, needs_ocr or no_text).
+    if not rendered:
+        after_render("page_text", "Waiting for the pages to render")
+    else:
+        statuses = _context_statuses(plan.id) if settings.context_database_url else None
+        if statuses is None:
+            steps.append(_step("page_text", FAILED, "The document context storage is not available."))
+        else:
+            pages = {sheet.id: index + 1 for index, sheet in sheets.items()}
+            failed = sorted(pages[sid] for sid, status in statuses.items() if sid in pages and status == "failed")
+            saved = sum(1 for sid in pages if statuses.get(sid) in PAGE_FINAL)
+            if failed:
+                shown = ", ".join(map(str, failed[:12])) + (" and more" if len(failed) > 12 else "")
+                steps.append(_step("page_text", FAILED, f"Page text could not be saved for page(s) {shown}. Retry indexing."))
+            elif saved < total:
+                steps.append(_step("page_text", RUNNING, f"Saving page text: {saved} of {total}"))
+            else:
+                steps.append(_step("page_text", DONE, f"Page text saved for all {total} pages"))
+
+    # 3. title_block: no sheet number or title is still waiting for its title block corner to be read.
+    if not rendered:
+        after_render("title_block", "Waiting for the pages to render")
+    else:
+        corners = sum(1 for row in db.query(WallPage).join(Sheet, Sheet.id == WallPage.sheet_id)
+                      .filter(Sheet.file_id == plan.id)
+                      if (row.ocr or {}).get("status") == SCANNED_PENDING and (row.ocr or {}).get("reason") == CORNER_REASON)
+        if corners:
+            steps.append(_step("title_block", RUNNING, f"Reading sheet numbers and titles: {corners} left"))
+        else:
+            steps.append(_step("title_block", DONE, "Sheet numbers and titles read"))
+
+    # 4. classify: every page has its page classification (the wall analysis of the PDF).
+    if not rendered:
+        after_render("classify", "Waiting for the pages to render")
+    else:
+        classified = {row.sheet_id: row.classification for row in db.query(WallPage)
+                      .join(Sheet, Sheet.id == WallPage.sheet_id).filter(Sheet.file_id == plan.id)}
+        done = sum(1 for sheet in sheets.values() if classified.get(sheet.id) is not None)
+        if done < total:
+            steps.append(_step("classify", RUNNING, f"Classifying pages: {done} of {total}"))
+        else:
+            steps.append(_step("classify", DONE, f"{total} pages classified"))
+
+    # 5. ocr: no scanned page is still waiting for its OCR (the pending count is 0).
+    waiting = ocr_fallback.waiting_counts(db, [plan.id]).get(plan.id, 0)
+    if waiting:
+        steps.append(_step("ocr", RUNNING, f"Reading scanned pages with OCR: {waiting} left"))
+    else:
+        steps.append(_step("ocr", DONE, "No scanned page is waiting for OCR"))
+
+    blocking = next((step["message"] for step in steps if step["state"] != DONE), "")
+    return {"processing_done": not blocking, "steps": steps, "blocking": blocking}
+
+
+def require_processed(db: Session, sheet: Sheet) -> None:
+    """Refuse a floor plan's sheet while its PDF is still being processed: 409 with the step not finished yet."""
+    plan = db.get(PlanFile, sheet.file_id)
+    if plan is None:
+        return
+    state = processing_state(db, plan)
+    if not state["processing_done"]:
+        raise HTTPException(409, f"Processing is not finished yet: {state['blocking']}")

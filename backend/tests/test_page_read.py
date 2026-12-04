@@ -96,7 +96,7 @@ def test_a_page_whose_tables_run_out_of_time_keeps_its_text_and_records_the_note
         page.insert_text((40, 40), "FIRST FLOOR PLAN")
         page.insert_text((40, 60), "WALL TYPE 2A")
         payload = extract.extract_page_context(page, _sheet())
-    assert payload["status"] == "ready"
+    assert payload["status"] == "ok"
     assert any("WALL TYPE 2A" in row["text"] for row in payload["texts"])
     assert payload["metadata"]["tables"]["note"] == "tables skipped: time limit"
     assert payload["metadata"]["tables"]["count"] == 0
@@ -119,7 +119,7 @@ def test_a_blank_page_is_saved_as_a_page_with_no_text_not_dropped():
     with fitz.open() as doc:
         page = doc.new_page(width=600, height=800)
         payload = extract.extract_page_context(page, _sheet())
-    assert payload["status"] == "ready" and payload["text_source"] is None
+    assert payload["status"] == "no_text" and payload["text_source"] is None
     assert payload["texts"] == []
     assert payload["metadata"]["text_lines"] == 0
     assert "No text on this page" in payload["error"]

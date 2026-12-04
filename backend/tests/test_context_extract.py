@@ -63,7 +63,7 @@ def test_scanned_page_keeps_ocr_confidence_and_reports_unreadable_images(monkeyp
         ])
 
     assert missing["status"] == "needs_ocr" and not missing["texts"]
-    assert supplied["status"] == "ready" and supplied["text_source"] == "ocr"
+    assert supplied["status"] == "ok" and supplied["text_source"] == "ocr"
     assert supplied["texts"][0]["confidence"] == 0.92
     assert supplied["references"][0]["target_entity_value"] == "WT-12"
 
@@ -206,7 +206,7 @@ def test_render_commits_context_to_a_separate_database_page_by_page(tmp_path, mo
     indexing.index_saved_pdf("pdf")
     with context_sessions() as context:
         page = context.get(context_models.ContextPage, saved[1])
-        assert page.status == "ready" and "Embedded image note" in page.full_text
+        assert page.status == "ok" and "Embedded image note" in page.full_text
     assert ocr_calls == [(ocr_image, True)]
 
 
@@ -255,7 +255,7 @@ def test_a_drawing_page_whose_text_is_outlined_runs_ocr_on_its_own(monkeypatch):
         monkeypatch.setattr(extract, "sheet_ocr", run)
         payload = extract.extract_page_context(page, _sheet(), allow_ocr=True)
 
-    assert calls == [True] and payload["status"] == "ready" and payload["text_source"] == "pdf_and_ocr"
+    assert calls == [True] and payload["status"] == "ok" and payload["text_source"] == "pdf_and_ocr"
     assert any(e["kind"] == "height" for e in payload["entities"])
 
 
@@ -264,7 +264,7 @@ def test_a_plain_text_page_is_not_sent_to_ocr(monkeypatch):
         page = pdf_file.new_page()
         page.insert_text((40, 40), "Cover page")
         monkeypatch.setattr(extract, "sheet_ocr", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no OCR")))
-        assert extract.extract_page_context(page, _sheet(), allow_ocr=True)["status"] == "ready"
+        assert extract.extract_page_context(page, _sheet(), allow_ocr=True)["status"] == "ok"
 
 
 def test_ocr_text_inside_a_picture_stays_linked_to_that_picture(monkeypatch):

@@ -62,7 +62,7 @@ def test_links_resolve_as_pages_arrive_without_crossing_pdf_boundaries(db):
     assert resolved["wall_type_uses"]["target_entity_id"] == store.page_detail(db, "drawing", "detail")["entities"][0]["id"]
     assert all(ref["status"] == "resolved" for ref in resolved.values())
     assert [ref["id"] for ref in before["references"]] == [ref["id"] for ref in done["references"]]
-    assert store.page_statuses(db, "drawing") == {"floor": "ready", "detail": "ready", "notes": "needs_ocr"}
+    assert store.page_statuses(db, "drawing") == {"floor": "ok", "detail": "ok", "notes": "needs_ocr"}
     assert store.document_summary(db, "drawing")["status"] == "partial"
 
 

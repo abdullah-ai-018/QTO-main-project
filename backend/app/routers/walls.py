@@ -10,6 +10,7 @@ from app.models import AiRun, PlanFile, Project, Sheet, User, WallInstance, Wall
 from app.routers.ai import clear_stuck, enqueue
 from app.schemas import WallReviewIn
 from app.services.ai import wall_workflow as workflow
+from app.services.documents.pdf_processing import require_processed
 
 router = APIRouter(tags=["walls"])
 
@@ -84,6 +85,7 @@ def read_workflow(sheet_id: str, db: Session = Depends(get_db), user: User = Dep
 @router.post("/sheets/{sheet_id}/wall-workflow")
 def run_workflow(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)):
     sheet = get_sheet(db, sheet_id, user)
+    require_processed(db, sheet)  # the floor-plan marking step starts only once the PDF's processing is done
     _refresh_stalled(db, sheet.project_id)
     sheet = _lock_sheet(db, sheet)
     _catalog_ready(db, sheet)
