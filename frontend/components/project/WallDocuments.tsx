@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { sheetTypeLabel } from "@/lib/format";
-import type { OcrState, PlanFile } from "@/lib/types";
+import type { OcrState, PlanFile, ProcessingStep } from "@/lib/types";
+import { useProcessing } from "./ProcessingPopup";
 
 export interface WallPageStatus {
   sheet_id: string;
@@ -39,6 +40,9 @@ export interface WallDocumentStatus {
   pages_done: number;
   pages: WallPageStatus[];
   wall_types: ExtractedWallType[];
+  /** From the backend when it sends them (see ProcessingPopup). */
+  processing_done?: boolean;
+  steps?: ProcessingStep[];
 }
 
 const STAGE: Record<string, string> = {
@@ -76,6 +80,7 @@ export default function WallDocuments({ projectId, files, workflows, onRefresh, 
 }) {
   const [submitting, setSubmitting] = useState<string[]>([]);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const processing = useProcessing(); // the same step list as the popup
   const byFile = new Map(workflows.map((workflow) => [workflow.file_id, workflow]));
 
   // While an OCR retry is queued or running, the page list is refreshed until the worker has written its result.
@@ -136,7 +141,9 @@ export default function WallDocuments({ projectId, files, workflows, onRefresh, 
               <strong style={{ overflowWrap: "anywhere" }}>{file.filename}</strong>
               <span className="spacer" />
               <span className="small muted" role="status">
-                {pendingPdf && `Rendering PDF pages ${file.pages_done}${file.page_count ? ` of ${file.page_count}` : ""}`}
+                {pendingPdf && (processing && !processing.done
+                  ? processing.now
+                  : `Rendering PDF pages ${file.pages_done}${file.page_count ? ` of ${file.page_count}` : ""}`)}
                 {file.status === "failed" && "PDF rendering failed"}
                 {file.status === "ready" && !workflow && `${file.page_count} pages ready`}
                 {file.status === "ready" && workflow?.status === "idle" && "Page classification pending"}

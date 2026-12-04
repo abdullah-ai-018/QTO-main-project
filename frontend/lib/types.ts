@@ -42,7 +42,20 @@ export interface PlanFile {
   /** "restored": this PDF was read here before and its earlier work came back; "already_here": it is in use. */
   restored?: "restored" | "already_here" | null;
   restored_walls?: number | null;
+  /** From the backend when it sends them: true once every step of this PDF's processing is finished. */
+  processing_done?: boolean;
+  /** From the backend when it sends them: the steps the processing popup shows. */
+  steps?: ProcessingStep[];
   created_at: string;
+}
+
+export type ProcessingStepState = "done" | "running" | "failed" | "waiting";
+
+/** One line of the processing popup: what is happening, how far it got, and why it failed or waits. */
+export interface ProcessingStep {
+  name: string;
+  state: ProcessingStepState;
+  message: string | null;
 }
 
 export interface Sheet {

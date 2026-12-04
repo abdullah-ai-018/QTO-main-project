@@ -15,6 +15,7 @@ import ValuePrompt from "@/components/viewer/ValuePrompt";
 import SheetTabs, { addTab, readTabs, writeTabs, type OpenTab } from "@/components/viewer/SheetTabs";
 import HeightPanel from "@/components/viewer/HeightPanel";
 import TagPicker, { type WallHeight } from "@/components/viewer/TagPicker";
+import ProcessingPopup from "@/components/project/ProcessingPopup";
 import WallHeightsPopup from "@/components/viewer/WallHeightsPopup";
 import { SplitHeightsContext } from "@/components/viewer/TakeoffPanel";
 import MaterialsPopup from "@/components/viewer/MaterialsPopup";
@@ -85,6 +86,9 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const [busy, setBusy] = useState(false);
   const [takeoff, setTakeoff] = useState<WallTakeoff | null>(null);
   const [pendingRun, setPendingRun] = useState<Point[] | null>(null);
+  // The plan opens only when the whole processing of its PDF is done; the popup reports it (null until the first status).
+  const [planReady, setPlanReady] = useState<boolean | null>(null);
+  const gated = planReady !== true;
   const lastTag = useRef<string | null>(null);
 
   // The open plans are kept per project; the plan on screen is always one of them.
@@ -450,7 +454,8 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     }
   }
 
-  const imageUrl = useAuthedImage(sheet ? `/sheets/${sheet.id}/image` : null, () => setImageFailed(true));
+  // The image of the plan is not asked for before the processing is done: opening a plan is the gate.
+  const imageUrl = useAuthedImage(sheet && !gated ? `/sheets/${sheet.id}/image` : null, () => setImageFailed(true));
   const fetchWorkflow = useCallback(async () => {
     setWorkflowLoadError("");
     try {
@@ -485,6 +490,8 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   }, [sheet?.id, workflow?.sheet_id, workflow?.pixels_per_foot, workflow?.scale_verified, workflow?.scale_verification?.label]);
 
   const processing = workflow?.status === "queued" || workflow?.status === "running";
+  /** Scale, calibration and tag marking wait for the processing (and the plan) to be ready. */
+  const locked = busy || processing || gated;
   useEffect(() => {
     if (!processing) return;
     let cancelled = false;
@@ -623,7 +630,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const active = classes.find((c) => c.id === activeId) || null;
 
   const chooseTool = useCallback((t: Tool) => {
-    if (t === "calibrate" && (busy || processing)) return;
+    if (t === "calibrate" && (locked)) return;
     setTool(t);
     if (t !== "select") setSelectedMarkupId(null);
     if (t !== "cutout") setSelectedId(null);
@@ -633,7 +640,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     if (kind && active?.kind !== kind) {
       setActiveId(classes.find((c) => c.kind === kind && c.name !== FLOOR_NAME)?.id || null);
     }
-  }, [active, busy, classes, processing]);
+  }, [active, locked, classes]);
 
   const chooseClass = (c: Classification) => {
     setActiveId(c.id);
@@ -994,7 +1001,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         { id: "pan", label: "Pan", key: "H", icon: "pan", on: tool === "pan", run: () => chooseTool("pan"), hint: "Drag to move around the sheet" },
       ] },
       { name: "Measure", actions: [
-        { id: "scale", label: "Scale", key: "K", icon: "calibrate", on: tool === "calibrate", disabled: busy || processing,
+        { id: "scale", label: "Scale", key: "K", icon: "calibrate", on: tool === "calibrate", disabled: locked,
           run: () => chooseTool("calibrate"), hint: "Click two ends of a known length to set the scale" },
         { id: "dimension", label: "Dimension", key: "M", icon: "measure", on: tool === "measure", run: () => chooseTool("measure"),
           hint: "Click two points to see the distance. Nothing is saved." },
@@ -1045,7 +1052,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         { id: "close-plan", label: "Close plan", icon: "close", run: () => closeTab(sheetId), hint: "Close this plan's tab" },
       ] },
       { name: "Scale", actions: [
-        { id: "verify-scale", label: "Verify scale", icon: "check", disabled: busy || processing || !sheet?.pixels_per_foot,
+        { id: "verify-scale", label: "Verify scale", icon: "check", disabled: locked || !sheet?.pixels_per_foot,
           run: () => updateScale(), hint: "Confirm the scale printed on this plan (or the one you set) for this floor" },
         { id: "fit-page-p", label: "Fit page", icon: "fit", run: () => setFitSignal((n) => n + 1), hint: "Show the whole sheet" },
       ] },
@@ -1092,9 +1099,9 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     ] },
     { name: "Estimating", groups: [
       { name: "Scale", actions: [
-        { id: "e-scale", label: "Set scale", key: "K", icon: "calibrate", on: tool === "calibrate", disabled: busy || processing,
+        { id: "e-scale", label: "Set scale", key: "K", icon: "calibrate", on: tool === "calibrate", disabled: locked,
           run: () => chooseTool("calibrate"), hint: "Click two ends of a known length to set the scale" },
-        { id: "e-verify", label: "Verify scale", icon: "check", disabled: busy || processing || !sheet?.pixels_per_foot,
+        { id: "e-verify", label: "Verify scale", icon: "check", disabled: locked || !sheet?.pixels_per_foot,
           run: () => updateScale(), hint: "Confirm the scale for this floor" },
       ] },
       { name: "Walls", actions: [
@@ -1166,6 +1173,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
 
   return (
     <div className="viewer-shell">
+      <ProcessingPopup projectId={projectId} modal onDone={setPlanReady} />
       <div className="viewer-toolbar" role="toolbar" aria-label="Menus">
         <Link href={`/projects/${projectId}`} className="vt-brand" title="Back to the project" aria-label="Back to the project">
           <img src="/protake-mark.png" alt="" height={22} /><img src="/protake-word.png" alt="Protake" height={6} />
@@ -1189,7 +1197,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       <input ref={imageInput} type="file" accept="image/*" hidden aria-hidden tabIndex={-1}
         onChange={(e) => { const f = e.target.files?.[0]; if (f) placePicture(f); e.target.value = ""; }} />
       <div className="viewer-body">
-        <ToolRail tool={tool} onChoose={chooseTool} disabled={{ calibrate: busy || processing }}
+        <ToolRail tool={tool} onChoose={chooseTool} disabled={{ calibrate: locked }}
           galleryOpen={galleryOpen} onGallery={() => setGalleryOpen((v) => !v)}
  />
         {ask?.kind === "calibrate" && (
@@ -1246,7 +1254,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
           <Gallery sheets={sheets} currentId={sheetId} projectId={projectId} onClose={() => setGalleryOpen(false)} />
         )}
 
-        {sheet ? (
+        {sheet && planReady ? (
           <Viewer
             imageUrl={imageUrl}
             imageFailed={imageFailed}
@@ -1297,7 +1305,11 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             overlay={overlaySheet && overlayUrl ? { url: overlayUrl, width: overlaySheet.width, height: overlaySheet.height, opacity: overlayOpacity / 100 } : null}
           />
         ) : (
-          <div className="canvas-wrap"><PlanLoading failed={sheetFailed} /></div>
+          <div className="canvas-wrap">
+            {planReady === false
+              ? <p className="small muted" role="status" style={{ padding: 24 }}>This floor plan opens when the processing of its PDF is done. Progress is in the popup.</p>
+              : <PlanLoading failed={sheetFailed} />}
+          </div>
         )}
 
         {pendingRun && sheet && takeoff && (
@@ -1455,9 +1467,10 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       </div>
 
       <footer className="statusbar" aria-live="polite">
+        {planReady === false && <span className="small muted">Scale and tag marking start when the processing is done.</span>}
         <span className="scale-ctl">
           Scale
-          <select aria-label="Scale" value={presetValue} disabled={!sheet || busy || processing}
+          <select aria-label="Scale" value={presetValue} disabled={!sheet || locked}
             onChange={(e) => {
               const p = SCALE_PRESETS.find((x) => x.label === e.target.value);
               if (p && sheet) void updateScale({ pixels_per_foot: sheet.dpi * p.inchesPerFoot, scale_text: p.label, scale_source: "preset" });
@@ -1465,7 +1478,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             <option value="">{sheet?.pixels_per_foot ? sheet.scale_text || "Custom" : "Set scale…"}</option>
             {SCALE_PRESETS.map((p) => <option key={p.label} value={p.label}>{p.label}</option>)}
           </select>
-          <button type="button" className="small" disabled={busy || processing} onClick={() => chooseTool("calibrate")} title="Click two ends of a known length (K)">Calibrate</button>
+          <button type="button" className="small" disabled={locked} onClick={() => chooseTool("calibrate")} title="Click two ends of a known length (K)">Calibrate</button>
           {sheet && <span className={sheet.scale_verified ? "" : "warn"}>{sheet.pixels_per_foot ? `(${scaleNote})` : ""}</span>}
         </span>
         <span>Sheet <b>{idx + 1}</b> of {sheets.length}</span>

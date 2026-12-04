@@ -7,7 +7,7 @@ import ConditionsTable from "@/components/project/ConditionsTable";
 import Icon from "@/components/layout/Icon";
 import SummaryTable from "@/components/project/SummaryTable";
 import AppShell from "@/components/layout/AppShell";
-import ProcessingOverlay from "@/components/project/ProcessingOverlay";
+import ProcessingPopup, { GatedLink, ProcessingGateLine } from "@/components/project/ProcessingPopup";
 import TeamPanel from "@/components/project/TeamPanel";
 import TextSearch from "@/components/project/TextSearch";
 import TrainingData from "@/components/project/TrainingData";
@@ -182,7 +182,7 @@ export default function ProjectPage() {
 
   return (
     <AppShell>
-      <ProcessingOverlay projectId={id} files={files} workflows={workflows} uploading={uploading} modal={uploadedHere} />
+      <ProcessingPopup projectId={id} uploading={uploading} modal={uploadedHere}>
       <main className="page pj-page pj-proj">
         <div className="crumbs"><Link href="/projects">← Projects</Link></div>
         {project && (
@@ -267,11 +267,12 @@ export default function ProjectPage() {
                     <input placeholder="Sheet number or title" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search sheets" />
                   </div>
                 </div>
+                <ProcessingGateLine />
                 <div className="grid pj-sheets">
                   {shown.map((s) => {
                     const sheetType = pageKinds.get(s.id) || s.sheet_type;
                     return (
-                      <Link key={s.id} href={`/projects/${id}/sheets/${s.id}`} className="sheet-card">
+                      <GatedLink key={s.id} href={`/projects/${id}/sheets/${s.id}`} className="sheet-card">
                         <Thumb sheet={s} />
                         <div className="meta">
                           <div className="num-title">
@@ -289,7 +290,7 @@ export default function ProjectPage() {
                             </div>
                           )}
                         </div>
-                      </Link>
+                      </GatedLink>
                     );
                   })}
                 </div>
@@ -308,6 +309,7 @@ export default function ProjectPage() {
           </>
         )}
       </main>
+      </ProcessingPopup>
     </AppShell>
   );
 }
