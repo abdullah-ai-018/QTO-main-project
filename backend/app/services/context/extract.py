@@ -11,6 +11,7 @@ from app.core.config import settings
 from app.models import Sheet
 from app.services.ai.wall_pipeline_providers import LEGEND_TAG, MATERIAL, _legend_candidates, tag_key
 from app.services.documents.ocr import ocr_enabled, sheet_ocr
+from app.services.context.store import PAGE_NEEDS_OCR, PAGE_NO_TEXT, PAGE_OK
 from app.services.documents.pdf_processing import PageRead, as_read, budgeted, fix_text, printed_scales
 
 log = logging.getLogger(__name__)
@@ -52,7 +53,7 @@ SECTION_WIDTH_PX = 2200        # the drawn building of a section reaches this fa
 TITLE_BLOCK_SHARE = 0.75      # a sheet number printed in the bottom-right corner is the drawing's own title block
 LEVEL_REACH_PX = 600           # a floor-to-floor dimension string stands this close to its level marks
 MIN_LEVELS = 3
-EXTRACTOR_VERSION = 10         # bump when extraction gains new information: older saved pages are indexed again
+EXTRACTOR_VERSION = 11         # bump when extraction gains new information: older saved pages are indexed again
 SPARSE_LINES = 25              # fewer text lines than this on a big drawing page means the text may be outlines
 SPARSE_DRAWING_BYTES = 20_000
 UNREADABLE_TITLE_LINES = 60
@@ -151,8 +152,8 @@ def _join_stacked_fractions(read: PageRead, lines: list[dict], transform: fitz.M
 
 def _needs_ocr(read: PageRead, lines: list[dict], sheet: Sheet | None = None) -> bool:
     """True when the PDF's own text layer cannot be trusted to hold everything printed on the page."""
-    if not lines:
-        return bool(read.contents)
+    if not lines:  # no text layer: a drawing or picture has text to read, a blank page has none
+        return read.has_drawing()
     # Large embedded images may contain plan text even when the title block has a native text layer.
     image_threshold = read.rect.get_area() * 0.15
     if any((fitz.Rect(image["bbox"]) * read.rotation_matrix & read.rect).get_area() >= image_threshold
@@ -468,14 +469,14 @@ def _floor_heights(lines: list[dict]) -> list[dict]:
     return entities
 
 
+NO_TABLES_NOTE = "no tables"
+
+
 def _tables(page: fitz.Page, transform: fitz.Matrix) -> list[dict]:
     """Ruled tables (schedules, legends) as rows: [{"rows": [{text, box, cells}], "box", "header"}]. The search is slow on
-    CAD pages, so callers run it within a time budget (pdf_processing.budgeted)."""
-    try:
-        found = page.find_tables().tables[:MAX_TABLES]
-    except Exception:  # noqa: BLE001 - tables are extra evidence; a failure must not lose the page
-        log.warning("Table detection failed on a page", exc_info=True)
-        return []
+    CAD pages, so callers run it within a time budget (page_tables). A failure of the search itself is raised to that
+    caller, which records it as a note on the page."""
+    found = page.find_tables().tables[:MAX_TABLES]
     tables = []
     for table in found:
         try:
@@ -520,12 +521,23 @@ def page_context_metadata(sheet: Sheet) -> dict:
                       "evidence": sheet.scale_verification}}
 
 
+def page_tables(page: fitz.Page, transform: fitz.Matrix, budget_s: float) -> tuple[list | None, str]:
+    """The page's ruled tables and the note that goes with them. Every page is searched. The result is:
+    (tables, "") when tables were found, ([], "no tables") when the search found none, and (None, note) when the search
+    stopped at its time limit or failed. It runs to the end (or its limit) before it returns, inside the page's document,
+    and it never raises."""
+    tables, note = budgeted(lambda: _tables(page, transform), budget_s)
+    if note:
+        return None, note
+    return tables, "" if tables else NO_TABLES_NOTE
+
+
 def _page_tables(read: PageRead, transform: fitz.Matrix) -> tuple[list | None, str]:
     """The page's tables when no render process found them: searched here within the time budget, on the page this
     process holds. A page read from a render process reports its own tables (or why it has none)."""
     if read.source is None:
         return None, "tables skipped: not read"
-    return budgeted(lambda: _tables(read.source, transform), settings.table_time_budget_s)
+    return page_tables(read.source, transform, settings.table_time_budget_s)
 
 
 def extract_page_context(page: "fitz.Page | PageRead", sheet: Sheet, *, ocr_words: list[dict] | None = None,
@@ -537,9 +549,9 @@ def extract_page_context(page: "fitz.Page | PageRead", sheet: Sheet, *, ocr_word
     zoom = fitz.Matrix(sheet.dpi / 72, sheet.dpi / 72)
     transform = read.rotation_matrix * zoom
     if tables is not None:
-        read.tables, read.table_note = tables, ""
+        read.tables, read.table_note = tables, ("" if tables else NO_TABLES_NOTE)
     pdf_lines = _join_stacked_fractions(read, _pdf_lines(read, transform), transform)
-    status, error = "ready", None
+    status, error = PAGE_OK, None
     if _needs_ocr(read, pdf_lines, sheet):
         try:
             if ocr_words is None and allow_ocr and ocr_enabled():
@@ -550,7 +562,7 @@ def extract_page_context(page: "fitz.Page | PageRead", sheet: Sheet, *, ocr_word
             log.exception("Context OCR failed for sheet %s", sheet.id)
             error = "OCR failed. Retry context indexing to extract image text."
         if not ocr_words:
-            status, error = "needs_ocr", error or "No readable OCR text was available for this page."
+            status, error = PAGE_NEEDS_OCR, error or "No readable OCR text was available for this page."
 
     ocr_lines = _ocr_lines(ocr_words or [], pdf_lines)
     texts = [*pdf_lines, *ocr_lines]
@@ -603,9 +615,9 @@ def extract_page_context(page: "fitz.Page | PageRead", sheet: Sheet, *, ocr_word
         if content:
             entities.append({"kind": "pdf_annotation", "value": content, "box": _box(fitz.Rect(annotation["rect"]), transform),
                              "metadata": {"pdf_xref": annotation["xref"], "type": annotation["type"]}})
-    if not texts:
-        # A page with no text at all is recorded as such (text_source is None), never dropped.
-        error = error or "No text on this page: no text layer and no OCR text."
+    if not texts and status == PAGE_OK:
+        # A page with no text at all is saved as such (text_source is None), never dropped.
+        status, error = PAGE_NO_TEXT, "No text on this page: no text layer and no OCR text."
 
     source = "pdf_and_ocr" if pdf_lines and ocr_lines else "pdf" if pdf_lines else "ocr" if ocr_lines else None
     table_note = read.table_note

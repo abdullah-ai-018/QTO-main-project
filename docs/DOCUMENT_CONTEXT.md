@@ -24,8 +24,11 @@ Each page is read once, and every stage uses that read (`pdf_processing.PageRead
   blocks, words, pictures, drawing-stream size, links, annotations, the page label and whether it has vector drawings.
   The read travels back to the upload as JSON.
 - The same process finds the page's ruled tables, within `TABLE_TIME_BUDGET_S` (`table_time_budget_s`, default 20 s).
-  Tables are searched on every page. A search that runs past its budget stops itself, the page keeps its text, and its
-  context records `tables skipped: time limit` in `metadata.tables.note`. The note is never silent.
+  Tables are searched on every page, inside the page's own document: the search has finished (or stopped) before the
+  document is closed, so no search ever touches a closed page. A page with no ruled tables records `tables: no tables`
+  in `metadata.tables.note` as soon as the search returns. A search that runs past its budget stops itself, the page
+  keeps its text, and its context records `tables skipped: time limit`. A search that fails records
+  `tables skipped: search failed`. The note is never silent and a table search never fails a page.
 - The upload collects every page's read before it writes the set-wide title context (repeated title block text, the
   drawing list). Then it saves each page's context from the read. A page no render process read is read once in the
   upload, and its tables are searched within the same budget.
@@ -33,9 +36,36 @@ Each page is read once, and every stage uses that read (`pdf_processing.PageRead
   (WALL, TYPE, PARTITION, FLOOR, ...) after one constant shift is shifted back, and a font with only callouts (2A, 3B) is
   decoded when its codes are mostly outside the printable range. The decoded fonts are listed in `metadata.fonts_decoded`.
 
-Each PDF page has one context row, whatever happens to it. A page that cannot be read is saved with `status = failed`
-and the reason in `error`. A page with no text is saved with `text_source` empty and `error` "No text on this page", so
-it is accounted for and not dropped. `GET /files/{id}/document-context` lists the status of every page.
+Each PDF page has one context row, whatever happens to it. Its `status` is one of:
+
+| Status | Meaning |
+|---|---|
+| `ok` | The page's text, tables (when found), title block, scale and entities are saved. |
+| `needs_ocr` | The page has no text layer, or its text layer is not all there. Its OCR is queued or was not readable; `error` says which. |
+| `no_text` | The page has no text at all (no text layer, no OCR text). Its `text_source` is empty and `error` says so. |
+| `failed` | The page could not be saved. Its `error` gives the reason and the retry button saves it again. |
+
+A page with no text is never dropped. `GET /files/{id}/document-context` lists the status of every page.
+
+## Processing gate
+
+A PDF is ready to open only when its processing is done. `processing_state` (`services/documents/pdf_processing.py`)
+computes the gate from the saved records; nothing is stored separately, so it cannot go stale. Its steps:
+
+| Key | Done when | Message while not done |
+|---|---|---|
+| `render` | The PDF is `ready` and every page has a sheet | Rendering pages: n of m |
+| `page_text` | Every page's context row has status `ok`, `needs_ocr` or `no_text` | Saving page text: n of m (failed: names the pages) |
+| `title_block` | No sheet is waiting for its title block corner to be read | Reading sheet numbers and titles: n left |
+| `classify` | Every page has its page classification | Classifying pages: n of m |
+| `ocr` | No scanned page is waiting for OCR (pending count 0) | Reading scanned pages with OCR: n left |
+
+Each step is `done`, `running` or `failed`. `processing_done` is true only when all five are done. The file list
+(`GET /projects/{id}/files`) carries `processing_done` and `processing_steps` on each PDF, and
+`GET /projects/{id}/processing` gives the project's gate with each PDF's steps and the step it is blocked on. While the
+gate is closed, `GET /sheets/{id}`, `GET /sheets/{id}/image`, `POST /sheets/{id}/wall-runs` and
+`POST /sheets/{id}/wall-workflow` answer 409 with `Processing is not finished yet: <step message>`. OCR runs only on a page
+with no text layer; a page that has text is never sent to OCR.
 
 ## Rendering and retries
 
@@ -69,5 +99,5 @@ Floor plans print no heights, so the section sheets they point at are read (`ext
 (level marks such as 1ST FL.), `floor_height` (the floor-to-floor dimension between two marks), `clear_height` (a
 vertical dimension drawn inside the building between two marks, with the room name beside it), `floor_dimension`
 (other tall dimensions near the marks) and `ceiling_height` (a ceiling or "A.F.F." note, joined with the line
-before it). The chatbot groups them into floor, deck and ceiling heights. `EXTRACTOR_VERSION` (now 10) is raised
+before it). The chatbot groups them into floor, deck and ceiling heights. `EXTRACTOR_VERSION` (now 11) is raised
 whenever extraction learns something new, and older saved pages are indexed again.

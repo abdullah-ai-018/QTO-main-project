@@ -23,6 +23,13 @@ from app.services.context.models import (
 )
 
 
+# A page's context status. Every PDF page has one row, and each row is one of these three once it is saved: the page's text,
+# tables, title block, scale and entities are all there ("ok"), its text is not all there and OCR still has to read or
+# has not read it ("needs_ocr"), or it has no text at all ("no_text"). "failed" is a page that could not be saved.
+PAGE_OK, PAGE_NEEDS_OCR, PAGE_NO_TEXT, PAGE_FAILED = "ok", "needs_ocr", "no_text", "failed"
+PAGE_FINAL = (PAGE_OK, PAGE_NEEDS_OCR, PAGE_NO_TEXT)
+
+
 def _clean(value):
     """PostgreSQL text and JSONB reject the null character found in some PDF exports."""
     if isinstance(value, str):
@@ -157,7 +164,7 @@ def save_page_context(db: Session, *, document_id: str, page_id: str, page_numbe
                       sheet_number: str, title: str, width: int, height: int, dpi: float,
                       image_path: str | None = None, thumbnail_path: str | None = None,
                       scale: dict | None = None, text_source: str | None = None, texts=(),
-                      categories=(), entities=(), references=(), status: str = "ready",
+                      categories=(), entities=(), references=(), status: str = PAGE_OK,
                       error: str | None = None, metadata: dict | None = None) -> None:
     """Replace one page's extracted rows and resolve its links within one caller-owned transaction."""
     if db.scalar(select(ContextDocument.id).where(ContextDocument.id == document_id).with_for_update()) is None:
@@ -284,17 +291,21 @@ def document_summaries(db: Session, document_ids) -> list[dict]:
         return []
     counts = select(
         ContextPage.document_id.label("document_id"), func.count(ContextPage.id).label("saved"),
-        func.sum(case((ContextPage.status == "ready", 1), else_=0)).label("ready"),
-        func.sum(case((ContextPage.status == "needs_ocr", 1), else_=0)).label("needs_ocr"),
-        func.sum(case((ContextPage.status == "failed", 1), else_=0)).label("failed"),
+        func.sum(case((ContextPage.status == PAGE_OK, 1), else_=0)).label("ready"),
+        func.sum(case((ContextPage.status == PAGE_NEEDS_OCR, 1), else_=0)).label("needs_ocr"),
+        func.sum(case((ContextPage.status == PAGE_NO_TEXT, 1), else_=0)).label("no_text"),
+        func.sum(case((ContextPage.status == PAGE_FAILED, 1), else_=0)).label("failed"),
     ).where(ContextPage.document_id.in_(ids)).group_by(ContextPage.document_id).subquery()
-    rows = db.execute(select(ContextDocument, counts.c.saved, counts.c.ready, counts.c.needs_ocr, counts.c.failed)
+    rows = db.execute(select(ContextDocument, counts.c.saved, counts.c.ready, counts.c.needs_ocr, counts.c.failed,
+                             counts.c.no_text)
                       .outerjoin(counts, counts.c.document_id == ContextDocument.id).where(ContextDocument.id.in_(ids)))
     by_id = {}
-    for document, saved, ready, needs_ocr, failed in rows:
+    for document, saved, ready, needs_ocr, failed, no_text in rows:
         status = "indexing"
         if saved and saved >= document.page_count:
-            status = "failed" if saved == failed else "ready" if saved == ready else "partial"
+            # "ready": every saved page is final (its text is saved, or it has none); "partial": some still need OCR.
+            complete = (ready or 0) + (no_text or 0)
+            status = "failed" if saved == failed else "ready" if complete == saved else "partial"
         by_id[document.id] = {
             "id": document.id, "document_id": document.id, "project_id": document.project_id, "filename": document.filename,
             "page_count": document.page_count, "saved_pages": saved or 0, "ready_pages": ready or 0,

@@ -10,6 +10,7 @@ from app.core.config import settings
 from app.core.context_db import ContextSessionLocal, init_context_database
 from app.core.db import SessionLocal
 from app.models import ContextDeletion, PlanFile, Sheet, WallPage
+from app.services.context.store import PAGE_FINAL, PAGE_NEEDS_OCR, PAGE_NO_TEXT, PAGE_OK
 
 log = logging.getLogger(__name__)
 
@@ -57,7 +58,7 @@ def _index_pages(source, context, plan, retry_incomplete: bool) -> None:
     statuses = store.page_statuses(context, file_id)
     stale = store.stale_pages(context, file_id, EXTRACTOR_VERSION) if retry_incomplete else set()
     if (len(statuses) >= plan.page_count and not stale
-            and (not retry_incomplete or all(value == "ready" for value in statuses.values()))):
+            and (not retry_incomplete or all(value in (PAGE_OK, PAGE_NO_TEXT) for value in statuses.values()))):
         return
     sheets = {}
     for sheet in source.query(Sheet).filter_by(file_id=file_id).order_by(Sheet.page_index, Sheet.created_at, Sheet.id):
@@ -88,7 +89,9 @@ def _index_pages(source, context, plan, retry_incomplete: bool) -> None:
             ocr_planned = {row.sheet_id for row in source.query(WallPage).join(Sheet, Sheet.id == WallPage.sheet_id)
                            .filter(Sheet.file_id == file_id) if row.ocr}
             for page_index, sheet in sheets.items():
-                if statuses[sheet.id] not in ("ready", "ocr_pending"):  # a page waiting for its queued OCR keeps that state
+                waiting_ocr = statuses[sheet.id] == PAGE_NEEDS_OCR and sheet.id in ocr_planned
+                if statuses[sheet.id] not in PAGE_FINAL or (statuses[sheet.id] == PAGE_NEEDS_OCR and not waiting_ocr):
+                    # a page waiting for its queued OCR keeps that state; any other page not final is read again here
                     if _index_sheet(source, context, file_id, pdf[page_index], sheet,
                                     allow_ocr=sheet.id not in ocr_planned) is None:
                         return

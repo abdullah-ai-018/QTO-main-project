@@ -16,16 +16,8 @@ import sys
 import fitz
 
 from app.core.config import settings
-from app.services.context.extract import _tables
-from app.services.documents.pdf_processing import PageRead, _render, budgeted
-
-
-def _page_tables(path: str, index: int, dpi: float) -> list:
-    """The page's tables in rendered-image pixels, exactly as extract_page_context would find them. Opens its own copy of
-    the document, so it can run in a thread of its own while this process keeps reading pages."""
-    with fitz.open(path) as doc:
-        page = doc[index]
-        return _tables(page, page.rotation_matrix * fitz.Matrix(dpi / 72, dpi / 72))
+from app.services.context.extract import page_tables
+from app.services.documents.pdf_processing import PageRead, _render
 
 
 def main(path: str, jobs: list[dict]) -> None:
@@ -38,8 +30,9 @@ def main(path: str, jobs: list[dict]) -> None:
                 report = {"index": job["index"], "w": width, "h": height, "dpi": dpi, "read": read.to_json()}
             except Exception:  # noqa: BLE001 - the caller renders (or reads) the pages left out
                 continue
-            if job.get("tables"):
-                tables, note = budgeted(lambda: _page_tables(path, job["index"], dpi), settings.table_time_budget_s)
+            if job.get("tables"):  # searched inside this document, before it closes: the page is never used after that
+                transform = page.rotation_matrix * fitz.Matrix(dpi / 72, dpi / 72)
+                tables, note = page_tables(page, transform, settings.table_time_budget_s)
                 report["tables"], report["table_note"] = tables, note
             try:
                 line = json.dumps(report)

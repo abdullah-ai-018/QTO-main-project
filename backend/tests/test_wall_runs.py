@@ -3,6 +3,15 @@
 from types import SimpleNamespace
 
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _sheets_are_processed(monkeypatch):
+    """These tests are about walls: each PDF counts as fully processed here (the processing gate has its own tests)."""
+    from app.services.documents import pdf_processing
+
+    monkeypatch.setattr(pdf_processing, "processing_state",
+                        lambda db, plan: {"processing_done": True, "steps": [], "blocking": ""})
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine

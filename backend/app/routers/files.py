@@ -13,7 +13,7 @@ from app.core.deps import get_file, get_project
 from app.models import PlanFile, User, uid
 from app.schemas import PlanFileOut
 from app.services.documents import ocr_fallback, revisions
-from app.services.documents.pdf_processing import check_pdf
+from app.services.documents.pdf_processing import check_pdf, processing_state
 from app.worker import index_document_context_task, process_file_task
 
 router = APIRouter(tags=["files"])
@@ -102,6 +102,7 @@ async def upload_file(project_id: str, file: UploadFile, replaces: str | None = 
         db.refresh(seen)
         seen.restored = "restored" if was_hidden else "already_here"
         seen.restored_walls = walls
+        _set_processing(db, [seen])
         return seen
 
     # The copy this upload replaces (same content, same name, or the PDF picked for "Replace PDF") is archived by the
@@ -114,6 +115,14 @@ async def upload_file(project_id: str, file: UploadFile, replaces: str | None = 
     return f
 
 
+def _set_processing(db: Session, files: list[PlanFile]) -> None:
+    """Each file's processing gate (processing_done and its steps), for the status the client shows."""
+    for f in files:
+        state = processing_state(db, f)
+        f.processing_done = state["processing_done"]
+        f.processing_steps = state["steps"]
+
+
 @router.get("/projects/{project_id}/files", response_model=list[PlanFileOut])
 def list_files(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     get_project(db, project_id, user)
@@ -122,7 +131,23 @@ def list_files(project_id: str, db: Session = Depends(get_db), user: User = Depe
     waiting = ocr_fallback.waiting_counts(db, [f.id for f in files])
     for f in files:
         f.ocr_pending = waiting.get(f.id, 0)
+    _set_processing(db, files)
     return files
+
+
+@router.get("/projects/{project_id}/processing")
+def project_processing(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """The project's processing gate: processing_done is true only when every PDF of the project is done (no PDF means
+    nothing to wait for). Each PDF has its steps (done, running or failed) and a message for the progress popup."""
+    get_project(db, project_id, user)
+    files = (db.query(PlanFile).filter(PlanFile.project_id == project_id, PlanFile.archived_at.is_(None))
+             .order_by(PlanFile.created_at).all())
+    states = [(f, processing_state(db, f)) for f in files]
+    return {
+        "processing_done": all(state["processing_done"] for _, state in states),
+        "files": [{"file_id": f.id, "filename": f.filename, "processing_done": state["processing_done"],
+                   "steps": state["steps"], "blocking": state["blocking"]} for f, state in states],
+    }
 
 
 @router.post("/files/{file_id}/document-context/retry", status_code=202)

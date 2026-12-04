@@ -15,6 +15,7 @@ from app.models import Classification, TakeoffItem, User
 from app.schemas import ClassificationOut, ItemOut, Point, WallHeightsIn, WallPartIn
 from app.services.ai import wall_workflow
 from app.services.ai.wall_pipeline_providers import tag_key
+from app.services.documents.pdf_processing import require_processed
 from app.services.takeoff import wall_runs
 from app.services.takeoff.materials import build_of
 from app.services.takeoff.geometry import compute_quantity, validate_points
@@ -109,6 +110,7 @@ def wall_takeoff(sheet_id: str, db: Session = Depends(get_db), user: User = Depe
 def create_wall_run(sheet_id: str, body: WallRunIn, db: Session = Depends(get_db), user: User = Depends(require_editor)):
     sheet = get_sheet(db, sheet_id, user)
     project = get_project(db, sheet.project_id, user)
+    require_processed(db, sheet)  # 409 until the PDF's processing is done
     if not sheet.pixels_per_foot or not sheet.scale_verified:
         raise HTTPException(409, "Verify this floor plan's scale first.")
     height = body.height_ft or sheet.wall_height_ft or (
