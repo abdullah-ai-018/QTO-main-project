@@ -930,6 +930,43 @@ def floor_height_list(db: Session, context: Session, project_id: str, sheet: She
     return {"floor": sorted(floor), "heights": heights[:60], "floor_from": floor_from, "note": " ".join(notes)}
 
 
+def floor_height_options(db: Session, context: Session, project_id: str, question: str) -> list[dict]:
+    """Every height the saved context prints for the floor the question names (all project pages, no model call):
+    floor to floor, floor to deck, floor to ceiling, named heights, worked-out heights and ceiling notes. Each value is
+    listed once with every sheet and page that prints it. Dimensions that cannot be a storey or wall height are left
+    out by document_options, the same as the floor list of a sheet."""
+    plans = [plan.id for plan in _plans(db, project_id)]
+    floors = _floor_key(question)
+    if not plans or not floors:
+        return []
+    options, _ = document_options(context, plans)
+    _name_clear_heights(options)
+    merged: dict[tuple, dict] = {}
+    for option in options:
+        value = _feet(option["value"])
+        if value is None or not 6 <= value <= 60:
+            continue
+        named = _floor_key(option["from"]) | (_floor_key(option["line"]) if option["kind"] == "labeled" else set())
+        if option["kind"] == "ceiling_note":
+            named = _floor_key(option["line"])  # a note is not tied to one floor unless it names one
+            if named and not named & floors:
+                continue
+        elif not named & floors:
+            continue  # printed for another floor, or a level mark that names no floor
+        group = option.get("role") if option["kind"] == "clear_height" else option["kind"]
+        room = (option.get("room") or "").title()
+        key = (group, _fold(option["value"]), option["from"], option["to"], room, option.get("label", ""))
+        entry = merged.setdefault(key, {
+            "group": group, "group_label": dict(HEIGHT_GROUPS)[group], "value": option["value"],
+            "feet": round(value, 4), "from": option["from"], "to": option["to"], "room": room,
+            "line": _one_line(option.get("line") or "", 160), "sources": []})
+        source = {"sheet": option["sheet"], "page": option["page"]}
+        if source not in entry["sources"]:
+            entry["sources"].append(source)
+    order = {name: n for n, (name, _) in enumerate(HEIGHT_GROUPS)}
+    return sorted(merged.values(), key=lambda h: (order[h["group"]], -len(h["sources"]), -h["feet"]))
+
+
 def verification_note(question: str, evidence: list[dict]) -> str:
     """When the drawings give more than one height for the question, list them all and ask the user to check.
 

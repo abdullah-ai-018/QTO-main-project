@@ -1,6 +1,7 @@
 import { ApiError, api } from "@/lib/api";
 import type {
-  AssistantCitation, AssistantHistoryTurn, AssistantMessage, AssistantReply, AssistantStart, AssistantStatus,
+  AssistantCitation, AssistantHeightOption, AssistantHistoryTurn, AssistantMeasureAction, AssistantMessage,
+  AssistantReply, AssistantStart, AssistantStatus,
 } from "@/lib/types";
 
 export const ASSISTANT_NAME = "QTO Assistant";
@@ -94,6 +95,39 @@ function citations(value: unknown): AssistantCitation[] {
   });
 }
 
+const HEIGHT_SOURCES = ["legend", "section", "traced", "drawing"];
+const HEIGHT_METHODS = ["printed", "computed", "measured", "traced"];
+
+/** Height chips: only entries with a real number, a label and a known source survive. */
+function heightOptions(value: unknown): AssistantHeightOption[] {
+  if (!Array.isArray(value)) return [];
+  const out: AssistantHeightOption[] = [];
+  for (const item of value.slice(0, 40)) {
+    const o = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+    const feet = typeof o.height_ft === "number" && Number.isFinite(o.height_ft) ? o.height_ft : null;
+    if (feet === null || typeof o.label !== "string" || !HEIGHT_SOURCES.includes(o.source as string)) continue;
+    out.push({
+      label: o.label.slice(0, 200),
+      height_ft: feet,
+      source: o.source as AssistantHeightOption["source"],
+      sheet: typeof o.sheet === "string" && o.sheet ? o.sheet : null,
+      page: typeof o.page === "number" ? o.page : null,
+      method: HEIGHT_METHODS.includes(o.method as string) ? (o.method as AssistantHeightOption["method"]) : "printed",
+      tag: typeof o.tag === "string" ? o.tag : "",
+      note: typeof o.note === "string" ? o.note.slice(0, 300) : "",
+    });
+  }
+  return out;
+}
+
+/** The measure button: only a wall type and the sheet to measure from; traced run ids are kept for the save. */
+function measureAction(value: unknown): AssistantMeasureAction | null {
+  const m = (value && typeof value === "object" ? value : null) as Record<string, unknown> | null;
+  if (!m || typeof m.tag !== "string" || !m.tag) return null;
+  const ids = Array.isArray(m.item_ids) ? m.item_ids.filter((id): id is string => typeof id === "string").slice(0, 50) : [];
+  return { tag: m.tag.slice(0, 30), sheet_id: typeof m.sheet_id === "string" ? m.sheet_id : null, item_ids: ids };
+}
+
 /** The server shape is trusted only after it is checked here, so a malformed reply cannot break the panel. */
 export function normalizeReply(raw: unknown): AssistantReply {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
@@ -106,6 +140,8 @@ export function normalizeReply(raw: unknown): AssistantReply {
     status: answer ? status : "unavailable",
     citations: citations(r.citations),
     suggestions: textList(r.suggestions, 3),
+    heightOptions: heightOptions(r.height_options),
+    measure: measureAction(r.measure_action),
   };
 }
 

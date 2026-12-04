@@ -365,14 +365,37 @@ def answer(db, context, project_id: str, user, message: str, sheet_id: str | Non
     """Answer one question; the model calls it took are booked as one ai_runs row (kind "assistant")."""
     spend: list[dict] = []
     token = _SPEND.set(spend)
+    extras: dict = {}
     try:
-        return _answer(db, context, project_id, user, message, sheet_id, history)
+        result = _answer(db, context, project_id, user, message, sheet_id, history, extras)
     finally:
         _SPEND.reset(token)
         _record_spend(db, project_id, user, spend)
+    split = extras.pop("split_text", None)
+    if split and split not in result["answer"]:  # a saved split height is always in the answer, whatever the model wrote
+        result = {**result, "answer": f"{result['answer']}\n\n{split}"}
+    return {**result, **extras}
 
 
-def _answer(db, context, project_id: str, user, message: str, sheet_id: str | None, history) -> dict:
+def _heights(db, context, project_id: str, user, question: str, tags: list[str], sheet_id: str | None,
+             extras: dict) -> str | None:
+    """The chips, the measure action and the split sentence for this question, copied from the saved context. Never
+    lets a height failure stop the answer."""
+    from app.services.ai import assistant_traced
+
+    try:
+        block = assistant_traced.height_block(db, context, project_id, question, tags, sheet_id=sheet_id,
+                                              editor=getattr(user, "role", None) != "viewer")
+    except Exception as exc:  # noqa: BLE001 - the heights are extra; the answer must go on without them
+        log.warning("Assistant heights failed (%s)", type(exc).__name__)
+        return None
+    extras["height_options"] = block["height_options"]
+    extras["measure_action"] = block["measure_action"]
+    extras["split_text"] = block["split_text"]
+    return block["split_text"]
+
+
+def _answer(db, context, project_id: str, user, message: str, sheet_id: str | None, history, extras: dict) -> dict:
     limit = int(_setting("assistant_max_question_chars", 600))
     question = re.sub(r"\s+", " ", str(message or "")).strip()[:limit]
     if not question:
@@ -395,6 +418,7 @@ def _answer(db, context, project_id: str, user, message: str, sheet_id: str | No
         return _reply(guard.OTHER_TRADE, "other_trade", suggestions=_suggestions(db, context, project_id, sheet_id))
     if plan["intent"] == "out_of_scope":
         return _reply(guard.NO_ANSWER, "out_of_scope", suggestions=_suggestions(db, context, project_id, sheet_id))
+    split = _heights(db, context, project_id, user, plan["corrected_question"], plan["tags"], sheet.get("sheet_id"), extras)
 
     evidence = retrieval.gather_evidence(
         db, context, project_id, sheet_id=sheet.get("sheet_id"), terms=_search_terms(plan), tags=plan["tags"],
@@ -413,6 +437,13 @@ def _answer(db, context, project_id: str, user, message: str, sheet_id: str | No
             "Why: a wall is counted only after the estimator traces it on a floor plan with the Wall tool.\n"
             "Next: trace the wall on its floor plan, then ask again.", "answered",
             suggestions=_suggestions(db, context, project_id, sheet_id, question))
+    if split and _HEIGHT_QUESTION.search(plan["corrected_question"]):
+        # A traced wall type with a saved split is answered with the split itself, so the model cannot give one height.
+        text = (f"**{split}**\nWhere: the walls the estimator traced in this app, not the PDF.\n"
+                "Why: each part of a traced wall keeps the height the estimator gave that part.")
+        legend = _legend_note(plan["tags"], evidence)
+        return _reply(f"{text}\n\n{legend}" if legend else text, "answered",
+                      suggestions=_suggestions(db, context, project_id, sheet_id, question))
     # A question about one wall type is answered about that wall (its own height and where it goes), not with the floor's list.
     note = "" if plan["tags"] else _verification_note(retrieval, plan["corrected_question"], evidence)
     try:

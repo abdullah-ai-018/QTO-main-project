@@ -2,6 +2,7 @@
 
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import AssistantHeights from "@/components/assistant/AssistantHeights";
 import RichText from "@/components/assistant/RichText";
 import Icon from "@/components/layout/Icon";
 import {
@@ -118,6 +119,7 @@ function Bubble({ m, last, busy, onPick, onOpen, onRetry }: {
             <button type="button" className="qa-retry" onClick={() => onRetry(m)}>Try again</button>
           )}
         </div>
+        <AssistantHeights options={m.heightOptions || []} measure={m.measure || null} />
         {!!m.citations?.length && (
           <div className="qa-cites" aria-label="Sources">
             {m.citations.map((c, i) => <Citation key={`${c.label}-${i}`} c={c} onOpen={onOpen} />)}
@@ -261,6 +263,7 @@ export default function QtoAssistant() {
       setMessages((prev) => [...prev, {
         id: messageId(), role: "assistant", content: reply.answer, status: reply.status,
         citations: reply.citations, suggestions: reply.suggestions,
+        heightOptions: reply.heightOptions, measure: reply.measure ?? null,
       }]);
     } catch (error) {
       if (token !== requestRef.current) return;
