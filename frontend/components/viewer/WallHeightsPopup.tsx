@@ -1,7 +1,9 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import Icon from "@/components/layout/Icon";
 import { parseFeet } from "@/lib/geometry";
+import { usePopup } from "@/lib/popup";
 import type { WallPart } from "@/lib/types";
 import { SectionChips, useSectionHeights, variantHeight } from "./SectionHeights";
 import { groupHeights, heightOf, isHeight, useFloorHeights, type WallHeight } from "./TagPicker";
@@ -47,6 +49,7 @@ function startRows(parts: WallPart[], length: number, current: WallHeight | null
  * the wall picker, or are typed.
  */
 export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, parts, current, onSave, onClear, onCancel }: Props) {
+  const box = usePopup<HTMLDivElement>(onCancel); // Escape or the X closes it; nothing is saved
   const floorHeights = useFloorHeights(sheetId);
   const groups = useMemo(() => groupHeights(floorHeights), [floorHeights]);
   const section = useSectionHeights(sheetId, tag);
@@ -97,8 +100,10 @@ export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, parts,
   }
 
   return (
-    <div className="tp wh" role="dialog" aria-label={`Split wall ${tag} into heights`} tabIndex={-1} data-modal
-      onKeyDown={(e) => { if (e.key === "Escape") onCancel(); }}>
+    <div ref={box} className="tp wh" role="dialog" aria-label={`Split wall ${tag} into heights`} tabIndex={-1} data-modal>
+      <button type="button" className="ghost icon small popup-x" onClick={onCancel} aria-label="Close without saving" title="Close without saving (Esc)">
+        <Icon name="close" size={14} />
+      </button>
       <div className="tp-head">
         <strong><span className="swatch" style={{ background: color, marginRight: 6 }} />{tag} wall: split into heights</strong>
         <span className="xs muted">{lengthFt.toFixed(1)} ft long</span>
@@ -129,6 +134,9 @@ export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, parts,
       <div className="tp-sec">
         <span className="xs muted">Height of part {active + 1}</span>
         {floorHeights === null ? <p className="xs muted" style={{ margin: 0 }}>Reading the heights of this floor…</p> : null}
+        {floorHeights !== null && groups.length === 0 ? (
+          <p className="xs muted" style={{ margin: 0 }}>No height is printed for this floor. Type it below.</p>
+        ) : null}
         {groups.map((g) => (
           <div key={g.key} className="tp-hgroup">
             <span className="tp-hname">{g.label}</span>
@@ -153,6 +161,7 @@ export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, parts,
           <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={`Or type it, for example 4' or 10'-6"`} aria-label="Part height typed"
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); const f = parseFeet(typed); if (f) { setHeight(active, { feet: f, label: `Typed: ${typed.trim()}` }); setTyped(""); } } }} />
           <button type="button" className="small" disabled={!typed.trim() || parseFeet(typed) === null}
+            title={typed.trim() && parseFeet(typed) === null ? `Type a height like 10'-0" or 10.5` : "Type a height first"}
             onClick={() => { const f = parseFeet(typed); if (f) { setHeight(active, { feet: f, label: `Typed: ${typed.trim()}` }); setTyped(""); } }}>Use</button>
         </div>
       </div>

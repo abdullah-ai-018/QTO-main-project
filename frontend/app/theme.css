@@ -110,13 +110,10 @@
 
 /* Buttons: yellow with black text. */
 :root[data-theme="dark"] button.primary,
-:root[data-theme="dark"] .btn.primary,
 :root[data-theme="dark"] .pj-page button.primary,
 :root[data-theme="dark"] .qa-send { background: #d4a017; border-color: #d4a017; color: #000; }
 :root[data-theme="dark"] button.primary:hover:not(:disabled) { background: #f2c230; border-color: #f2c230; }
 :root[data-theme="dark"] .seg button.active, :root[data-theme="dark"] .pj-page .seg button.active { background: #d4a017; color: #000; }
-:root[data-theme="dark"] .dl-btn { background: #d4a017; color: #000; }
-:root[data-theme="dark"] .dl-btn:hover:not(:disabled) { background: #f2c230; }
 
 /* Surfaces that were plain white. */
 :root[data-theme="dark"] input, :root[data-theme="dark"] select, :root[data-theme="dark"] textarea {
@@ -126,7 +123,7 @@
 :root[data-theme="dark"] .gallery, :root[data-theme="dark"] .gallery-grid a, :root[data-theme="dark"] .side,
 :root[data-theme="dark"] .side-head, :root[data-theme="dark"] .statusbar, :root[data-theme="dark"] .cm,
 :root[data-theme="dark"] .po-card, :root[data-theme="dark"] .tk-pill, :root[data-theme="dark"] .panel,
-:root[data-theme="dark"] .tp, :root[data-theme="dark"] .dl-pop { background: var(--surface); color: var(--ink); border-color: var(--rule); }
+:root[data-theme="dark"] .tp { background: var(--surface); color: var(--ink); border-color: var(--rule); }
 :root[data-theme="dark"] .pj-card:hover, :root[data-theme="dark"] .pj-proj .sheet-card:hover,
 :root[data-theme="dark"] .gallery-grid a:hover { border-color: #d4a017; box-shadow: 0 8px 20px rgba(0, 0, 0, .6); background: #1b1b1b; }
 :root[data-theme="dark"] .pj-proj .thumb, :root[data-theme="dark"] .strip img { background: #f4f4f2; }
@@ -134,7 +131,7 @@
 :root[data-theme="dark"] .list tr.link:hover td, :root[data-theme="dark"] .edit-table tbody tr:hover td,
 :root[data-theme="dark"] .qty-table tbody tr:hover td { background: #1b1b1b; }
 :root[data-theme="dark"] .side-head, :root[data-theme="dark"] .pj-name, :root[data-theme="dark"] .tk-folder-name,
-:root[data-theme="dark"] .tk-folder-ic, :root[data-theme="dark"] .dl-pop b { color: #f2c230; }
+:root[data-theme="dark"] .tk-folder-ic { color: #f2c230; }
 :root[data-theme="dark"] .tk-folder-head { background: #1e1e1e; }
 :root[data-theme="dark"] .tk-rows { border-left-color: #2c2c2c; }
 :root[data-theme="dark"] .tk-total { background: #1e1e1e; }

@@ -20,10 +20,10 @@ import WallHeightsPopup from "@/components/viewer/WallHeightsPopup";
 import { SplitHeightsContext } from "@/components/viewer/TakeoffPanel";
 import MaterialsPopup from "@/components/viewer/MaterialsPopup";
 import WallBuildPopup, { type BuildSave } from "@/components/viewer/WallBuildPopup";
-import { needsWallReview } from "@/components/viewer/WallReview";
 import { api, API_URL, useAuthedImage, useRequireAuth } from "@/lib/api";
 import { formatQty, parseFeet, polylineLength, SCALE_PRESETS } from "@/lib/geometry";
 import { keysBelongToPopup } from "@/lib/keyboard";
+import { usePopup } from "@/lib/popup";
 import type { Classification, Kind, Point, Sheet, SheetMarkup, TakeoffItem, WallBuildReply, WallPart, WallReviewAction, WallRunReply, WallTakeoff, WallWorkflow, WorkflowWall } from "@/lib/types";
 
 const Viewer = dynamic(() => import("@/components/viewer/Viewer"), {
@@ -1185,8 +1185,10 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             onChange={(e) => setQuery(e.target.value)} />
         </form>
         <div className="vt-undo" role="group" aria-label="Undo and redo">
-          <button className="tool" disabled={!undoStack.current.length} onClick={() => step("undo")} title="Undo (Ctrl+Z)" aria-label="Undo"><Icon name="undo" size={17} /></button>
-          <button className="tool" disabled={!redoStack.current.length} onClick={() => step("redo")} title="Redo (Ctrl+Shift+Z)" aria-label="Redo"><Icon name="redo" size={17} /></button>
+          <button className="tool" disabled={!undoStack.current.length} onClick={() => step("undo")}
+            title={undoStack.current.length ? "Undo (Ctrl+Z)" : "Nothing to undo"} aria-label="Undo"><Icon name="undo" size={17} /></button>
+          <button className="tool" disabled={!redoStack.current.length} onClick={() => step("redo")}
+            title={redoStack.current.length ? "Redo (Ctrl+Shift+Z)" : "Nothing to redo"} aria-label="Redo"><Icon name="redo" size={17} /></button>
         </div>
         <ThemeToggle className="vt-theme" />
       </div>
@@ -1400,29 +1402,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
 
         {notice && <div className="toast-info" role="status">{notice}</div>}
 
-        {helpOpen && (
-          <div className="po-backdrop" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" onClick={() => setHelpOpen(false)}>
-            <div className="po-card" style={{ textAlign: "left", justifyItems: "stretch" }} onClick={(e) => e.stopPropagation()}>
-              <h2>Tools and shortcuts</h2>
-              <ul className="help-list">
-                {ALL_TOOLS.map((t) => <li key={t.id}><kbd>{t.key.toUpperCase()}</kbd> <b>{t.label}</b> <span className="muted">{t.hint}</span></li>)}
-                <li><kbd>Ctrl+C</kbd> <kbd>Ctrl+V</kbd> <b>Copy and paste</b> <span className="muted">the selected wall or area, with its materials</span></li>
-                <li><kbd>Ctrl+D</kbd> <b>Duplicate</b></li>
-                <li><kbd>G</kbd> <b>Segment</b> <span className="muted">a measured line that is not a wall</span></li>
-                <li><kbd>U</kbd> <b>Markup pen</b> <kbd>Y</kbd> <b>Highlighter</b> <kbd>N</kbd> <b>Note</b> <span className="muted">drawn on the plan, kept with the plan</span></li>
-                <li><kbd>Del</kbd> <span className="muted">also deletes the selected markup</span></li>
-                <li><kbd>[</kbd> <kbd>]</kbd> <b>Smaller / bigger</b> <span className="muted">by 10%, about the middle of the selected wall or area</span></li>
-                <li><kbd>Del</kbd> <b>Delete</b> <kbd>Ctrl+Z</kbd> <b>Undo</b> <kbd>Ctrl+Shift+Z</kbd> <b>Redo</b></li>
-                <li><kbd>0</kbd> <b>Fit the sheet</b> <kbd>Space</kbd>+drag <b>move around</b> <kbd>Shift</kbd> <b>straight lines</b></li>
-                <li><kbd>+</kbd> <kbd>-</kbd> <b>Zoom in / out</b></li>
-                <li><kbd>O</kbd> <b>Straight lines on/off</b> <kbd>D</kbd> <b>Double trace the selected wall</b> <kbd>P</kbd> <b>Show or hide the panel</b></li>
-                <li><kbd>Enter</kbd> <b>After tracing a wall</b> <span className="muted">saves it as the wall type of the nearest tag, already chosen for you</span></li>
-                <li><b>Right-click</b> <span className="muted">a wall for materials, double trace, copy, resize; the empty sheet for fill floor and paste</span></li>
-              </ul>
-              <button className="primary" onClick={() => setHelpOpen(false)}>Close</button>
-            </div>
-          </div>
-        )}
+        {helpOpen && <ShortcutsDialog onClose={() => setHelpOpen(false)} />}
 
         {error && (
           <div className="toast-error" role="alert">
@@ -1493,26 +1473,54 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
 
 /** All the plans of the project as thumbnails: pick one to open it. */
 function Gallery({ sheets, currentId, projectId, onClose }: { sheets: Sheet[]; currentId: string; projectId: string; onClose: () => void }) {
-  const box = useRef<HTMLDivElement>(null);
+  const box = usePopup<HTMLDivElement>(onClose);
   useEffect(() => {
     const away = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
       if (!box.current?.contains(target) && !target?.closest?.(".toolrail")) onClose();
     };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("pointerdown", away);
-    window.addEventListener("keydown", esc);
-    return () => { window.removeEventListener("pointerdown", away); window.removeEventListener("keydown", esc); };
-  }, [onClose]);
+    return () => window.removeEventListener("pointerdown", away);
+  }, [onClose, box]);
   return (
-    <div className="gallery" ref={box} role="dialog" aria-label="All plans" data-modal>
+    <div className="gallery" ref={box} tabIndex={-1} role="dialog" aria-label="All plans" data-modal>
       <div className="gallery-head"><b>Plans</b><span>{sheets.length}</span>
-        <button type="button" className="side-min" onClick={onClose} aria-label="Close the gallery"><Icon name="close" size={15} /></button>
+        <button type="button" className="side-min" onClick={onClose} aria-label="Close the gallery" title="Close (Esc)"><Icon name="close" size={15} /></button>
       </div>
       <div className="gallery-grid">
         {sheets.map((s) => (
           <GalleryThumb key={s.id} sheet={s} on={s.id === currentId} href={`/projects/${projectId}/sheets/${s.id}`} onOpen={() => addTab(projectId, { sheetId: s.id, label: `${s.number} ${s.title || ""}`.trim() })} />
         ))}
+        {sheets.length === 0 && <p className="xs muted" style={{ gridColumn: "1 / -1", margin: 0 }}>This project has no plans yet.</p>}
+      </div>
+    </div>
+  );
+}
+
+/** The keys of the viewer, by tool and by action. Escape and the X close it. */
+function ShortcutsDialog({ onClose }: { onClose: () => void }) {
+  const box = usePopup<HTMLDivElement>(onClose);
+  return (
+    <div className="po-backdrop" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" onClick={onClose}>
+      <div ref={box} tabIndex={-1} className="po-card" style={{ textAlign: "left", justifyItems: "stretch" }} onClick={(e) => e.stopPropagation()}>
+        <button type="button" className="ghost icon small popup-x" onClick={onClose} aria-label="Close" title="Close (Esc)"><Icon name="close" size={14} /></button>
+        <h2>Tools and shortcuts</h2>
+        <ul className="help-list">
+          {ALL_TOOLS.map((t) => <li key={t.id}><kbd>{t.key.toUpperCase()}</kbd> <b>{t.label}</b> <span className="muted">{t.hint}</span></li>)}
+          <li><kbd>Ctrl+C</kbd> <kbd>Ctrl+V</kbd> <b>Copy and paste</b> <span className="muted">the selected wall or area, with its materials</span></li>
+          <li><kbd>Ctrl+D</kbd> <b>Duplicate</b></li>
+          <li><kbd>G</kbd> <b>Segment</b> <span className="muted">a measured line that is not a wall</span></li>
+          <li><kbd>U</kbd> <b>Markup pen</b> <kbd>Y</kbd> <b>Highlighter</b> <kbd>N</kbd> <b>Note</b> <span className="muted">drawn on the plan, kept with the plan</span></li>
+          <li><kbd>Del</kbd> <span className="muted">also deletes the selected markup</span></li>
+          <li><kbd>[</kbd> <kbd>]</kbd> <b>Smaller / bigger</b> <span className="muted">by 10%, about the middle of the selected wall or area</span></li>
+          <li><kbd>Del</kbd> <b>Delete</b> <kbd>Ctrl+Z</kbd> <b>Undo</b> <kbd>Ctrl+Shift+Z</kbd> <b>Redo</b></li>
+          <li><kbd>0</kbd> <b>Fit the sheet</b> <kbd>Space</kbd>+drag <b>move around</b> <kbd>Shift</kbd> <b>straight lines</b></li>
+          <li><kbd>+</kbd> <kbd>-</kbd> <b>Zoom in / out</b></li>
+          <li><kbd>O</kbd> <b>Straight lines on/off</b> <kbd>D</kbd> <b>Double trace the selected wall</b> <kbd>P</kbd> <b>Show or hide the panel</b></li>
+          <li><kbd>Enter</kbd> <b>After tracing a wall</b> <span className="muted">saves it as the wall type of the nearest tag, already chosen for you</span></li>
+          <li><b>Right-click</b> <span className="muted">a wall for materials, double trace, copy, resize; the empty sheet for fill floor and paste</span></li>
+        </ul>
+        <button className="primary" onClick={onClose}>Close</button>
       </div>
     </div>
   );
@@ -1528,6 +1536,12 @@ function GalleryThumb({ sheet, on, href, onOpen }: { sheet: Sheet; on: boolean; 
       <span className="lbl">{sheet.number}</span>
     </a>
   );
+}
+
+/** A wall the estimator should look at: no wall type, the model asked for a review, or its verification found a problem. */
+function needsWallReview(wall: WorkflowWall): boolean {
+  return wall.requires_review || !(wall.review_tag || wall.wall_type) || (!!wall.annotation && !wall.annotation.boundaries.length) ||
+    (!!wall.verification && (wall.verification.status === "needs_review" || wall.verification.issues.length > 0));
 }
 
 /** Distance from a point to a segment, in sheet pixels. */
@@ -1561,9 +1575,11 @@ function OverlayDialog({ sheets, currentId, value, opacity, onPick, onOpacity, o
   sheets: Sheet[]; currentId: string; value: string | null; opacity: number;
   onPick: (id: string | null) => void; onOpacity: (n: number) => void; onClose: () => void;
 }) {
+  const box = usePopup<HTMLDivElement>(onClose);
   return (
     <div className="po-backdrop" role="dialog" aria-modal="true" aria-label="Overlay another plan" onClick={onClose}>
-      <div className="po-card" style={{ textAlign: "left", justifyItems: "stretch" }} onClick={(e) => e.stopPropagation()}>
+      <div ref={box} tabIndex={-1} className="po-card" style={{ textAlign: "left", justifyItems: "stretch" }} onClick={(e) => e.stopPropagation()}>
+        <button type="button" className="ghost icon small popup-x" onClick={onClose} aria-label="Close" title="Close (Esc)"><Icon name="close" size={14} /></button>
         <h2>Overlay another plan</h2>
         <p className="xs muted" style={{ margin: 0 }}>
           The chosen plan is drawn under this one from its top left corner, at its own size. It is only shown here; nothing is changed.

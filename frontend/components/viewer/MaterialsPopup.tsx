@@ -1,5 +1,7 @@
 "use client";
 
+import Icon from "@/components/layout/Icon";
+import { usePopup } from "@/lib/popup";
 import type { WallTakeoffRow } from "@/lib/types";
 
 type Run = WallTakeoffRow["runs"][number];
@@ -17,8 +19,12 @@ const SIDE_NAME: Record<string, string> = { "Side A": "Side A (inner)", "Side B"
 
 /** The materials the app counted for one traced wall (read only). "Change materials" opens the editor. */
 export default function MaterialsPopup({ tag, color, run, onEdit, onClose }: Props) {
+  const box = usePopup<HTMLDivElement>(onClose);
   return (
-    <div className="tp" role="dialog" aria-label={`Materials of this ${tag} wall`} tabIndex={-1} onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+    <div ref={box} className="tp" role="dialog" aria-label={`Materials of this ${tag} wall`} tabIndex={-1}>
+      <button type="button" className="ghost icon small popup-x" onClick={onClose} aria-label="Close" title="Close (Esc)">
+        <Icon name="close" size={14} />
+      </button>
       <div className="tp-head">
         <strong><span className="swatch" style={{ background: color, marginRight: 6 }} />{tag} wall{run.double ? " · double traced" : ""} — materials</strong>
         <span className="xs muted">{n(run.length_ft)} ft · {n(run.wall_sqft, 0)} sq ft of wall</span>

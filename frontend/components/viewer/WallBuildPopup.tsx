@@ -2,7 +2,9 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import Icon from "@/components/layout/Icon";
 import { SIDE_COLORS } from "@/lib/geometry";
+import { usePopup } from "@/lib/popup";
 import type { Classification, MaterialOptions, TakeoffItem, WallBuild, WallBuildSide } from "@/lib/types";
 
 export interface BuildSave {
@@ -49,6 +51,7 @@ function startingBuild(item: TakeoffItem, c: Classification): WallBuild {
  * the quantities are counted by the app from the wall's length and the floor's height.
  */
 export default function WallBuildPopup({ item, condition, lengthFt, heightFt, activeSide, onActiveSide, onSave, onClose }: Props) {
+  const box = usePopup<HTMLDivElement>(onClose);
   const start = startingBuild(item, condition);
   const hasOwn = !!(item.evidence as { build?: WallBuild } | null | undefined)?.build;
   const [sides, setSides] = useState<WallBuildSide[]>(() => [0, 1].map((n) => ({
@@ -93,8 +96,10 @@ export default function WallBuildPopup({ item, condition, lengthFt, heightFt, ac
   }
 
   return (
-    <div className="tp" role="dialog" aria-label={`Materials of wall ${condition.tag}`} tabIndex={-1}
-      onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+    <div ref={box} className="tp" role="dialog" aria-label={`Materials of wall ${condition.tag}`} tabIndex={-1}>
+      <button type="button" className="ghost icon small popup-x" onClick={onClose} aria-label="Close" title="Close (Esc)">
+        <Icon name="close" size={14} />
+      </button>
       <div className="tp-head">
         <strong><span className="swatch" style={{ background: condition.color, marginRight: 6 }} />{condition.tag} wall — {face ? `side ${face} materials` : "materials"}</strong>
         <span className="xs muted">

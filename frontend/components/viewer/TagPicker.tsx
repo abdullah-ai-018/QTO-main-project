@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import Icon from "@/components/layout/Icon";
 import { api } from "@/lib/api";
 import { parseFeet } from "@/lib/geometry";
+import { usePopup } from "@/lib/popup";
 import type { WallTakeoffTag } from "@/lib/types";
 import { SectionChips, useSectionHeights, variantHeight } from "./SectionHeights";
 
@@ -89,6 +91,7 @@ interface Props {
  * A wall type that already has a colour brings it back by itself, so the same wall type is always the same colour.
  */
 export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, onCancel, suggested }: Props) {
+  const box = usePopup<HTMLDivElement>(onCancel); // Escape or the X closes it; nothing is saved
   const floorHeights = useFloorHeights(sheetId);
   const [height, setHeight] = useState<WallHeight | null>(null);
   const [typed, setTyped] = useState("");
@@ -143,8 +146,11 @@ export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, on
   }
 
   return (
-    <div className="tp" role="dialog" aria-label="Which wall is this?" tabIndex={-1} data-modal
-      onKeyDown={(e) => { if (e.key === "Escape") onCancel(); if (e.key === "Enter" && ready) void save(); }}>
+    <div ref={box} className="tp" role="dialog" aria-label="Which wall is this?" tabIndex={-1} data-modal
+      onKeyDown={(e) => { if (e.key === "Enter" && ready) void save(); }}>
+      <button type="button" className="ghost icon small popup-x" onClick={onCancel} aria-label="Close without saving" title="Close without saving (Esc)">
+        <Icon name="close" size={14} />
+      </button>
       <div className="tp-head">
         <strong>Which wall is this?</strong>
         <span className="xs muted">
@@ -194,7 +200,9 @@ export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, on
               </button>
             </li>
           ))}
-          {visible.length === 0 && <li className="xs muted">No wall type matches.</li>}
+          {visible.length === 0 && (
+            <li className="xs muted">{tags.length ? "No wall type matches the search." : "No wall type was read from the legend. Add your own below."}</li>
+          )}
         </ul>
       </div>
 
@@ -239,6 +247,7 @@ export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, on
           <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={`Or type it, for example 10'-0"`}
             aria-label="Wall height typed" />
           <button type="button" className="small" disabled={!typed.trim() || parseFeet(typed) === null}
+            title={typed.trim() && parseFeet(typed) === null ? `Type a height like 10'-0" or 10.5` : "Type a height first"}
             onClick={() => { const feet = parseFeet(typed); if (feet) { chosenByHand.current = true; setHeight({ feet, label: `Typed: ${typed.trim()}` }); } }}>Use</button>
         </div>
         {height ? <p className="xs" style={{ margin: "4px 0 0" }}>This wall: <b>{height.feet.toFixed(2)} ft</b> · {height.label}</p> : null}
@@ -266,7 +275,11 @@ export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, on
       <div className="tp-actions">
         <button className="small" type="button" onClick={onCancel}>Cancel</button>
         <button className="small primary" type="button" disabled={!ready} onClick={save}>
-          {saving ? "Saving…" : name ? `Save as ${name}` : mine ? "Name the wall type" : "Pick a wall type"}
+          {saving ? "Saving…"
+            : !color ? "Pick a colour"
+            : !name ? (mine ? "Name the wall type" : "Pick a wall type")
+            : !height ? "Pick a height"
+            : `Save as ${name}`}
         </button>
       </div>
     </div>

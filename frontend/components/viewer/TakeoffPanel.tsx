@@ -64,7 +64,9 @@ export default function TakeoffPanel({ takeoff, hasHeight, floorName, selectedId
         </summary>
         {rows.length === 0 ? (
           <p className="tk-empty">
-            {hasHeight ? "Pick the Wall tool and trace a wall. It is counted here." : "Save the wall height, then trace walls."}
+            {!takeoff ? "Reading the walls of this floor…"
+              : hasHeight ? "Pick the Wall tool and trace a wall. It is counted here."
+              : "Save the wall height, then trace walls."}
           </p>
         ) : (
           <>

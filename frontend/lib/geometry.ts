@@ -75,8 +75,6 @@ export const SCALE_PRESETS: { label: string; inchesPerFoot: number }[] = [
   { label: "1\" = 100'", inchesPerFoot: 1 / 100 },
 ];
 
-export const KIND_LABEL: Record<Kind, string> = { linear: "Wall (linear)", area: "Ceiling / area", count: "Count" };
-
 /** The colours of the two faces of a traced wall (side A and side B), used on the plan and in the materials popup. */
 export const SIDE_COLORS = ["#2563eb", "#f97316"] as const;
 
