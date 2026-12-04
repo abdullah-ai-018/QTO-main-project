@@ -137,7 +137,7 @@ def test_a_run_past_its_hard_limit_is_reported_failed_and_a_retry_clears_it(worl
         state = pp.processing_state(db, db.get(PlanFile, "pdf"))
     step = next(s for s in state["steps"] if s["key"] == "page_text")
     assert step["state"] == pp.FAILED and "did not finish" in step["message"] and "Retry" in step["message"]
-    assert state["processing_done"] is False
+    assert "indexing" not in state["blocking"].lower()  # a stuck step is a warning, it never locks
 
     indexing.index_saved_pdf("pdf")  # the retry: it starts a run, which clears the stuck marker and finishes
 

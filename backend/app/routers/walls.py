@@ -56,7 +56,8 @@ def start_catalog(db: Session, plan: PlanFile, user: User) -> dict:
     prior = workflow.latest_run(db, file_id=plan.id)
     # A finished analysis runs again only for floor plans its tag search missed (nothing already read is paid again).
     if prior and (prior.status in workflow.ACTIVE
-                  or prior.status == "done" and not workflow.unsearched_plans(db, plan)):
+                  or prior.status == "done" and not workflow.unsearched_plans(db, plan)
+                  and not workflow.unclassified_pages(db, plan)):
         return workflow.file_state(db, plan)
     if not workflow.configured("jev"):
         raise HTTPException(503, "Set TYPESAFE_API_KEY and turn off AI mock mode to analyze wall information.")

@@ -11,6 +11,7 @@ import type { ProcessingGate, ProcessingStep, ProcessingStepState } from "@/lib/
 const DONE_TEXT = "Done. You can open the floor plans now.";
 const UPLOAD = "Uploading";
 const POLL_MS = 3000;
+const WARNED_POLL_MS = 10000; // done with a failed step: a retry on the project page changes it again
 
 /** The backend's step, with the label of its PDF when the project has more than one. */
 function fromBackend(steps: ProcessingStep[], filename: string | null): ProcessingStep[] {
@@ -44,6 +45,8 @@ export interface ProcessingView {
   done: boolean;
   loaded: boolean;
   steps: ProcessingStep[];
+  /** The messages of the steps that failed. They do not lock the floor plans. */
+  warnings: string[];
   /** The step on screen now, as one line. */
   now: string;
   /** Shows the popup again (used by a click on a floor plan that is not ready yet). */
@@ -119,7 +122,8 @@ export default function ProcessingPopup({ projectId, uploading = false, modal = 
   useEffect(() => { if (modal) setAttention(true); }, [modal]);
   useEffect(() => { if (uploading) setAttention(true); }, [uploading]);
 
-  const stop = snap.loaded && snap.done && !uploading;
+  const warned = snap.steps.some((s) => s.state === "failed");
+  const stop = snap.loaded && snap.done && !uploading && !warned;
   useEffect(() => {
     if (stop) return;
     let live = true;
@@ -139,17 +143,20 @@ export default function ProcessingPopup({ projectId, uploading = false, modal = 
       }
     };
     void tick();
-    const timer = window.setInterval(() => void tick(), POLL_MS);
+    const timer = window.setInterval(() => void tick(), snap.done && !uploading ? WARNED_POLL_MS : POLL_MS);
     return () => {
       live = false;
       window.clearInterval(timer);
     };
-  }, [projectId, stop]);
+  }, [projectId, stop, snap.done, uploading]);
 
   const done = snap.done && !uploading;
   const steps = useMemo(() => withUpload(snap.steps, uploading), [snap.steps, uploading]);
   const running = steps.some((s) => s.state === "running");
   const now = currentLine(steps, done);
+  const warnings = useMemo(
+    () => [...new Set(steps.filter((s) => s.state === "failed" && s.message && !s.message.startsWith("Not run")).map((s) => s.message as string))],
+    [steps]);
 
   useEffect(() => {
     if (!snap.loaded) return;
@@ -165,8 +172,8 @@ export default function ProcessingPopup({ projectId, uploading = false, modal = 
   }, [snap.loaded, done]);
 
   const requestOpen = useCallback(() => setAttention(true), []);
-  const view = useMemo<ProcessingView>(() => ({ done, loaded: snap.loaded, steps, now, requestOpen }),
-    [done, snap.loaded, steps, now, requestOpen]);
+  const view = useMemo<ProcessingView>(() => ({ done, loaded: snap.loaded, steps, warnings, now, requestOpen }),
+    [done, snap.loaded, steps, warnings, now, requestOpen]);
 
   const dismiss = () => {
     setAttention(false);
@@ -242,7 +249,14 @@ export function GatedLink({ href, className, children }: { href: string; classNa
 /** The reason line shown where floor plans are opened or marked, while the processing is not done. */
 export function ProcessingGateLine() {
   const view = useProcessing();
-  if (!view || view.done) return null;
+  if (!view) return null;
+  if (view.done) {
+    return view.warnings.length ? (
+      <div role="alert" style={{ margin: "0 0 10px" }}>
+        {view.warnings.map((warning) => <p key={warning} className="small error" style={{ margin: 0 }}>{warning}</p>)}
+      </div>
+    ) : null;
+  }
   return (
     <p className="small muted" role="status" style={{ margin: "0 0 10px" }}>
       Floor plans open when the processing is done. Now: {view.now}

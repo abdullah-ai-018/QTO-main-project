@@ -30,8 +30,12 @@ WALL_INFORMATION = re.compile(r"\b(?:WALL|PARTITION)(?:\s*&\s*PARTITION)?\s+(?:T
                               r"|\bPARTITION\s+TYPE\b|\bWALL\s+TYPES?\b", re.I)
 # A wall or partition TYPES table or legend (plural); "NEW PARTITION TYPE TAG" in a plan legend does not count.
 WALL_TABLE = re.compile(r"\b(?:WALL|PARTITION)S?(?:\s*&\s*PARTITION)?\s+(?:TYPES|LEGEND|SCHEDULE|ASSEMBLIES)\b", re.I)
-# "PERIMETER FURRING PARTITION 7A", "PARTITION TYPE DETAIL 5E - 2 HR RATED": a detail title for one partition type.
+# "PERIMETER FURRING PARTITION 7A", "PARTITION TYPE DETAIL 5E - 2 HR RATED": a detail title for one partition type. The
+# word alone is not enough (a materials key prints "partition"): the line also says what partition it is.
 PARTITION_TITLE = re.compile(r"\bPARTITIONS?\b", re.I)
+PARTITION_EVIDENCE = re.compile(r"\b(?:TYPES?|DETAILS?|SCHEDULE|LEGEND|RATED|RATING|\d*\s*HR|HOUR|FURRING|SHAFT|CHASE|INTERIOR|"
+                                r"EXTERIOR|TYPICAL|DEMISING|STUDS?|GYP\w*|GWB|CMU|MASONRY|ACOUSTIC\w*|\d{1,2}[A-Z]|[A-Z]-?\d{1,2})\b",
+                                re.I)
 # Finish schedules and finish legends list material codes (PT-1, WC-2, CT-3) that are not wall types.
 FINISH_PAGE = re.compile(r"\bFINISH(?:ES)?\s+(?:SCHEDULE|LEGEND|KEY|NOTES)\b|\bMATERIAL\s+(?:LEGEND|SCHEDULE)\b"
                          r"|\bROOM\s+FINISH\b"
@@ -75,10 +79,37 @@ def require_printed_scale(classification: dict, lines: list[dict]) -> dict:
 SAFETY_SHEET = re.compile(r"\b(?:EGRESS|LIFE\s+SAFETY)\b", re.I)
 
 
+# What a sheet title names when its plan is not the plan of the walls: a finish plan, or a drawing of an object that
+# stands on the site or in a room.
+OBJECT_DRAWING = re.compile(r"\b(?:CANOPY|CANOPIES|KIOSKS?|PAY\s+STATIONS?|EQUIPMENT|FURNITURE|SIGNAGE|SIGNS?)\b")
+FINISH_WORD = re.compile(r"\bFINISH(?:ES)?\b")
+TITLE_PARTS = re.compile(r"[,;&/+()]|\bAND\b|\s[-–—]\s")
+NAMED_WALL_PLAN = re.compile(r"(?<!FINISH )(?<!FINISHES )\b(?:FLOOR|CONSTRUCTION|PARTITION|DEMOLITION|DIMENSION(?:ED)?|WALL)"
+                             r"\s+PLANS?\b")
+# "FLOOR AND FINISH PLAN": the part before "and" names the floor plan, the word PLAN is shared.
+SHARED_PLAN = re.compile(r"\b(?:FLOOR|CONSTRUCTION|PARTITION|DEMOLITION|DIMENSION)$")
+
+
+def other_drawing_title(title: str) -> str | None:
+    """Why this sheet title is not that of a wall plan (a finish plan, a canopy or equipment drawing), or None. A title
+    that also names a wall plan ("FLOOR PLAN & FINISH PLAN", "ENLARGED RESTROOM PLAN, EQUIPMENT SCHEDULE") keeps it."""
+    parts = [part.strip() for part in TITLE_PARTS.split(" ".join(title.upper().split())) if part.strip()]
+    finish = any(FINISH_WORD.search(part) and re.search(r"\bPLANS?\b", part) for part in parts)
+    if not finish and not any(OBJECT_DRAWING.search(part) for part in parts):
+        return None
+    for part in parts:
+        if NAMED_WALL_PLAN.search(part) or SHARED_PLAN.search(part) or (
+                re.search(r"\bPLANS?\b", part) and not FINISH_WORD.search(part) and not OBJECT_DRAWING.search(part)
+                and not NOT_A_PLAN.search(part)):
+            return None
+    return "a finish plan" if finish else "a drawing of a canopy, kiosk, equipment, furniture or signs"
+
+
 def demote_non_wall_sheet(classification: dict, title: str | None) -> dict:
     """The rule for every way a page can be classified: the sheet's own title says what its plans are.
 
     - An egress or life safety sheet ("CELLAR TO ROOF EGRESS PLANS") is not a wall plan, whoever decided it.
+    - A finish plan, or a canopy, kiosk, equipment, furniture or sign drawing, is not one either (`other_drawing_title`).
     - A sheet titled details, sections, elevations, notes or schedules, with no "plan" in the title, is not a floor plan
       when only a model read it (a plan title with its scale printed beside it, found in the text, is stronger evidence).
     The page keeps its wall-types flag (a legend may still be printed on it). Only the page kind changes."""
@@ -87,6 +118,8 @@ def demote_non_wall_sheet(classification: dict, title: str | None) -> dict:
     source = (classification.get("evidence") or {}).get("source")
     if SAFETY_SHEET.search(title):
         kind, why = "other", "an egress or life safety sheet"
+    elif other := other_drawing_title(title):
+        kind, why = "other", other
     elif source != "page_text" and NOT_A_PLAN_SHEET.search(title) and not re.search(r"\bPLANS?\b", title, re.I):
         kind, why = "detail", "a sheet of details, sections, elevations, notes or schedules"
     else:
@@ -139,7 +172,8 @@ def classify_page_from_text(lines: list[dict], number: str | None = None, title:
     if other_trade:
         plan_line = None  # a plan on an electrical, mechanical, plumbing or structural sheet: Jev looks at it
     wall_headings = [text for text in texts if len(text) <= 80 and WALL_INFORMATION.search(text) and heading(text.upper())]
-    partition_titles = [text for text in texts if len(text) <= 80 and PARTITION_TITLE.search(text) and heading(text.upper())]
+    partition_titles = [text for text in texts if len(text) <= 80 and PARTITION_TITLE.search(text) and heading(text.upper())
+                        and PARTITION_EVIDENCE.search(text)]
     finish_page = any(len(text) <= 80 and FINISH_PAGE.search(text) for text in upper) or bool(
         title and FINISH_PAGE.search(title.upper()) and not wall_headings)
     candidates = wp._legend_candidates(lines)

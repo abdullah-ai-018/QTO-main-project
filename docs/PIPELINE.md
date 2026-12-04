@@ -20,9 +20,11 @@ upload ─► check ─► render pages ─► save page text ─► classify pa
 | 9 | Scale | `scale_verification.py` | The plan's printed scale is read and verified automatically; the scale under an enlarged plan counts as a plan scale, the scale under a detail or elevation does not. Scales larger than 1" = 1'-0" (details, misread text) are ignored; a sheet with two real plan scales is left for the estimator |
 | 10 | Meaning search | `context/semantic.py` | Each page's text is cut into ~700-character chunks and embedded (Gemini Embedding 2, 768 numbers) for the chatbot. About 3 US cents for a 34-page set |
 
-A page is not a floor plan when its sheet title names an egress or life safety drawing, or (when only a model read it)
+A page is not a floor plan when its sheet title names an egress or life safety drawing, a finish plan, or a canopy, kiosk, equipment, furniture or sign drawing (unless the title also names a wall plan, as in "FLOOR PLAN & FINISH PLAN"), or (when only a model read it)
 details, sections or schedules with no "plan" in the title. A bare number that the same sheet's keynote list describes
 is not marked as a wall tag; if that note is about a wall, the mark is kept for review.
+
+The word "partition" alone does not make a wall information page: the line must also say which partition (a type, detail, rating, construction or code).
 
 Wall types drawn as titled section details (tag and name in large type with the drawing's scale under it, the
 construction in leader notes around the drawing) are read by `_detail_legend_candidates`: each title takes the notes
@@ -33,7 +35,7 @@ callout, not a legend row.
 
 On a page with readable text, a tag only Jev reads from the picture is marked when both its scores are 0.75 or more,
 the page prints nothing else at that spot, and (beside tags the text does read) it does not look like symbol lettering
-("1C" and "IC"). A letter or number beside a sheet number that has other lone letters around it is an elevation marker.
+("1C" and "IC"). A letter or number beside a sheet number that has other lone letters around it is an elevation marker (for a lettered tag at least one of those must be another letter, so a tag beside a detail bubble and keynote numbers stays).
 
 A rescan of a floor plan retires the marks nobody has reviewed whose tag left the wall-type list or that the page text
 no longer shows (they stay in the history and come back if read again), and takes a changed legend definition. Nothing
@@ -73,7 +75,9 @@ The wait in stages 6 and 8 is the model's answer, which is why those two send se
 | Case | What happens |
 |---|---|
 | Password-protected, damaged, empty or over-long PDF | Refused at upload with a plain message; nothing is stored |
-| One page cannot be rendered or read | The page is left out, the others are kept, and the PDF row names it (the file is `ready` with a note; it fails only if no page is readable) |
+| One page cannot be rendered or read | The page is left out, the others are kept, and the PDF row names it (the file is `ready` with a note; it fails only if no page is readable). The gate shows the render step as `failed` and opens the other pages; the analysis reads them |
+| The analysis fails while pages are being classified, or never starts | The `classify` step shows `failed` with the reason; the sheets open, an unclassified page is shown as `other` (nothing is saved for it), and "Retry analysis" classifies only the missed pages |
+| A step is lost (OCR task, page text indexing, a render killed half way) | After its time limit (or 30 minutes for work that never started) the step shows `failed` and no longer locks the PDF. Only a running step locks; a PDF whose render failed with no page stays refused |
 | The worker stops half way | The upload is resumed: pages already saved are kept and only the missing ones are made |
 | A model call fails, a page image cannot be opened, or the daily budget is used up | The page gets a warning; the others go on. The analysis can be started again and only the missing work is paid for |
 | The replacement PDF fails | The PDF it was replacing stays in use; nothing is hidden |

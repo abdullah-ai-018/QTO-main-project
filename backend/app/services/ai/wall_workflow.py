@@ -162,7 +162,15 @@ def file_state(db: Session, plan: PlanFile) -> dict:
         status = "rendering"
     else:
         status = "failed" if plan.status == "failed" else "idle"
+    error = run.error if run else plan.error
     message = None
+    # Pages the analysis will not reach by itself are shown (and can be opened) as other pages. Nothing is saved for
+    # them, so a retry classifies exactly those.
+    stopped = None
+    if plan.status == "ready" and any(page is None or page.classification is None for _, page in rows):
+        stopped = classification_stopped(db, plan)
+    if stopped and status in ("idle", "done"):
+        status, error = "failed", stopped
     if rendering:
         message = (f"Rendering pages: {plan.pages_done} of {plan.page_count}" if plan.page_count
                    else "Reading the PDF")
@@ -172,10 +180,11 @@ def file_state(db: Session, plan: PlanFile) -> dict:
         "pages_done": plan.pages_done, "stage": (run.result or {}).get("stage", stage) if run else stage,
         "status": status, "message": message,
         "unsearched_plans": len(unsearched_plans(db, plan)),
-        "error": run.error if run else plan.error, "wall_types": _type_rows(rows),
+        "error": error, "wall_types": _type_rows(rows),
         "pages": [{
             "sheet_id": sheet.id, "page_number": sheet.page_index + 1,
-            "kind": (page.classification or {}).get("kind") if page else None,
+            "kind": ((page.classification or {}).get("kind") if page and page.classification
+                     else "other" if stopped else None),
             "has_wall_types": bool(page and (page.classification or {}).get("has_wall_types")),
             "classification": page.classification if page else None,
             "stage": page.catalog_stage if page else "page_classification",
@@ -192,6 +201,11 @@ def sheet_state(db: Session, sheet: Sheet) -> dict:
     source = latest_run(db, file_id=sheet.file_id)
     classification = (page.classification or {}) if page else {}
     verified = scale_verified(sheet)
+    kind = classification.get("kind")
+    if not classification:
+        plan = db.get(PlanFile, sheet.file_id)
+        if plan and plan.status == "ready" and classification_stopped(db, plan):
+            kind = "other"  # not classified and not going to be by itself: the sheet is an other page
     # Marks found while the PDF was processed are ready to show as soon as the scale is verified.
     red_ready = bool(verified and page and (page.red_ready_at or page.detected_at))
     walls = [_wall_output(wall) for wall in db.query(WallInstance).filter_by(sheet_id=sheet.id)
@@ -215,7 +229,7 @@ def sheet_state(db: Session, sheet: Sheet) -> dict:
             stage = "final_results"
     return {
         "sheet_id": sheet.id, "file_id": sheet.file_id, "page_number": sheet.page_index + 1,
-        "page_kind": classification.get("kind"), "page_classification": classification or None,
+        "page_kind": kind, "page_classification": classification or None,
         "scale_verified": verified, "red_ready": red_ready, "marks_found": marks_found, "stage": stage, "status": status, "error": error,
         "scale_verification": scale_description(sheet), "pixels_per_foot": sheet.pixels_per_foot,
         "wall_types": catalog(db, sheet) if source and source.status in ("done", "failed") else [],
@@ -414,7 +428,7 @@ def _catalog_job(run: AiRun, db: Session) -> None:
     if not configured("jev"):
         raise llm.AIError("Configure the TypeSafe Jev key and turn off AI mock mode.")
     rows = _sheet_rows(db, project_id=run.project_id, file_id=plan.id).all()
-    if not rows or len(rows) != plan.page_count:
+    if not rows:  # a page that could not be rendered is left out; the others are analyzed
         raise llm.AIError("Some PDF pages are unavailable. Verify the rendered upload before analyzing it.")
     planned = []
     for sheet, page in rows:
@@ -430,7 +444,16 @@ def _catalog_job(run: AiRun, db: Session) -> None:
         # legends and wall-information pages are read once the analysis has told which pages they are.
         _ocr_pass(db, run, document, planned, budget, notes, after_classification=False)
         todo = [(index, sheet, page) for index, (sheet, page) in enumerate(planned) if page.classification is None]
-        lines_of = {sheet.id: _text(sheet, document) for _, sheet, _ in todo}
+        def readable_text(sheet: Sheet) -> list[dict]:
+            try:
+                return _text(sheet, document)
+            except SoftTimeLimitExceeded:
+                raise
+            except Exception:  # noqa: BLE001 - one damaged page must not stop the others: it is read from its picture
+                log.exception("The text of sheet %s could not be read", sheet.id)
+                return []
+
+        lines_of = {sheet.id: readable_text(sheet) for _, sheet, _ in todo}
         from_text = {sheet.id: classify_page_from_text(lines_of[sheet.id], sheet.number, sheet.title) for _, sheet, _ in todo}
         # Printed titles settle most pages without a model call; the rest are read by the model, a few at a time.
         asked = [(index, sheet, page) for index, sheet, page in todo if from_text[sheet.id] is None]
@@ -441,6 +464,7 @@ def _catalog_job(run: AiRun, db: Session) -> None:
             _stage(db, run, "page_classification", progress={"completed": chunk[0][0], "total": len(planned)})
 
             answers.update(_classify_chunk(db, run, provider, chunk, lines_of))
+        first_failure: Exception | None = None
         for index, sheet, page in todo:
             page.catalog_stage, page.catalog_error = "page_classification", None
             _stage(db, run, "page_classification", progress={"completed": index, "total": len(planned)})
@@ -465,9 +489,14 @@ def _catalog_job(run: AiRun, db: Session) -> None:
                     page.wall_types = []
                 db.commit()
             except Exception as exc:
+                db.rollback()
                 page.catalog_error = str(exc)[:1000] if isinstance(exc, llm.AIError) else "Page classification failed."
                 db.commit()
-                raise
+                if isinstance(exc, SoftTimeLimitExceeded):
+                    raise
+                first_failure = first_failure or exc  # the other pages are still saved: a retry reads only the missed ones
+        if first_failure:
+            raise first_failure
         _ocr_pass(db, run, document, planned, budget, notes, after_classification=True)
         for index, (sheet, page) in enumerate(planned):
             if page.wall_types is not None:
@@ -526,6 +555,27 @@ def _analysis_going(db: Session, project_id: str) -> bool:
     return any((run := latest_run(db, file_id=key)) and run.status in ACTIVE and not _stalled(run) for (key,) in files)
 
 
+def classification_stopped(db: Session, plan: PlanFile) -> str | None:
+    """Why the pages of this rendered PDF that are not classified will not be classified by themselves (the analysis
+    failed, was lost, or was never started), or None while it may still happen."""
+    from app.services.documents.pdf_processing import work_is_overdue
+
+    run = latest_run(db, file_id=plan.id)
+    if run is None:
+        if not configured("jev"):
+            return "The wall analysis is not set up on this server."
+        return "The wall analysis was never started." if work_is_overdue(db, plan) else None
+    if run.status in ACTIVE:
+        return "The worker did not finish this job." if _stalled(run) else None
+    return run.error or ("The analysis failed." if run.status == "failed"
+                         else "The analysis ended without reading every page.")
+
+
+def unclassified_pages(db: Session, plan: PlanFile) -> int:
+    rows = _sheet_rows(db, project_id=plan.project_id, file_id=plan.id).all()
+    return sum(1 for _, page in rows if page is None or page.classification is None)
+
+
 def tag_search_state(db: Session, plan: PlanFile) -> tuple[str, str]:
     """The processing gate's tag search step for one rendered PDF: ("done" | "running" | "failed", message).
 
@@ -550,8 +600,9 @@ def tag_search_state(db: Session, plan: PlanFile) -> tuple[str, str]:
     failed = stalled or bool(run and run.status == "failed")
     reason = "The worker did not finish this job." if stalled else (run and run.error) or "The analysis failed."
     if not classified:
-        if failed:
-            return "failed", f"Wall tags were not searched: {reason[:300]} Retry the analysis on the project page."
+        stopped = classification_stopped(db, plan)
+        if stopped:
+            return "failed", f"Wall tags were not searched: {stopped[:300]} Retry the analysis on the project page."
         return "running", "Waiting for the pages to be classified"
     if not plans:
         return "done", "No floor plans in this PDF, so there are no tags to find"

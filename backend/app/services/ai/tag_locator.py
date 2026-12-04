@@ -89,9 +89,13 @@ def _gap(a: Box, b: Box) -> float:
     return max(a[0] - b[2], b[0] - a[2], a[1] - b[3], b[1] - a[3], 0)
 
 
-def _elevation_marker(box: Box, lines: list[dict]) -> bool:
+def _elevation_marker(box: Box, lines: list[dict], letter: bool = False) -> bool:
     """A letter or number beside a sheet number that has other lone letters and numbers around it too is a view of an
-    elevation or section marker ("A", "B", "C", "D" around "A-8.0"), whichever side of the sheet number it is on."""
+    elevation or section marker ("A", "B", "C", "D" around "A-8.0"), whichever side of the sheet number it is on.
+
+    The views of one marker are named in one series. So a lettered callout is a view letter only when another lone
+    letter is there too: a wall tag drawn beside a detail bubble ("4" over "A-8.0") with keynote numbers near it is
+    still a wall tag."""
     for ref in lines:
         text = (ref.get("text") or "").strip()
         if not (_valid_box(ref.get("box")) and (wp.SHEET_NUMBER.match(text) or wp.SHEET_REFERENCE.match(text))):
@@ -100,9 +104,10 @@ def _elevation_marker(box: Box, lines: list[dict]) -> bool:
         reach = MARKER_REACH * height
         if _gap(box, ref["box"]) > reach:
             continue
-        others = sum(1 for line in lines if _valid_box(line.get("box")) and LONE_MARK.match((line.get("text") or "").strip())
-                     and _gap(line["box"], ref["box"]) <= reach and _iou(line["box"], box) < .5)
-        if others >= 2:
+        others = [(line.get("text") or "").strip() for line in lines
+                  if _valid_box(line.get("box")) and LONE_MARK.match((line.get("text") or "").strip())
+                  and _gap(line["box"], ref["box"]) <= reach and _iou(line["box"], box) < .5]
+        if len(others) >= 2 and (not letter or any(other.isalpha() for other in others)):
             return True
     return False
 
@@ -196,7 +201,7 @@ def _from_lines(lines: list[dict], tags: list[str], size: tuple[int, int], regio
             numeric = _numeric(tag)
             if numeric and not _numeric_callout(text, tag):
                 continue  # "101", "10'-0\"", "SEE 3/A-501": not a numbered wall tag
-            if numeric and (_detail_bubble(box, lines) or _elevation_marker(box, lines)):
+            if numeric and (_detail_bubble(box, lines) or _elevation_marker(box, lines, wp.tag_key(tag).isalpha())):
                 excluded["detail_references"] = excluded.get("detail_references", 0) + 1
                 continue  # "1" over "A-302": a section or detail reference, not a wall tag
             note = keynotes.get(wp.tag_key(tag)) if numeric else None

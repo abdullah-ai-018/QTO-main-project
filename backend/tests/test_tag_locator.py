@@ -307,3 +307,13 @@ def test_a_keynote_list_does_not_touch_lettered_tags(monkeypatch):
     monkeypatch.setattr(vp, "ask_jev", jev(.9))
     found, usage = tl.locate_tags(IMAGE, _keynote_sheet(line("1C", 200, 200, 20)), CATALOG, "text")
     assert [item["tag"] for item in found] == ["1C"] and "keynotes" not in usage["coverage"]["excluded"]
+
+
+def test_a_letter_beside_a_detail_bubble_with_only_numbers_near_is_a_wall_tag(monkeypatch):
+    """"F" right of the bubble "4 over A-8.0", with keynotes "13" and "14" near it: no other view letter, a wall tag."""
+    monkeypatch.setattr(vp, "ask_jev", jev(.9))
+    lines = [line("A-8.0", 300, 300, 48, 20), line("4", 318, 277, 11, 19), line("13", 237, 323, 21, 19),
+             line("14", 238, 282, 21, 19), line("F", 382, 306, 12, 20)]
+    found, usage = tl.locate_tags(IMAGE, lines, [{"tag": "F"}], "text")
+    assert [item["evidence"]["line_box"][0] for item in found] == [382]
+    assert "detail_references" not in usage["coverage"]["excluded"]

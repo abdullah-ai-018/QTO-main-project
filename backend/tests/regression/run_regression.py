@@ -138,8 +138,18 @@ def check_set(entry: dict, result: dict) -> list[tuple[str, bool, str]]:
         checks.append((f"no title '{forbidden['value']}'", not hits,
                        f"{len(hits)} page(s) {hits[:8]} ({forbidden['source']})" if hits else ""))
 
+    for sheet in entry.get("not_floor_plans", []):
+        # Whatever a classifier answers, the sheet's title must keep it out of the floor plans.
+        from app.services.ai.local_page_kind import demote_non_wall_sheet  # noqa: PLC0415
+
+        match = [p for p in pages if norm(p["number"]) == norm(sheet["number"])]
+        kept = [p["page"] for p in match
+                if demote_non_wall_sheet({"kind": "floor_plan", "evidence": {}}, p["title"])["kind"] == "floor_plan"]
+        checks.append((f"sheet {sheet['number']} is not a floor plan", bool(match) and not kept,
+                       f"kept as floor_plan: pages {kept}" if kept else "" if match else "sheet not found"))
+
     limit = entry.get("max_wall_schedule_pages")
-    if limit:
+    if limit is not None:
         schedules = [p["page"] for p in pages if p["kind"] == "wall_schedule"]
         checks.append((f"wall_schedule pages <= {limit['value']}", len(schedules) <= limit["value"],
                        f"{len(schedules)} pages {schedules[:8]} ({limit['source']})"))

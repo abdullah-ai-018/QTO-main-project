@@ -29,6 +29,10 @@
         {"number": "A6.2", "source": "brief"},
         {"number": "A8.1", "source": "brief"}
       ],
+      "not_floor_plans": [
+        {"number": "A3.0", "source": "user report: FLOOR FINISH PLAN is not a wall plan"},
+        {"number": "K1.0", "source": "user report: PAY STATION CANOPY is not a floor plan"}
+      ],
       "forbidden_numbers": [
         {"value": "EX1", "source": "brief; compare_versions.py (A2.0 read as EX1)"},
         {"value": "FTB-01", "source": "brief (A8.1 read as FTB-01)"}
@@ -64,7 +68,7 @@
         "expected": [],
         "source": "brief: negative test, expect 0 wall tags"
       },
-      "max_wall_schedule_pages": {"value": 1, "source": "brief: no more than 1 wall_schedule page"}
+      "max_wall_schedule_pages": {"value": 0, "source": "landscape set with no wall types; page 9 (bench and planting details) was classed wall_schedule"}
     }
   ]
 }

@@ -63,9 +63,16 @@ computes the gate from the saved records; nothing is stored separately, so it ca
 | `classify` | Every page has its page classification | Classifying pages: n of m |
 | `ocr` | No scanned page is waiting for OCR (pending count 0) | Reading scanned pages with OCR: n left |
 
-Each step is `done`, `running` or `failed`. `processing_done` is true only when all five are done. `GET /projects/{id}/processing`
+A sixth step, `wall_tags`, is the tag search (see `PIPELINE.md`).
+
+Each step is `done`, `running` or `failed`. Only a `running` step keeps the PDF locked: a `failed` step, including one
+that is stuck (a lost or killed task), is settled and shown as a warning, and the sheets open without its result. The
+exception is a render that failed with nothing to open, which stays refused. A page that could not be rendered is left
+out; unclassified pages of a failed analysis are shown as `other` and "Retry analysis" classifies only those. Work that
+never started counts as lost 30 minutes after the pages were saved; a queued OCR page when its pending time lapses.
+`GET /projects/{id}/processing`
 returns the project's `processing_done` and, for each PDF, `processing_done`, `steps` (key, label, state, message) and
-`blocking` (the message of the first step not done). The file list (`GET /projects/{id}/files`) carries the same
+`blocking` (the message of the first step that locks it). The file list (`GET /projects/{id}/files`) carries the same
 `processing_done` and `processing_steps` on each PDF. While the
 gate is closed, `GET /sheets/{id}`, `GET /sheets/{id}/image`, `POST /sheets/{id}/wall-runs` and
 `POST /sheets/{id}/wall-workflow` answer 409 with `Processing is not finished yet: <step message>`. OCR runs only on a page

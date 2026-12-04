@@ -82,9 +82,9 @@ def _start_uploaded_wall_catalog(file_id: str, created_by: str) -> None:
     from fastapi import HTTPException
 
     from app.core.db import SessionLocal
-    from app.models import PlanFile, Project, User
+    from app.models import AiRun, PlanFile, Project, User
     from app.routers.walls import start_catalog
-    from app.services.ai.wall_workflow import configured
+    from app.services.ai.wall_workflow import CATALOG, configured, latest_run, now
 
     if not configured("jev"):
         return
@@ -97,8 +97,14 @@ def _start_uploaded_wall_catalog(file_id: str, created_by: str) -> None:
         try:
             start_catalog(db, plan, user)
         except HTTPException as error:
-            # A rendered upload stays usable and the estimator can start analysis later.
+            # A rendered upload stays usable and the estimator can start analysis later. The reason is saved as a failed
+            # analysis, so the processing gate settles at once and offers "Retry analysis".
             log.warning("Could not auto-queue wall analysis for PDF %s (%s)", file_id, error.status_code)
+            db.rollback()
+            if plan.status == "ready" and latest_run(db, file_id=file_id) is None:
+                db.add(AiRun(project_id=plan.project_id, file_id=file_id, kind=CATALOG, status="failed",
+                             error=str(error.detail)[:1000], created_by=user.id, created_at=now()))
+                db.commit()
 
 
 @celery_app.task(name="run_ai_job", time_limit=settings.ai_job_task_hard_limit_s,

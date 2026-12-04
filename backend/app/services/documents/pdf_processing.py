@@ -1014,34 +1014,86 @@ def _indexing_stuck(plan: PlanFile) -> bool:
     return (datetime.now(timezone.utc) - started).total_seconds() > settings.context_task_hard_limit_s + CONTEXT_STUCK_GRACE_S
 
 
+STUCK_GRACE_S = 1800  # work that should have started or finished this long ago, and has not, is treated as lost
+RENDER_QUEUED_GRACE_S = 6 * 3600  # an upload the renderer never picked up
+NOT_RUN = "Not run: the PDF could not be read."
+
+
+def _older_than(moment: datetime | None, seconds: float) -> bool:
+    if moment is None:
+        return False
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - moment).total_seconds() > seconds
+
+
+def _last_saved(plan: PlanFile, sheets) -> datetime | None:
+    """When the renderer last saved something of this PDF: its newest page, else the upload itself."""
+    return max((sheet.created_at for sheet in sheets if sheet.created_at), default=plan.created_at)
+
+
+def work_is_overdue(db: Session, plan: PlanFile) -> bool:
+    """The pages were rendered long enough ago that work queued after the render has had its chance to start."""
+    sheets = db.query(Sheet).filter(Sheet.file_id == plan.id).all()
+    return _older_than(_last_saved(plan, sheets), STUCK_GRACE_S)
+
+
+def _ocr_lost(row: WallPage, overdue: bool) -> bool:
+    """A page still waiting for an OCR task that will not come: its pending time lapsed, or it was never queued."""
+    until = (row.ocr or {}).get("pending_until")
+    return datetime.fromisoformat(until) <= datetime.now(timezone.utc) if until else overdue
+
+
+def _shown(numbers: list[int]) -> str:
+    return ", ".join(map(str, numbers[:12])) + (" and more" if len(numbers) > 12 else "")
+
+
 def processing_state(db: Session, plan: PlanFile) -> dict:
     """The PDF's processing gate: {"processing_done": bool, "steps": [{key, label, state, message}], "blocking": the
-    message of the first step not done, or ""}. A step is done, running or failed. A failed tag search is only a warning
-    (the plans open without its marks). Nothing here starts any work."""
-    from app.services.documents import ocr_fallback
+    message of the first step that keeps the PDF locked, or ""}. A step is done, running or failed. Only a running step
+    locks the PDF: a failed or stuck step is settled, shown as a warning, and the sheets open without its result. The
+    one exception is a PDF whose render failed with nothing to open, which stays refused. Nothing here starts any work."""
     from app.services.documents.ocr_fallback import CORNER_REASON, SCANNED_PENDING
 
     sheets: dict[int, Sheet] = {}
     for sheet in db.query(Sheet).filter(Sheet.file_id == plan.id).order_by(Sheet.page_index, Sheet.created_at, Sheet.id):
         sheets.setdefault(sheet.page_index, sheet)
     total = plan.page_count or len(sheets)
+    pages = {sheet.id: index + 1 for index, sheet in sheets.items()}
     steps: list[dict] = []
+    refused = False  # the render failed and nothing can be opened
+    rendered = False  # the render is over: there are sheets to work on
 
-    # 1. render: every page of the PDF is rendered and saved as a sheet.
+    # 1. render: every page of the PDF is rendered and saved as a sheet. A page that could not be rendered is left out.
+    saved_at = _last_saved(plan, sheets.values())
+    stuck = (plan.status == "processing" and _older_than(saved_at, settings.render_task_hard_limit_s + STUCK_GRACE_S)
+             or plan.status == "uploaded" and _older_than(saved_at, RENDER_QUEUED_GRACE_S))
     if plan.status == "failed":
+        refused = True
         steps.append(_step("render", FAILED, plan.error or "The PDF could not be read."))
-    elif plan.status != "ready" or len(sheets) < total:
+    elif stuck:
+        refused = not sheets
+        steps.append(_step("render", FAILED, f"Rendering stopped before it finished ({len(sheets)} of {total or '?'} pages "
+                                             "saved). Upload the PDF again to read the rest."))
+    elif plan.status != "ready":
         shown = f"{max(plan.pages_done or 0, len(sheets))} of {total}" if total else "the PDF"
         steps.append(_step("render", RUNNING, f"Rendering pages: {shown}"))
+    elif len(sheets) < total:
+        rendered, refused = bool(sheets), not sheets
+        missing = [number for number in range(1, total + 1) if number - 1 not in sheets]
+        steps.append(_step("render", FAILED, plan.error or f"Page(s) {_shown(missing)} could not be read and were left out."))
     else:
+        rendered = True
         steps.append(_step("render", DONE, f"{total} pages rendered"))
-    rendered = steps[0]["state"] == DONE
+    count = len(sheets)  # the later steps work on the pages that exist
 
     def after_render(key: str, waiting: str) -> None:
         if steps[0]["state"] == FAILED:
-            steps.append(_step(key, FAILED, "Not run: the PDF could not be read."))
+            steps.append(_step(key, FAILED, NOT_RUN))
         else:
             steps.append(_step(key, RUNNING, waiting))
+
+    overdue = rendered and _older_than(saved_at, STUCK_GRACE_S)
 
     # 2. page_text: every page's context row is saved with a final status (ok, needs_ocr or no_text).
     if not rendered:
@@ -1051,53 +1103,69 @@ def processing_state(db: Session, plan: PlanFile) -> dict:
         if statuses is None:
             steps.append(_step("page_text", FAILED, "The document context storage is not available."))
         else:
-            pages = {sheet.id: index + 1 for index, sheet in sheets.items()}
             failed = sorted(pages[sid] for sid, status in statuses.items() if sid in pages and status == "failed")
             saved = sum(1 for sid in pages if statuses.get(sid) in PAGE_FINAL)
-            if failed:
-                shown = ", ".join(map(str, failed[:12])) + (" and more" if len(failed) > 12 else "")
-                steps.append(_step("page_text", FAILED, f"Page text could not be saved for page(s) {shown}. Retry indexing."))
-            elif _indexing_stuck(plan):
-                steps.append(_step("page_text", FAILED, "Page text indexing did not finish within its time limit and was "
-                                                        f"stopped ({saved} of {total} pages saved). Retry indexing."))
-            elif saved < total and plan.context_index_error:
-                steps.append(_step("page_text", FAILED, f"{plan.context_index_error} {saved} of {total} pages saved; the rest "
-                                                        "are pending. Retry indexing."))
-            elif saved < total:
-                steps.append(_step("page_text", RUNNING, f"Saving page text: {saved} of {total}"))
+            settled = saved + len(failed) >= count
+            problem = None
+            if not settled and _indexing_stuck(plan):
+                problem = ("Page text indexing did not finish within its time limit and was stopped "
+                           f"({saved} of {count} pages saved). Retry indexing.")
+            elif not settled and plan.context_index_error:
+                problem = f"{plan.context_index_error} {saved} of {count} pages saved; the rest are pending. Retry indexing."
+            elif not settled and overdue and plan.context_index_started_at is None:
+                problem = f"Page text indexing never ran ({saved} of {count} pages saved). Retry indexing."
+            if failed and (settled or problem):
+                steps.append(_step("page_text", FAILED, f"Page text could not be saved for page(s) {_shown(failed)}. "
+                                                        "Retry indexing."))
+            elif problem:
+                steps.append(_step("page_text", FAILED, problem))
+            elif not settled:
+                steps.append(_step("page_text", RUNNING, f"Saving page text: {saved} of {count}"))
             else:
-                steps.append(_step("page_text", DONE, f"Page text saved for all {total} pages"))
+                steps.append(_step("page_text", DONE, f"Page text saved for all {count} pages"))
+
+    waiting = [row for row in db.query(WallPage).join(Sheet, Sheet.id == WallPage.sheet_id)
+               .filter(Sheet.file_id == plan.id) if (row.ocr or {}).get("status") == SCANNED_PENDING]
+
+    def ocr_step(key: str, rows: list, running: str, lost_text: str, done: str) -> None:
+        lost = [row for row in rows if _ocr_lost(row, overdue)]
+        if len(rows) > len(lost):
+            steps.append(_step(key, RUNNING, f"{running}: {len(rows) - len(lost)} left"))
+        elif lost:
+            numbers = sorted(pages[row.sheet_id] for row in lost if row.sheet_id in pages)
+            steps.append(_step(key, FAILED, f"{lost_text} on page(s) {_shown(numbers)}: the OCR job was lost. "
+                                            "The pages can be opened; retry OCR from the page list."))
+        else:
+            steps.append(_step(key, DONE, done))
 
     # 3. title_block: no sheet number or title is still waiting for its title block corner to be read.
     if not rendered:
         after_render("title_block", "Waiting for the pages to render")
     else:
-        corners = sum(1 for row in db.query(WallPage).join(Sheet, Sheet.id == WallPage.sheet_id)
-                      .filter(Sheet.file_id == plan.id)
-                      if (row.ocr or {}).get("status") == SCANNED_PENDING and (row.ocr or {}).get("reason") == CORNER_REASON)
-        if corners:
-            steps.append(_step("title_block", RUNNING, f"Reading sheet numbers and titles: {corners} left"))
-        else:
-            steps.append(_step("title_block", DONE, "Sheet numbers and titles read"))
+        ocr_step("title_block", [row for row in waiting if row.ocr.get("reason") == CORNER_REASON],
+                 "Reading sheet numbers and titles", "Sheet numbers and titles were not read", "Sheet numbers and titles read")
 
     # 4. classify: every page has its page classification (the wall analysis of the PDF).
     if not rendered:
         after_render("classify", "Waiting for the pages to render")
     else:
-        classified = {row.sheet_id: row.classification for row in db.query(WallPage)
-                      .join(Sheet, Sheet.id == WallPage.sheet_id).filter(Sheet.file_id == plan.id)}
-        done = sum(1 for sheet in sheets.values() if classified.get(sheet.id) is not None)
-        if done < total:
-            steps.append(_step("classify", RUNNING, f"Classifying pages: {done} of {total}"))
-        else:
-            steps.append(_step("classify", DONE, f"{total} pages classified"))
+        from app.services.ai.wall_workflow import classification_stopped
 
-    # 5. ocr: no scanned page is still waiting for its OCR (the pending count is 0).
-    waiting = ocr_fallback.waiting_counts(db, [plan.id]).get(plan.id, 0)
-    if waiting:
-        steps.append(_step("ocr", RUNNING, f"Reading scanned pages with OCR: {waiting} left"))
-    else:
-        steps.append(_step("ocr", DONE, "No scanned page is waiting for OCR"))
+        classified = {row.sheet_id for row in db.query(WallPage).join(Sheet, Sheet.id == WallPage.sheet_id)
+                      .filter(Sheet.file_id == plan.id) if row.classification is not None}
+        done = sum(1 for sheet in sheets.values() if sheet.id in classified)
+        reason = classification_stopped(db, plan) if done < count else None
+        if done >= count:
+            steps.append(_step("classify", DONE, f"{count} pages classified"))
+        elif reason:
+            steps.append(_step("classify", FAILED, f"{count - done} of {count} pages were not classified: {reason[:300]} "
+                                                   "They are treated as other pages and can be opened. Retry the analysis "
+                                                   "on the project page."))
+        else:
+            steps.append(_step("classify", RUNNING, f"Classifying pages: {done} of {count}"))
+
+    # 5. ocr: no scanned page is still waiting for its OCR.
+    ocr_step("ocr", waiting, "Reading scanned pages with OCR", "Scanned text was not read", "No scanned page is waiting for OCR")
 
     # 6. wall_tags: every floor plan was searched for the wall tags (or there is nothing to search).
     if not rendered:
@@ -1108,7 +1176,7 @@ def processing_state(db: Session, plan: PlanFile) -> dict:
         steps.append(_step("wall_tags", *tag_search_state(db, plan)))
 
     blocking = next((step["message"] for step in steps
-                     if step["state"] != DONE and (step["key"], step["state"]) != ("wall_tags", FAILED)), "")
+                     if step["state"] == RUNNING or refused and step["key"] == "render"), "")
     return {"processing_done": not blocking, "steps": steps, "blocking": blocking}
 
 
