@@ -324,7 +324,8 @@ def test_provider_and_context_failures_become_a_friendly_unavailable_reply_witho
     monkeypatch.setattr(qto_assistant, "answer", failing)
     response = signed_in(api).post("/projects/project-a/assistant/chat", json={"message": "what is 2a"})
     assert response.status_code == 200
-    assert response.json() == {"answer": guard.UNAVAILABLE, "status": "unavailable", "citations": [], "suggestions": []}
+    assert response.json() == {"answer": guard.UNAVAILABLE, "status": "unavailable", "citations": [], "suggestions": [],
+                               "height_options": [], "measure_action": None}
     assert "sk-secret" not in response.text
 
     @contextmanager
