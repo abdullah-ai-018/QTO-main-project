@@ -423,3 +423,32 @@ def test_a_title_block_read_that_runs_out_of_time_is_saved_as_timed_out(world, m
     with world.session() as db:
         assert fb.page_state(db.get(WallPage, "s00"))["status"] == "timed out"
         assert db.get(PlanFile, "file").status == "ready"
+
+
+@pytest.mark.parametrize("read", ["retry_page", "read_corner_page"])
+def test_no_transaction_is_open_while_ocr_reads_a_page(monkeypatch, read):
+    """OCR takes minutes: a transaction left open across it holds table locks that block the startup migration."""
+    from types import SimpleNamespace
+
+    from app.services.documents import ocr, ocr_fallback as fb
+
+    events = []
+
+    class Db:
+        def get(self, model, key):
+            return SimpleNamespace(ocr=None)
+
+        def add(self, row):
+            pass
+
+        def commit(self):
+            events.append("commit")
+
+        def rollback(self):
+            pass
+
+    monkeypatch.setattr(fb, "ocr_enabled", lambda: True)
+    monkeypatch.setattr(ocr, "reread_sheet", lambda *a: events.append("read") or [])
+    monkeypatch.setattr(fb, "read_title_corner", lambda *a: events.append("read") or [])
+    getattr(fb, read)(Db(), SimpleNamespace(id="s1", image_path="x.png"))
+    assert events[:2] == ["commit", "read"]

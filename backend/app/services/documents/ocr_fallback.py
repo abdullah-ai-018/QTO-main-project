@@ -313,11 +313,15 @@ def retry_page(db: Session, sheet: Sheet, time_limit_s: float | None = None) -> 
     limit = time_limit_s or settings.ocr_retry_timeout_s
     started = time.monotonic()
     words = None
+    # End the transaction before the slow read: OCR takes minutes, and an open transaction holds table locks that
+    # block the startup migration. The values are taken first because a commit expires the loaded rows.
+    sheet_id, image_path = sheet.id, sheet.image_path
+    db.commit()
     if not ocr_enabled():
         state = failed_state("OCR is turned off on this server")
     else:
         try:
-            words = ocr.reread_sheet(sheet.image_path, limit)
+            words = ocr.reread_sheet(image_path, limit)
             engine = ocr.last_engine() or ocr.ocr_engine_name()
             if words:
                 state = read_state(READ, None, _elapsed(started), engine)
@@ -329,7 +333,7 @@ def retry_page(db: Session, sheet: Sheet, time_limit_s: float | None = None) -> 
             which = "limit" if time_limit_s else "retry limit"
             state = read_state(TIMED_OUT, f"OCR ran past its {limit} second {which}", _elapsed(started))
         except Exception as exc:  # noqa: BLE001 - a failed read is reported on the page, never raised
-            log.warning("OCR read failed on sheet %s: %s", sheet.id, type(exc).__name__)
+            log.warning("OCR read failed on sheet %s: %s", sheet_id, type(exc).__name__)
             state = read_state(FAILED, "the OCR engine stopped with an error", _elapsed(started))
     page.ocr = state  # the last result; a failed read keeps the cache file, so the page still has the words read before
     db.commit()
@@ -389,11 +393,15 @@ def read_corner_page(db: Session, sheet: Sheet, time_limit_s: float | None = Non
     limit = time_limit_s or settings.ocr_page_timeout_s
     started = time.monotonic()
     words: list[dict] = []
+    # End the transaction before the slow read: OCR takes minutes, and an open transaction holds table locks that
+    # block the startup migration. The values are taken first because a commit expires the loaded rows.
+    sheet_id, image_path = sheet.id, sheet.image_path
+    db.commit()
     if not ocr_enabled():
         state = failed_state("OCR is turned off on this server")
     else:
         try:
-            words = read_title_corner(sheet.image_path, limit)
+            words = read_title_corner(image_path, limit)
             engine = ocr.last_engine() or ocr.ocr_engine_name()
             if words:
                 state = read_state(READ, None, _elapsed(started), engine)
@@ -404,7 +412,7 @@ def read_corner_page(db: Session, sheet: Sheet, time_limit_s: float | None = Non
         except ocr.OcrTimeout:
             state = read_state(TIMED_OUT, f"OCR ran past its {limit} second limit", _elapsed(started))
         except Exception as exc:  # noqa: BLE001 - a failed title block read is reported on the page, never raised
-            log.warning("Title block OCR failed on sheet %s: %s", sheet.id, type(exc).__name__)
+            log.warning("Title block OCR failed on sheet %s: %s", sheet_id, type(exc).__name__)
             state = read_state(FAILED, "the OCR engine stopped with an error", _elapsed(started))
     page.ocr = state
     db.commit()

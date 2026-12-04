@@ -211,7 +211,7 @@ def test_a_retry_replaces_the_cache_only_when_the_new_read_has_words(tmp_path, s
     state = fb.retry_page(db, sheet)
     assert state["status"] == "read" and state["engine"] == "paddle" and state["seconds"] >= 0
     assert ocr.sheet_ocr(sheet.image_path, run=False)[0]["text"] == "NEW"
-    assert db.page.ocr == state and db.commits == 2
+    assert db.page.ocr == state and db.commits == 4  # per read: one before the OCR, one to save it
 
 
 def test_a_retry_uses_the_retry_limit_and_a_timeout_keeps_the_cache(tmp_path, stub, monkeypatch):
