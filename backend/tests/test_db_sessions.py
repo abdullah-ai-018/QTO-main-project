@@ -9,11 +9,11 @@ from app.core.config import Settings, settings
 PG = "postgresql+psycopg://drywall:drywall@db:5432/drywall"
 PG_CONTEXT = "postgresql+psycopg://drywall_context:drywall_context@context-db:5432/drywall_context"
 
-EXPECTED = "-c idle_in_transaction_session_timeout=60000 -c statement_timeout=120000 -c lock_timeout=5000"
+EXPECTED = "-c idle_in_transaction_session_timeout=900000 -c statement_timeout=120000 -c lock_timeout=5000"
 
 
 def test_defaults_are_the_agreed_limits():
-    assert settings.db_idle_in_transaction_timeout_s == 60
+    assert settings.db_idle_in_transaction_timeout_s == 900
     assert settings.db_statement_timeout_s == 120
     assert settings.db_lock_timeout_s == 5
     assert settings.migrate_statement_timeout_s > settings.db_statement_timeout_s
@@ -35,7 +35,7 @@ def test_context_database_keeps_its_own_statement_limit():
                                        statement_s=settings.context_db_statement_timeout_s,
                                        lock_s=settings.db_lock_timeout_s)
     assert "statement_timeout=15000" in args["options"]
-    assert "idle_in_transaction_session_timeout=60000" in args["options"]
+    assert "idle_in_transaction_session_timeout=900000" in args["options"]
     assert "lock_timeout=5000" in args["options"]
 
 

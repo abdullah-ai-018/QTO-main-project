@@ -93,7 +93,7 @@ class Settings(BaseSettings):
     # Postgres session limits, applied to every connection of both databases (main and context). Milliseconds on the
     # server. An idle transaction is ended after db_idle_in_transaction_timeout_s, so a session left open cannot block an
     # ALTER TABLE at startup. A statement or lock wait longer than these fails instead of hanging.
-    db_idle_in_transaction_timeout_s: int = 60
+    db_idle_in_transaction_timeout_s: int = 900
     db_statement_timeout_s: int = 120
     db_lock_timeout_s: int = 5
     # The context database keeps its own, shorter statement limit (row deletes there must stay quick, see indexing.py).
@@ -101,7 +101,7 @@ class Settings(BaseSettings):
     # The startup migration (core/migrate.py) runs longer statements, and retries a step that fails on a lock or a lost
     # connection: migrate_max_retries attempts, migrate_retry_delay_s apart, then it stops with a clear message.
     migrate_statement_timeout_s: int = 600
-    migrate_max_retries: int = 20
+    migrate_max_retries: int = 120
     migrate_retry_delay_s: float = 3.0
 
 
