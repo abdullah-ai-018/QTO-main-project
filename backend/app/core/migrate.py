@@ -41,6 +41,8 @@ STATEMENTS = [
     "ALTER TABLE plan_files ADD COLUMN IF NOT EXISTS sha256 VARCHAR(64)",
     "ALTER TABLE plan_files ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ",
     "ALTER TABLE plan_files ADD COLUMN IF NOT EXISTS replaces_id VARCHAR(36)",
+    "ALTER TABLE plan_files ADD COLUMN IF NOT EXISTS context_index_started_at TIMESTAMPTZ",
+    "ALTER TABLE plan_files ADD COLUMN IF NOT EXISTS context_index_error TEXT",
     "CREATE INDEX IF NOT EXISTS ix_plan_files_archived_at ON plan_files (archived_at)",
     "ALTER TABLE sheets ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ",
     "CREATE INDEX IF NOT EXISTS ix_sheets_archived_at ON sheets (archived_at)",

@@ -73,6 +73,11 @@ class Settings(BaseSettings):
     # and the queue moves on; the hard limit (the worker kills the task) must stay above the soft one.
     ocr_task_soft_limit_s: int = 840
     ocr_task_hard_limit_s: int = 900
+    # Time limits of the document context tasks (index_document_context, embed_document_context). At the soft limit the
+    # indexing saves the pages it finished, marks the rest pending and returns; the hard limit (the worker kills the task)
+    # must stay above the soft one. A task still marked running after the hard limit plus a grace is reported as failed.
+    context_task_soft_limit_s: int = 600
+    context_task_hard_limit_s: int = 720
     # Which OCR engine reads sheets. paddle = PaddleOCR (default). ocria = OCRia-nano-1 through the LiteParse package
     # (requirements-ocria.txt), with PaddleOCR when it fails or finds nothing. auto = OCRia when it is installed and its
     # weights are pulled, otherwise PaddleOCR. WARNING: the OCRia-nano-1 weights are under the OCRia-nano-1 Model

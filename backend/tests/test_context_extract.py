@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 import cv2
 import fitz
@@ -6,11 +7,13 @@ import numpy as np
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
+from app import worker
+from app.core.config import settings
 from app.core.db import Base
 from app.core import context_db
 from app.models import Organization, PlanFile, Project, Sheet, User
 from app.services.context import extract, indexing, models as context_models, store
-from app.services.documents import ocr
+from app.services.documents import ocr, ocr_fallback
 from app.services.documents import pdf_processing as pdf
 
 
@@ -203,11 +206,23 @@ def test_render_commits_context_to_a_separate_database_page_by_page(tmp_path, mo
     assert "context_pages" not in Base.metadata.tables
 
     monkeypatch.setattr(store, "save_page_context", save_page)
-    indexing.index_saved_pdf("pdf")
+    queued = []
+    monkeypatch.setattr(worker, "retry_page_ocr_task",
+                        SimpleNamespace(delay=lambda sheet_id, limit: queued.append((sheet_id, limit))))
+    indexing.index_saved_pdf("pdf")  # indexing never runs OCR: the page's OCR is queued instead
+    assert queued == [(saved[1], settings.ocr_page_timeout_s)] and ocr_calls == []
+    with context_sessions() as context:
+        assert context.get(context_models.ContextPage, saved[1]).status == "needs_ocr"
+
+    # The queued OCR task then reads the page (the read itself is stubbed) and saves the page's context again.
+    words = [{"text": "Embedded image note", "score": 0.91, "box": [45, 75, 180, 90]}]
+    monkeypatch.setattr(ocr, "reread_sheet", lambda image_path, timeout_s: words)
+    with source_sessions() as source:
+        ocr_fallback.retry_page(source, source.get(Sheet, saved[1]), settings.ocr_page_timeout_s)
     with context_sessions() as context:
         page = context.get(context_models.ContextPage, saved[1])
         assert page.status == "ok" and "Embedded image note" in page.full_text
-    assert ocr_calls == [(ocr_image, True)]
+    assert ocr_calls == []  # the read ran in the OCR task, not through the indexing's OCR call
 
 
 def _grid_page(pdf_file, rows):

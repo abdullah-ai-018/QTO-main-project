@@ -999,6 +999,20 @@ def _context_statuses(plan_id: str) -> dict[str, str] | None:
         return None
 
 
+CONTEXT_STUCK_GRACE_S = 120  # a run still marked running this long after its hard time limit was killed by the worker
+
+
+def _indexing_stuck(plan: PlanFile) -> bool:
+    """True when the page-text indexing was started and has run past its hard time limit (plus a grace): the worker
+    killed it, so nothing will finish it. A run that is merely queued has no start marker and is not stuck."""
+    started = plan.context_index_started_at
+    if started is None:
+        return False
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - started).total_seconds() > settings.context_task_hard_limit_s + CONTEXT_STUCK_GRACE_S
+
+
 def processing_state(db: Session, plan: PlanFile) -> dict:
     """The PDF's processing gate: {"processing_done": bool, "steps": [{key, label, state, message}], "blocking": the
     message of the first step not done, or ""}. A step is done, running or failed. Nothing here starts any work."""
@@ -1041,6 +1055,12 @@ def processing_state(db: Session, plan: PlanFile) -> dict:
             if failed:
                 shown = ", ".join(map(str, failed[:12])) + (" and more" if len(failed) > 12 else "")
                 steps.append(_step("page_text", FAILED, f"Page text could not be saved for page(s) {shown}. Retry indexing."))
+            elif _indexing_stuck(plan):
+                steps.append(_step("page_text", FAILED, "Page text indexing did not finish within its time limit and was "
+                                                        f"stopped ({saved} of {total} pages saved). Retry indexing."))
+            elif saved < total and plan.context_index_error:
+                steps.append(_step("page_text", FAILED, f"{plan.context_index_error} {saved} of {total} pages saved; the rest "
+                                                        "are pending. Retry indexing."))
             elif saved < total:
                 steps.append(_step("page_text", RUNNING, f"Saving page text: {saved} of {total}"))
             else:

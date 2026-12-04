@@ -103,6 +103,10 @@ class PlanFile(Base):
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     # The PDF this upload replaces ("Replace PDF"). It stays in use until this one is ready, then it is archived.
     replaces_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # The document context indexing: when the running task started (cleared when it ends; a task killed at its hard
+    # limit leaves it set, so the gate can report the step as failed), and why the last run stopped early.
+    context_index_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    context_index_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

@@ -541,10 +541,12 @@ def _page_tables(read: PageRead, transform: fitz.Matrix) -> tuple[list | None, s
 
 
 def extract_page_context(page: "fitz.Page | PageRead", sheet: Sheet, *, ocr_words: list[dict] | None = None,
-                         allow_ocr: bool = True, tables: list | None = None) -> dict:
+                         allow_ocr: bool = False, tables: list | None = None) -> dict:
     """Return one page's context. All location coordinates are rendered-image pixels. `page` is the page's PageRead (one
     read of the page, see pdf_processing.PageRead) or a fitz page, which is read here once. `tables` are the page's
-    tables when the caller has them already (computed with the same transform)."""
+    tables when the caller has them already (computed with the same transform). OCR runs inline only with allow_ocr=True
+    (no caller does that any more: indexing queues OCR on the OCR queue); otherwise a cached read is used and a page
+    without one is saved as needs_ocr."""
     read = as_read(page)
     zoom = fitz.Matrix(sheet.dpi / 72, sheet.dpi / 72)
     transform = read.rotation_matrix * zoom

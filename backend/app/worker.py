@@ -100,21 +100,39 @@ def run_ai_job_task(run_id: str) -> None:
     run_ai_job(run_id)
 
 
+# The document context tasks: a soft limit (the task saves what it finished and returns, so the queue moves on) and a hard
+# limit (the worker kills it; nothing runs after that, so the gate reports the step as failed). Both come from settings.
 @celery_app.task(name="index_document_context", autoretry_for=(SQLAlchemyError,), retry_backoff=10,
-                 retry_backoff_max=120, max_retries=5)
+                 retry_backoff_max=120, max_retries=5, time_limit=settings.context_task_hard_limit_s,
+                 soft_time_limit=settings.context_task_soft_limit_s)
 def index_document_context_task(file_id: str, retry_incomplete: bool = True) -> None:
+    """Index the saved pages of one PDF (no OCR here: pages that need it are queued on the OCR queue). Logs its start,
+    each page's result and its finish, in indexing.index_saved_pdf."""
     from app.services.context.indexing import index_saved_pdf, purge_deleted_context
 
-    index_saved_pdf(file_id, retry_incomplete)
-    purge_deleted_context()
+    try:
+        index_saved_pdf(file_id, retry_incomplete)
+        purge_deleted_context()
+    except SoftTimeLimitExceeded:  # the pages saved so far are kept; the rest are pending (see index_saved_pdf)
+        log.warning("Document context task for PDF %s stopped at its soft time limit", file_id)
     embed_document_task.delay(file_id)  # meaning search for the chatbot, once the page text is saved
 
 
-@celery_app.task(name="embed_document_context")
+@celery_app.task(name="embed_document_context", time_limit=settings.context_task_hard_limit_s,
+                 soft_time_limit=settings.context_task_soft_limit_s)
 def embed_document_task(file_id: str) -> None:
     from app.services.context.semantic import embed_saved_pdf
 
-    embed_saved_pdf(file_id)
+    log.info("Meaning search embedding started for PDF %s", file_id)
+    try:
+        embed_saved_pdf(file_id)
+    except SoftTimeLimitExceeded:  # nothing was saved by this run; the next one embeds what is missing
+        log.warning("Meaning search embedding for PDF %s stopped at its soft time limit", file_id)
+        return
+    except Exception:
+        log.exception("Meaning search embedding failed for PDF %s", file_id)
+        raise
+    log.info("Meaning search embedding finished for PDF %s", file_id)
 
 
 @celery_app.task(name="purge_document_context", autoretry_for=(SQLAlchemyError,), retry_backoff=10,
