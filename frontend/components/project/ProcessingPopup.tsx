@@ -169,7 +169,7 @@ function withUpload(steps: ProcessingStep[], uploading: boolean): ProcessingStep
 
 function currentLine(steps: ProcessingStep[], done: boolean): string {
   const running = steps.find((s) => s.state === "running");
-  if (running) return running.message ? `${running.label}: ${running.message}` : running.label;
+  if (running) return running.message ? (running.message.startsWith(running.label) ? running.message : `${running.label}: ${running.message}`) : running.label;
   if (done) return DONE_TEXT;
   const waiting = steps.find((s) => s.state === "waiting");
   if (waiting) return waiting.message ? `${waiting.label} (${waiting.message})` : waiting.label;

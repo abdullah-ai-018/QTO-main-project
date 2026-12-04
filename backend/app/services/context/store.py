@@ -27,7 +27,10 @@ from app.services.context.models import (
 # tables, title block, scale and entities are all there ("ok"), its text is not all there and OCR still has to read or
 # has not read it ("needs_ocr"), or it has no text at all ("no_text"). "failed" is a page that could not be saved.
 PAGE_OK, PAGE_NEEDS_OCR, PAGE_NO_TEXT, PAGE_FAILED = "ok", "needs_ocr", "no_text", "failed"
-PAGE_FINAL = (PAGE_OK, PAGE_NEEDS_OCR, PAGE_NO_TEXT)
+# "ready" is the status older releases wrote for a fully saved page; it still counts as saved so that projects
+# analysed before the rename do not stay locked forever. Pages saved again get the new names.
+PAGE_LEGACY_READY = "ready"
+PAGE_FINAL = (PAGE_OK, PAGE_NEEDS_OCR, PAGE_NO_TEXT, PAGE_LEGACY_READY)
 
 
 def _clean(value):
