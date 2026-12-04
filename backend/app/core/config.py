@@ -78,6 +78,9 @@ class Settings(BaseSettings):
     # must stay above the soft one. A task still marked running after the hard limit plus a grace is reported as failed.
     context_task_soft_limit_s: int = 600
     context_task_hard_limit_s: int = 720
+    # Time limits of one AI job (run_ai_job: the wall analysis of a PDF, including the tag search on its floor plans).
+    ai_task_soft_limit_s: int = 3600
+    ai_task_hard_limit_s: int = 3900
     # Which OCR engine reads sheets. paddle = PaddleOCR (default). ocria = OCRia-nano-1 through the LiteParse package
     # (requirements-ocria.txt), with PaddleOCR when it fails or finds nothing. auto = OCRia when it is installed and its
     # weights are pulled, otherwise PaddleOCR. WARNING: the OCRia-nano-1 weights are under the OCRia-nano-1 Model

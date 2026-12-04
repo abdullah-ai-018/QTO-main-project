@@ -93,7 +93,8 @@ def _start_uploaded_wall_catalog(file_id: str, created_by: str) -> None:
             log.warning("Could not auto-queue wall analysis for PDF %s (%s)", file_id, error.status_code)
 
 
-@celery_app.task(name="run_ai_job")
+@celery_app.task(name="run_ai_job", time_limit=settings.ai_task_hard_limit_s,
+                 soft_time_limit=settings.ai_task_soft_limit_s)
 def run_ai_job_task(run_id: str) -> None:
     from app.services.ai.ai_tasks import run_ai_job
 

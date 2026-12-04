@@ -76,7 +76,8 @@ def test_marking_floor_plans_during_processing_skips_other_pages_and_survives_on
         for index, kind in enumerate(("floor_plan", "wall_schedule", "floor_plan")):
             sheet = Sheet(id=f"s{index}", project_id="p", file_id="f", page_index=index, image_path=str(image),
                           thumb_path=str(image), width=20, height=20, dpi=72)
-            page = WallPage(sheet_id=sheet.id, classification={"kind": kind})
+            types = [{"tag": "A2", "file_id": "f"}] if kind == "wall_schedule" else []
+            page = WallPage(sheet_id=sheet.id, classification={"kind": kind}, wall_types=types)
             db.add_all([sheet, page])
             planned.append((sheet, page))
         run = AiRun(id="r", project_id="p", file_id="f", kind=wf.CATALOG, result={})
