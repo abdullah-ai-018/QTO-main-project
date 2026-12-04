@@ -976,6 +976,7 @@ PROCESSING_STEPS = {
     "title_block": "Reading sheet numbers and titles",
     "classify": "Classifying pages",
     "ocr": "Reading scanned pages with OCR",
+    "wall_tags": "Finding wall tags",
 }
 DONE, RUNNING, FAILED = "done", "running", "failed"
 
@@ -1015,7 +1016,8 @@ def _indexing_stuck(plan: PlanFile) -> bool:
 
 def processing_state(db: Session, plan: PlanFile) -> dict:
     """The PDF's processing gate: {"processing_done": bool, "steps": [{key, label, state, message}], "blocking": the
-    message of the first step not done, or ""}. A step is done, running or failed. Nothing here starts any work."""
+    message of the first step not done, or ""}. A step is done, running or failed. A failed tag search is only a warning
+    (the plans open without its marks). Nothing here starts any work."""
     from app.services.documents import ocr_fallback
     from app.services.documents.ocr_fallback import CORNER_REASON, SCANNED_PENDING
 
@@ -1097,7 +1099,16 @@ def processing_state(db: Session, plan: PlanFile) -> dict:
     else:
         steps.append(_step("ocr", DONE, "No scanned page is waiting for OCR"))
 
-    blocking = next((step["message"] for step in steps if step["state"] != DONE), "")
+    # 6. wall_tags: every floor plan was searched for the wall tags (or there is nothing to search).
+    if not rendered:
+        after_render("wall_tags", "Waiting for the pages to render")
+    else:
+        from app.services.ai.wall_workflow import tag_search_state
+
+        steps.append(_step("wall_tags", *tag_search_state(db, plan)))
+
+    blocking = next((step["message"] for step in steps
+                     if step["state"] != DONE and (step["key"], step["state"]) != ("wall_tags", FAILED)), "")
     return {"processing_done": not blocking, "steps": steps, "blocking": blocking}
 
 

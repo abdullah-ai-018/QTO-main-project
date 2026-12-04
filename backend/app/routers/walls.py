@@ -30,10 +30,12 @@ def _refresh_stalled(db: Session, project_id: str) -> None:
         db.expire_all()
 
 
-def _catalog_ready(db: Session, sheet: Sheet) -> None:
+def _catalog_ready(db: Session, sheet: Sheet, *, marked_is_enough: bool = False) -> None:
     source = workflow.latest_run(db, file_id=sheet.file_id)
     page = db.get(WallPage, sheet.id)
-    if not source or source.status != "done":
+    # An analysis that failed on other pages still leaves this page's marks open to the estimator's decisions.
+    marked = bool(marked_is_enough and source and source.status == "failed" and page and page.detected_at)
+    if not marked and (not source or source.status != "done"):
         raise HTTPException(409, "Finish wall information analysis on the project page first.")
     if not page or (page.classification or {}).get("kind") != workflow.FLOOR_PLAN:
         raise HTTPException(409, "Wall annotations are available on classified floor plans only.")
@@ -52,7 +54,9 @@ def start_catalog(db: Session, plan: PlanFile, user: User) -> dict:
     _refresh_stalled(db, plan.project_id)
     _lock_project(db, plan.project_id)
     prior = workflow.latest_run(db, file_id=plan.id)
-    if prior and prior.status in (*workflow.ACTIVE, "done"):
+    # A finished analysis runs again only for floor plans its tag search missed (nothing already read is paid again).
+    if prior and (prior.status in workflow.ACTIVE
+                  or prior.status == "done" and not workflow.unsearched_plans(db, plan)):
         return workflow.file_state(db, plan)
     if not workflow.configured("jev"):
         raise HTTPException(503, "Set TYPESAFE_API_KEY and turn off AI mock mode to analyze wall information.")
@@ -140,7 +144,7 @@ def review_wall(sheet_id: str, wall_id: str, body: WallReviewIn, db: Session = D
     sheet = get_sheet(db, sheet_id, user)
     _refresh_stalled(db, sheet.project_id)
     sheet = _lock_sheet(db, sheet)
-    _catalog_ready(db, sheet)
+    _catalog_ready(db, sheet, marked_is_enough=True)
     # Only a run that is going on blocks a decision. A plan whose tags were marked while the PDF was processed has no
     # sheet run at all, and its marks are shown, so the estimator can keep, remove or retype them.
     prior = workflow.latest_run(db, sheet_id=sheet.id)

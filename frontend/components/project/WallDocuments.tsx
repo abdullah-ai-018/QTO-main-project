@@ -40,6 +40,7 @@ export interface WallDocumentStatus {
   pages_done: number;
   pages: WallPageStatus[];
   wall_types: ExtractedWallType[];
+  unsearched_plans?: number; // floor plans the tag search missed
 }
 
 const STAGE: Record<string, string> = {
@@ -126,8 +127,9 @@ export default function WallDocuments({ projectId, files, workflows, onRefresh, 
         const busy = submitting.includes(file.id);
         const pendingPdf = file.status === "uploaded" || file.status === "processing";
         const errorsForFile = errors[file.id] || workflow?.error || file.error;
+        const missedPlans = workflow?.status === "done" && !!workflow.unsearched_plans;
         const canStart = file.status === "ready" && workflow &&
-          (workflow.status === "idle" || workflow.status === "failed");
+          (workflow.status === "idle" || workflow.status === "failed" || missedPlans);
         const classifiedPages = workflow?.pages.filter((page) => page.kind).length ?? 0;
         const extractedPages = workflow?.pages.filter((page) => page.has_wall_types && page.stage === "ready").length ?? 0;
         const informationPages = workflow?.pages.filter((page) => page.has_wall_types).length ?? 0;
@@ -155,7 +157,7 @@ export default function WallDocuments({ projectId, files, workflows, onRefresh, 
               )}
               {canStart && (
                 <button className="primary" disabled={busy} onClick={() => start(file.id)}>
-                  {busy ? "Starting…" : workflow.status === "failed" ? "Retry analysis" : "Analyze wall information"}
+                  {busy ? "Starting…" : workflow.status === "failed" ? "Retry analysis" : missedPlans ? "Retry wall tags" : "Analyze wall information"}
                 </button>
               )}
               <button className="ghost small" onClick={() => onReplace(file)} title="Upload a corrected PDF in place of this one">Replace PDF</button>

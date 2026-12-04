@@ -2,6 +2,8 @@
 
 import logging
 
+from celery.exceptions import SoftTimeLimitExceeded
+
 from app.core.db import SessionLocal
 from app.models import AiRun
 from app.services.ai import llm, wall_workflow
@@ -32,6 +34,10 @@ def run_ai_job(run_id: str) -> None:
         except llm.AIError as exc:
             logger.warning("Wall AI run %s failed", run_id)
             run.status, run.error = "failed", str(exc)[:1000]
+        except SoftTimeLimitExceeded:  # what was saved is kept; a new run does only what is missing
+            db.rollback()
+            logger.warning("Wall AI run %s stopped at its time limit", run_id)
+            run.status, run.error = "failed", "This job took longer than its time limit and was stopped. Run it again."
         except Exception as exc:
             db.rollback()
             logger.error("Wall AI run %s failed (%s)", run_id, type(exc).__name__)

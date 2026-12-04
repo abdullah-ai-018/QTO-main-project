@@ -10,6 +10,7 @@ from hashlib import sha256
 from typing import Literal
 
 import fitz
+from celery.exceptions import SoftTimeLimitExceeded
 from PIL import Image
 from sqlalchemy.orm import Session
 
@@ -32,6 +33,7 @@ REVERIFY = "wall_reverify"
 KINDS = (CATALOG, WORKFLOW, REVERIFY)
 ACTIVE = ("queued", "running")
 FLOOR_PLAN = "floor_plan"
+MARK_FAILED = "Wall tags could not be marked on this floor plan: "  # starts the page warning of a failed search
 BATCH_SIZE = 6
 COLORS = ("#1369C7", "#11844A", "#C57705", "#9047B3", "#047B89", "#BA4494",
           "#6052BD", "#677700", "#95572E", "#0074AB", "#266351", "#A44665",
@@ -169,6 +171,7 @@ def file_state(db: Session, plan: PlanFile) -> dict:
         "file_id": plan.id, "filename": plan.filename, "page_count": plan.page_count,
         "pages_done": plan.pages_done, "stage": (run.result or {}).get("stage", stage) if run else stage,
         "status": status, "message": message,
+        "unsearched_plans": len(unsearched_plans(db, plan)),
         "error": run.error if run else plan.error, "wall_types": _type_rows(rows),
         "pages": [{
             "sheet_id": sheet.id, "page_number": sheet.page_index + 1,
@@ -215,7 +218,7 @@ def sheet_state(db: Session, sheet: Sheet) -> dict:
         "page_kind": classification.get("kind"), "page_classification": classification or None,
         "scale_verified": verified, "red_ready": red_ready, "marks_found": marks_found, "stage": stage, "status": status, "error": error,
         "scale_verification": scale_description(sheet), "pixels_per_foot": sheet.pixels_per_foot,
-        "wall_types": catalog(db, sheet) if source and source.status == "done" else [],
+        "wall_types": catalog(db, sheet) if source and source.status in ("done", "failed") else [],
         "walls": walls, "progress": (run.result or {}).get("progress") if run else None,
         "coverage": page.detection_coverage if page else None,
         "ocr": ocr_fallback.page_state(page),
@@ -335,7 +338,7 @@ def _ocr_pass(db: Session, run: AiRun, document: fitz.Document, planned: list[tu
                 pages[sheet.id].catalog_warning = _join_warnings(pages[sheet.id].catalog_warning, note)
         db.commit()
         _stage(db, run, "ocr", progress={"completed": len(wanted), "total": len(wanted)}, ocr_note=ocr_fallback.summary(outcome))
-    except llm.AIError:
+    except (llm.AIError, SoftTimeLimitExceeded):
         raise
     except Exception:  # noqa: BLE001 - OCR is a fallback; the analysis must go on without it
         log.exception("The OCR fallback failed; the analysis goes on without it")
@@ -483,18 +486,106 @@ def _catalog_job(run: AiRun, db: Session) -> None:
     _stage(db, run, "wall_identification", progress={"completed": len(planned), "total": len(planned)})
 
 
+def _floor_plans(rows) -> list[tuple[Sheet, WallPage]]:
+    return [(sheet, page) for sheet, page in rows
+            if page is not None and (page.classification or {}).get("kind") == FLOOR_PLAN]
+
+
+def unsearched_plans(db: Session, plan: PlanFile) -> list[tuple[Sheet, WallPage]]:
+    """This PDF's floor plans whose tags were never searched, when there are wall types to search for."""
+    rows = _sheet_rows(db, project_id=plan.project_id, file_id=plan.id).all()
+    left = [(sheet, page) for sheet, page in _floor_plans(rows) if page.detected_at is None]
+    return left if left and catalog(db, left[0][0]) else []
+
+
+def _waiting_elsewhere(db: Session, project_id: str, file_id: str) -> list[tuple[Sheet, WallPage]]:
+    """Floor plans of the project's other analyzed PDFs that were never tried: when their PDF was analyzed there were
+    no wall types yet (the legend is in another PDF)."""
+    left = [(sheet, page) for sheet, page in _floor_plans(_sheet_rows(db, project_id=project_id).all())
+            if sheet.file_id != file_id and page.detected_at is None
+            and not (page.catalog_warning or "").startswith(MARK_FAILED)]
+    done = {key for key in {sheet.file_id for sheet, _ in left}
+            if (run := latest_run(db, file_id=key)) and run.status == "done"}
+    return [(sheet, page) for sheet, page in left if sheet.file_id in done]
+
+
+def _stalled(run: AiRun) -> bool:
+    """True when the worker lost this run (the same limits as routers.ai.clear_stuck; nothing is changed here)."""
+    from app.routers.ai import STUCK_QUEUED, STUCK_RUNNING
+
+    updated = run.updated_at
+    if updated is None or run.status not in ACTIVE:
+        return False
+    if updated.tzinfo is None:
+        updated = updated.replace(tzinfo=timezone.utc)
+    return now() - updated > (STUCK_RUNNING if run.status == "running" else STUCK_QUEUED)
+
+
+def _analysis_going(db: Session, project_id: str) -> bool:
+    files = db.query(PlanFile.id).filter(PlanFile.project_id == project_id, PlanFile.archived_at.is_(None))
+    return any((run := latest_run(db, file_id=key)) and run.status in ACTIVE and not _stalled(run) for (key,) in files)
+
+
+def tag_search_state(db: Session, plan: PlanFile) -> tuple[str, str]:
+    """The processing gate's tag search step for one rendered PDF: ("done" | "running" | "failed", message).
+
+    "failed" does not keep the plans locked (see pdf_processing.processing_state). Nothing here starts any work."""
+    rows = _sheet_rows(db, project_id=plan.project_id, file_id=plan.id).all()
+    plans = _floor_plans(rows)
+    unsearched = [(sheet, page) for sheet, page in plans if page.detected_at is None]
+    searched = len(plans) - len(unsearched)
+    run = latest_run(db, file_id=plan.id)
+    stalled = bool(run and _stalled(run))
+    classified = all(page is not None and page.classification is not None for _, page in rows)
+    types_read = classified and all(page.wall_types is not None for _, page in rows)
+    retry = "The floor plans can still be opened. Retry the analysis on the project page."
+    if run and run.status in ACTIVE and not stalled:
+        if not types_read:
+            return "running", "Waiting for the pages and wall types to be read"
+        if not unsearched:
+            others = len(_waiting_elsewhere(db, plan.project_id, plan.id))
+            if others:
+                return "running", f"Finding wall tags: {others} floor plans of other PDFs left"
+        return "running", f"Finding wall tags: {searched} of {len(plans)} floor plans"
+    failed = stalled or bool(run and run.status == "failed")
+    reason = "The worker did not finish this job." if stalled else (run and run.error) or "The analysis failed."
+    if not classified:
+        if failed:
+            return "failed", f"Wall tags were not searched: {reason[:300]} Retry the analysis on the project page."
+        return "running", "Waiting for the pages to be classified"
+    if not plans:
+        return "done", "No floor plans in this PDF, so there are no tags to find"
+    if not unsearched:
+        return "done", f"Wall tags searched on all {len(plans)} floor plans"
+    if not catalog(db, unsearched[0][0]) and (types_read or not failed):
+        return "done", "No wall types were found, so there are no tags to find"
+    if failed:
+        return "failed", f"Wall tags were found on {searched} of {len(plans)} floor plans: {reason[:300]} {retry}"
+    warnings = [page.catalog_warning for _, page in unsearched if (page.catalog_warning or "").startswith(MARK_FAILED)]
+    if run and not warnings and _analysis_going(db, plan.project_id):
+        return "done", f"{len(unsearched)} floor plans will be searched with the PDF being processed"
+    pages = ", ".join(str(sheet.page_index + 1) for sheet, _ in unsearched[:12]) + (" and more" if len(unsearched) > 12 else "")
+    detail = f" ({warnings[0][len(MARK_FAILED):][:200]})" if warnings else ""
+    return "failed", f"Wall tags could not be found on page(s) {pages}{detail}. {retry}"
+
+
 def _mark_all_floor_plans(run: AiRun, db: Session, planned: list[tuple[Sheet, WallPage]]) -> None:
-    """Find every catalog tag on every floor plan while the PDF is processed, so the marks are ready to open.
+    """Find every catalog tag on every floor plan while the PDF is processed, whether or not its scale is verified, so
+    the marks show as soon as it is. A page already searched is never searched again.
 
     The plans are searched a few at a time (the model's answer is the wait). A floor plan that cannot be read does not
     stop the others; its warning says what to do.
     """
-    plans = [(sheet, page) for sheet, page in planned
-             if (page.classification or {}).get("kind") == FLOOR_PLAN and page.detected_at is None]
+    plans = [(sheet, page) for sheet, page in _floor_plans(planned) if page.detected_at is None]
+    plans += _waiting_elsewhere(db, run.project_id, run.file_id)
+    # With no wall types there is nothing to search for, and the pages must stay unsearched for when there are.
+    if not plans or not catalog(db, plans[0][0]):
+        return
+
     def warn(sheet: Sheet, problem: str) -> None:
         db.rollback()
         page = db.get(WallPage, sheet.id)
-        page.catalog_warning = f"Wall tags could not be marked on this floor plan: {problem[:300]}"
+        page.catalog_warning = f"{MARK_FAILED}{problem[:300]}"
         db.commit()
 
     step = max(1, settings.ai_parallel)
@@ -506,6 +597,8 @@ def _mark_all_floor_plans(run: AiRun, db: Session, planned: list[tuple[Sheet, Wa
             try:  # reads the PDF page and its text; a damaged page is warned about, the others go on
                 inputs.append(_detect_inputs(db, sheet))
                 ready.append((sheet, page))
+            except SoftTimeLimitExceeded:
+                raise
             except Exception as exc:  # noqa: BLE001
                 log.exception("Floor plan %s could not be prepared for tag marking", sheet.id)
                 warn(sheet, f"this page could not be read ({type(exc).__name__})")
@@ -686,6 +779,8 @@ def _apply_detections(run: AiRun, db: Session, sheet: Sheet, page: WallPage, det
         position += 1
     page.detected_at, page.detection_model = now(), usage.get("model")
     page.detection_coverage = usage.get("coverage")
+    if (page.catalog_warning or "").startswith(MARK_FAILED):
+        page.catalog_warning = None
     if rescan:
         db.flush()  # new marks get their ids
         page.detection_coverage = {**(usage.get("coverage") or {}), PENDING: {

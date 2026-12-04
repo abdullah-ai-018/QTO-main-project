@@ -210,7 +210,7 @@ def test_the_gate_opens_once_every_step_is_done(gate):
     with primary() as db:
         state = pp.processing_state(db, db.get(PlanFile, "pdf"))
         assert state["processing_done"] is True
-        assert [step["state"] for step in state["steps"]] == ["done"] * 5
+        assert [step["state"] for step in state["steps"]] == ["done"] * 6
         pp.require_processed(db, db.get(Sheet, "page-1"))  # no error: the sheet opens
 
 
