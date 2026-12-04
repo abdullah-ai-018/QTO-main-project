@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api } from "@/lib/api";
-import type { PlanFile, ProcessingStep, ProcessingStepState } from "@/lib/types";
+import type { PlanFile, ProcessingGate, ProcessingStep, ProcessingStepState } from "@/lib/types";
 import type { WallDocumentStatus, WallPageStatus } from "./WallDocuments";
 
 interface ContextDoc {
@@ -31,7 +31,7 @@ const FINAL_RESULTS = stageAt("final_results");
 /** A workflow that has stopped for good, or waits for the estimator to verify the scale on a plan: its processing is finished. */
 const SETTLED = new Set(["done", "waiting_scale"]);
 
-interface Snapshot {
+interface ContextSnapshot {
   files: PlanFile[];
   workflows: WallDocumentStatus[];
   documents: ContextDoc[] | null;
@@ -41,24 +41,48 @@ interface Snapshot {
 export interface Reading {
   done: boolean;
   steps: ProcessingStep[];
-  /** True when the backend sent processing_done and steps itself. */
+  /** True when the backend sent its own gate (the project endpoint or the files' processing_done). */
   backend: boolean;
 }
 
+/** The backend's step, with the label of its PDF when the project has more than one. */
+function fromBackend(steps: ProcessingStep[], filename: string | null): ProcessingStep[] {
+  return steps.map((s) => ({
+    key: s.key,
+    label: filename ? `${filename}: ${s.label}` : s.label,
+    state: s.state,
+    message: s.message || null,
+  }));
+}
+
 /**
- * The one place that decides what the popup shows. When the backend sends processing_done and steps, they are used as they are.
- * Until then the same steps are worked out here from the fields the status already has (file status, pages, context, workflow stage).
+ * The one place that decides what the popup shows. The project gate (GET /projects/{id}/processing) is used when it is there.
+ * Next come the files' own processing_done and processing_steps. Responses from an older backend have neither: then the same
+ * steps are worked out here from the file status, the context and the wall workflow.
  */
-export function readStatus({ files, workflows, documents }: Snapshot): Reading {
-  const flagged: { processing_done?: boolean; steps?: ProcessingStep[] }[] =
-    files.some((f) => typeof f.processing_done === "boolean") ? files : workflows;
-  const items = flagged.filter((x) => typeof x.processing_done === "boolean");
-  if (items.length) {
-    return { backend: true, done: items.every((x) => x.processing_done === true), steps: items.flatMap((x) => x.steps ?? []) };
+export function readStatus(gate: ProcessingGate | null, snapshot: ContextSnapshot): Reading {
+  if (gate && typeof gate.processing_done === "boolean" && Array.isArray(gate.files)) {
+    const several = gate.files.length > 1;
+    return {
+      backend: true,
+      done: gate.processing_done,
+      steps: gate.files.flatMap((f) => fromBackend(f.steps ?? [], several ? f.filename : null)),
+    };
   }
-  const steps = fallbackSteps(files, workflows, documents);
+  const flagged = snapshot.files.filter((f) => typeof f.processing_done === "boolean");
+  if (flagged.length) {
+    const several = flagged.length > 1;
+    return {
+      backend: true,
+      done: flagged.every((f) => f.processing_done === true),
+      steps: flagged.flatMap((f) => fromBackend(f.processing_steps ?? [], several ? f.filename : null)),
+    };
+  }
+  const steps = fallbackSteps(snapshot.files, snapshot.workflows, snapshot.documents);
   return { backend: false, done: steps.every((s) => s.state === "done" || s.state === "failed"), steps };
 }
+
+const step = (label: string, state: ProcessingStepState, message: string | null): ProcessingStep => ({ key: label, label, state, message });
 
 function fallbackSteps(files: PlanFile[], workflows: WallDocumentStatus[], documents: ContextDoc[] | null): ProcessingStep[] {
   const live = files.filter((f) => f.status !== "failed");
@@ -73,24 +97,24 @@ function fallbackSteps(files: PlanFile[], workflows: WallDocumentStatus[], docum
   const pages = live.reduce((sum, f) => sum + (f.page_count || 0), 0);
   const rendered = live.reduce((sum, f) => sum + (f.status === "ready" ? f.page_count || 0 : f.pages_done || 0), 0);
   const progress = pages ? `${rendered} of ${pages}` : null;
-  const renderStep: ProcessingStep = rendering.length
-    ? { name: "Rendering pages", state: "running", message: progress }
+  const renderStep = rendering.length
+    ? step("Rendering pages", "running", progress)
     : failedFile
-      ? { name: "Rendering pages", state: "failed", message: failedFile.error || "This PDF could not be read" }
-      : { name: "Rendering pages", state: "done", message: progress };
+      ? step("Rendering pages", "failed", failedFile.error || "This PDF could not be read")
+      : step("Rendering pages", "done", progress);
 
   // Saving the text of every page (the chatbot's context).
   const docPages = documents?.reduce((sum, d) => sum + (d.page_count || 0), 0) ?? 0;
   const saved = documents?.reduce((sum, d) => sum + (d.saved_pages || 0), 0) ?? 0;
   const indexing = !!documents?.some((d) => d.status === "indexing");
-  const contextStep: ProcessingStep = {
-    name: "Reading text and tables (context saved)",
-    state: files.length === 0 ? "done" : indexing ? "running" : rendering.length ? "waiting" : "done",
-    message: docPages ? `${saved} of ${docPages}` : null,
-  };
+  const contextStep = step(
+    "Reading text and tables (context saved)",
+    files.length === 0 ? "done" : indexing ? "running" : rendering.length ? "waiting" : "done",
+    docPages ? `${saved} of ${docPages}` : null,
+  );
 
   // The wall workflow: one step per group of stages. A failed workflow fails every step from its stage on.
-  const wallStep = (name: string, lo: number, hi: number): ProcessingStep => {
+  const wallStep = (label: string, lo: number, hi: number): ProcessingStep => {
     let running = false;
     let waiting = false;
     let failure: string | null = null;
@@ -106,12 +130,12 @@ function fallbackSteps(files: PlanFile[], workflows: WallDocumentStatus[], docum
       else waiting = true;
       if (w.status === "idle") idle = true;
     }
-    if (failure !== null) return { name, state: "failed", message: failure };
-    if (running) return { name, state: "running", message: null };
+    if (failure !== null) return step(label, "failed", failure);
+    if (running) return step(label, "running", null);
     if (waiting || missing > 0) {
-      return { name, state: "waiting", message: idle || missing > 0 ? "Start it with Analyze wall information" : null };
+      return step(label, "waiting", idle || missing > 0 ? "Start it with Analyze wall information" : null);
     }
-    return { name, state: "done", message: null };
+    return step(label, "done", null);
   };
 
   // Reading the pages without text (OCR): one page at a time.
@@ -120,14 +144,14 @@ function fallbackSteps(files: PlanFile[], workflows: WallDocumentStatus[], docum
   const ocrTotal = wallPages.filter((p) => p.ocr && (p.ocr.pending || p.ocr.status != null)).length;
   const ocrDone = wallPages.filter((p) => p.ocr && !p.ocr.pending && p.ocr.status != null).length;
   const ocrWaits = missing > 0 || lists.some((w) => !SETTLED.has(w.status) && w.status !== "failed" && stageAt(w.stage) <= OCR_STAGE);
-  const ocrStep: ProcessingStep = {
-    name: "Reading pages without text (OCR)",
-    state: ocrPending ? "running" : ocrWaits ? "waiting" : "done",
-    message: ocrTotal ? `${ocrDone} of ${ocrTotal}` : null,
-  };
+  const ocrStep = step(
+    "Reading pages without text (OCR)",
+    ocrPending ? "running" : ocrWaits ? "waiting" : "done",
+    ocrTotal ? `${ocrDone} of ${ocrTotal}` : null,
+  );
 
   return [
-    { name: UPLOAD, state: "done", message: null },
+    step(UPLOAD, "done", null),
     renderStep,
     contextStep,
     wallStep("Reading wall types", WALL_INFORMATION, WALL_INFORMATION),
@@ -139,16 +163,16 @@ function fallbackSteps(files: PlanFile[], workflows: WallDocumentStatus[], docum
 
 /** Puts the upload step first, and marks it running while this person's upload is still going. */
 function withUpload(steps: ProcessingStep[], uploading: boolean): ProcessingStep[] {
-  const list = steps.some((s) => s.name === UPLOAD) ? steps : [{ name: UPLOAD, state: "done" as const, message: null }, ...steps];
-  return uploading ? list.map((s) => (s.name === UPLOAD ? { ...s, state: "running" as const } : s)) : list;
+  const list = steps.some((s) => s.label === UPLOAD) ? steps : [step(UPLOAD, "done", null), ...steps];
+  return uploading ? list.map((s) => (s.label === UPLOAD ? { ...s, state: "running" as const } : s)) : list;
 }
 
 function currentLine(steps: ProcessingStep[], done: boolean): string {
   const running = steps.find((s) => s.state === "running");
-  if (running) return running.message ? `${running.name}: ${running.message}` : running.name;
+  if (running) return running.message ? `${running.label}: ${running.message}` : running.label;
   if (done) return DONE_TEXT;
   const waiting = steps.find((s) => s.state === "waiting");
-  if (waiting) return waiting.message ? `${waiting.name} (${waiting.message})` : waiting.name;
+  if (waiting) return waiting.message ? `${waiting.label} (${waiting.message})` : waiting.label;
   return "Working on the project";
 }
 
@@ -176,12 +200,12 @@ function StepList({ steps }: { steps: ProcessingStep[] }) {
   return (
     <ul className="po-steps">
       {steps.map((s) => (
-        <li key={s.name} className={`po-step ${STEP_CLASS[s.state]}`}>
+        <li key={s.key} className={`po-step ${STEP_CLASS[s.state]}`}>
           <span className="po-dot" aria-hidden="true">
             {s.state === "running" ? <span className="po-mini" /> : s.state === "done" ? "✓" : s.state === "failed" ? "!" : ""}
           </span>
           <span>
-            {s.name}
+            {s.label}
             {s.state === "failed" ? (
               <span className="xs error"> · {s.message || "Failed"}</span>
             ) : s.message ? (
@@ -221,22 +245,30 @@ export default function ProcessingPopup({ projectId, uploading = false, modal = 
   useEffect(() => {
     if (stop) return;
     let live = true;
-    const tick = () => {
-      Promise.all([
-        api<PlanFile[]>(`/projects/${projectId}/files`),
-        api<{ files: WallDocumentStatus[] }>(`/projects/${projectId}/wall-workflow`),
-        api<{ documents: ContextDoc[] }>(`/projects/${projectId}/document-context`).catch(() => ({ documents: null })),
-      ]).then(([files, workflow, context]) => {
+    const tick = async () => {
+      try {
+        // The project gate first; an older backend does not have it (the call fails), so the status is read the old way.
+        const raw = await api<ProcessingGate>(`/projects/${projectId}/processing`).catch(() => null);
+        const gate = raw && typeof raw.processing_done === "boolean" && Array.isArray(raw.files) ? raw : null;
+        const snapshot = gate ? null : await Promise.all([
+          api<PlanFile[]>(`/projects/${projectId}/files`),
+          api<{ files: WallDocumentStatus[] }>(`/projects/${projectId}/wall-workflow`),
+          api<{ documents: ContextDoc[] }>(`/projects/${projectId}/document-context`).catch(() => ({ documents: null })),
+        ]);
         if (!live) return;
-        const reading = readStatus({ files, workflows: workflow.files, documents: context.documents });
-        // Without the backend's own flag, a status that is done must hold on a second read before it counts (no flash between stages).
+        const reading = snapshot
+          ? readStatus(null, { files: snapshot[0], workflows: snapshot[1].files, documents: snapshot[2].documents })
+          : readStatus(gate, { files: [], workflows: [], documents: null });
+        // Without the backend's own gate, a status that is done must hold on a second read before it counts (no flash between stages).
         const done = reading.backend ? reading.done : reading.done && rawDone.current !== false;
         rawDone.current = reading.done;
         setSnap({ loaded: true, done, steps: reading.steps });
-      }).catch(() => {});
+      } catch {
+        /* keep the last status; the next tick tries again */
+      }
     };
-    tick();
-    const timer = window.setInterval(tick, POLL_MS);
+    void tick();
+    const timer = window.setInterval(() => void tick(), POLL_MS);
     return () => {
       live = false;
       window.clearInterval(timer);

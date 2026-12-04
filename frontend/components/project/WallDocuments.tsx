@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { sheetTypeLabel } from "@/lib/format";
-import type { OcrState, PlanFile, ProcessingStep } from "@/lib/types";
+import type { OcrState, PlanFile } from "@/lib/types";
 import { useProcessing } from "./ProcessingPopup";
 
 export interface WallPageStatus {
@@ -40,9 +40,6 @@ export interface WallDocumentStatus {
   pages_done: number;
   pages: WallPageStatus[];
   wall_types: ExtractedWallType[];
-  /** From the backend when it sends them (see ProcessingPopup). */
-  processing_done?: boolean;
-  steps?: ProcessingStep[];
 }
 
 const STAGE: Record<string, string> = {

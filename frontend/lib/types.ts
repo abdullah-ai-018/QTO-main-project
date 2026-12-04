@@ -42,20 +42,34 @@ export interface PlanFile {
   /** "restored": this PDF was read here before and its earlier work came back; "already_here": it is in use. */
   restored?: "restored" | "already_here" | null;
   restored_walls?: number | null;
-  /** From the backend when it sends them: true once every step of this PDF's processing is finished. */
+  /** The backend's gate for this PDF: true once every step of its processing is finished. */
   processing_done?: boolean;
-  /** From the backend when it sends them: the steps the processing popup shows. */
-  steps?: ProcessingStep[];
+  /** The backend's steps for this PDF, shown in the processing popup. */
+  processing_steps?: ProcessingStep[];
   created_at: string;
 }
 
+/** "waiting" is only used by the client's fallback (the backend sends done, running or failed). */
 export type ProcessingStepState = "done" | "running" | "failed" | "waiting";
 
-/** One line of the processing popup: what is happening, how far it got, and why it failed or waits. */
+/** One step of a PDF's processing: state and a message for the progress popup. */
 export interface ProcessingStep {
-  name: string;
+  key: string;
+  label: string;
   state: ProcessingStepState;
   message: string | null;
+}
+
+/** GET /projects/{id}/processing: the project gate, and each PDF's own gate and steps. */
+export interface ProcessingGate {
+  processing_done: boolean;
+  files: {
+    file_id: string;
+    filename: string;
+    processing_done: boolean;
+    steps: ProcessingStep[];
+    blocking?: unknown;
+  }[];
 }
 
 export interface Sheet {
