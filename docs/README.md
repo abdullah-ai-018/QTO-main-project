@@ -18,6 +18,21 @@ walls and get the materials counted. This folder is the up-to-date description o
 | [TEST_REPORT.md](TEST_REPORT.md) | See the latest full test: wall sides, tag marks, takeoff math, chatbot, on a real PDF |
 | [FLOWCHART.html](FLOWCHART.html) | Open the one-page picture of the workflow |
 
+## Regression check
+
+`backend/tests/regression/run_regression.py` runs the offline text rules (page text, sheet number and title, page kind,
+wall tags from the legend) on the known plan sets and compares them with `expected.json`. It calls no AI model, writes
+nothing to the database and takes a few minutes. Put the plan PDFs named in `expected.json` in one folder, then, from
+the repository root:
+
+```
+PLAN_DIR="C:/Users/you/Downloads" python backend/tests/regression/run_regression.py
+```
+
+It prints a PASS/FAIL row for every check with the exact difference, and exits 0 only when every check that ran
+passes. PDFs missing from `PLAN_DIR` are listed as not run. The same check runs in pytest only when `PLAN_DIR` is set:
+`PLAN_DIR=... python -m pytest tests/regression -q` from `backend/`.
+
 ## The system in one minute
 
 1. The estimator uploads a PDF. It is checked, every page is rendered, and the page text is saved.
