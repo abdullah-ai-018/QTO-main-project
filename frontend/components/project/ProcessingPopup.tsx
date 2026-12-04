@@ -295,8 +295,8 @@ export default function ProcessingPopup({ projectId, uploading = false, modal = 
           <h2>Processing the project</h2>
           <p className="muted" role="status">{now}</p>
           <StepList steps={steps} />
-          {/* Closed only when nothing runs: the next step waits for the estimator (Analyze wall information). */}
-          {!running && <button className="ghost small" onClick={dismiss}>Close</button>}
+          {/* Always closable: floor plans stay locked until processing is done, and a step that was never started says so above. */}
+          <button className="ghost small" onClick={dismiss}>Close</button>
         </div>
       </div>
     );
