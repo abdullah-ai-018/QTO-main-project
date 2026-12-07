@@ -146,3 +146,29 @@ def test_the_model_is_not_called_for_a_printed_height(world):
     wall_section(world, extra=[line("9'-0\" CLG. HT.", 1600, 850)])
     result = world.find("A3", ask=never)
     assert result["usage"]["calls"] == 0
+
+
+# ---------- the sections the estimator names ----------
+
+def test_named_sections_are_measured_with_a_statement_and_saved_for_the_chatbot(api, world):
+    wall_section(world, number="A-501")
+    wall_section(world, number="A-502", title="WALL SECTIONS 2")
+    body = api.post(f"/sheets/{world.plan.id}/section-heights",
+                    json={"tag": "A3", "sections": ["A-501", "A 502"]}).json()
+    assert body["sections"] == ["A-501", "A 502"]
+    assert len(body["statements"]) == 2 and "accuracy 80%" in body["statements"][0]
+    assert {page["sheet"] for page in body["pages"]} == {"A-501", "A-502"}
+    assert any(v["method"] == "measured" for v in body["variants"])
+    # the same answer is what the saved wall type shows, which the chatbot reads
+    saved = api.get(f"/sheets/{world.plan.id}/section-heights", params={"tag": "A3"}).json()
+    assert any(v["method"] == "measured" for v in saved["variants"])
+    # and the project-wide wall type answer that the chatbot reads carries the measured height
+    answers = sh.wall_type_answers(world.db, "project")
+    assert any(v["method"] == "measured" for v in answers[sh.tag_key("A3")]["variants"])
+
+
+def test_an_unknown_section_name_is_said_plainly_and_measures_nothing(api, world):
+    wall_section(world, number="A-501")
+    body = api.post(f"/sheets/{world.plan.id}/section-heights", json={"tag": "A3", "sections": ["Z-999"]}).json()
+    assert body["variants"] == [] and body["pages"] == []
+    assert "No sheet of this set has one of those names" in body["warnings"][0]

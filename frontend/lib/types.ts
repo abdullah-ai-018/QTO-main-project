@@ -442,6 +442,9 @@ export interface SectionHeightsReply {
   warnings: string[];
   cached: boolean;
   usage?: Record<string, unknown>;
+  /** One line per section the estimator named: the height found there and its accuracy. */
+  statements?: string[];
+  sections?: string[];
 }
 
 export interface WallTakeoffNumbers {

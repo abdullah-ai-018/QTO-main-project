@@ -620,3 +620,72 @@ def wall_type_answers(db: Session, project_id: str) -> dict[str, dict]:
     return out
 
 
+
+
+# ------------------------------------------------------------------ the sections the estimator names
+
+SECTION_LIMIT = 2  # the estimator names at most two sections of the set for one wall type
+
+
+def _name_key(value: str | None) -> str:
+    """A sheet name as the estimator types it: letters and digits only, so "A-501", "a 501" and "A501" are one name."""
+    return re.sub(r"[^a-z0-9]", "", (value or "").lower())
+
+
+def named_pages(db: Session, context: Session, project_id: str, names: list[str]) -> list[dict]:
+    """The pages of the set whose sheet number or title is one of the names given (at most SECTION_LIMIT)."""
+    keys = [key for key in (_name_key(name) for name in names) if len(key) >= 3]
+    plans = [plan.id for plan in _plans(db, project_id)]
+    out = []
+    for page in _page_rows(context, plans):
+        printed = {_name_key(page.sheet_number), _name_key(page.title)}
+        if any(key == found or key in found for key in keys for found in printed if found):
+            out.append({"page": page, "score": 0, "reason": "named by the estimator", "lines": _lines(context, page.id),
+                        "has_tag": False})
+        if len(out) == SECTION_LIMIT:
+            break
+    return out
+
+
+def find_named_sections(db: Session, context: Session, project_id: str, sheet: Sheet, tag: str, names: list[str], *,
+                        ask: Ask | None = default_ask, load_image=None) -> dict:
+    """The height of wall type `tag` measured on the sections the estimator named, one measurement per named section.
+    Each height comes with its accuracy and a one-line statement; the measured variants are saved like the others, so
+    the chatbot reads them with the rest of the project's wall heights."""
+    tag = (tag or "").strip()
+    load_image = load_image or _open_page_image
+    usage = {"model": "", "input_tokens": 0, "output_tokens": 0, "calls": 0}
+    warnings: list[str] = []
+    statements: list[str] = []
+    result = {"tag": tag, "variants": [], "usage": usage, "warnings": warnings, "pages": [], "version": LOGIC_VERSION,
+              "statements": statements, "sections": list(names)}
+    if not tag:
+        warnings.append("No wall type was given.")
+        return result
+    items = named_pages(db, context, project_id, names)
+    if not items:
+        warnings.append("No sheet of this set has one of those names. Type the name as it is printed, such as A-501.")
+        return result
+    plans = [plan.id for plan in _plans(db, project_id)]
+    limits = wall_limits(db, context, plans, sheet, tag)
+    found: list[dict] = []
+    for item in items:
+        page = item["page"]
+        label = f"{page.sheet_number or 'page'} (page {page.page_number})"
+        result["pages"].append({"sheet": page.sheet_number, "page": page.page_number, "reason": item["reason"]})
+        if ask is None:
+            warnings.append(f"{label}: the model was not used, so nothing was measured")
+            continue
+        measured = _believable(measure_page(item, tag, ask, load_image, usage, warnings, label), limits, warnings, label)
+        for variant in measured:
+            found.append({**variant, "sheet": page.sheet_number, "page": page.page_number})
+            statements.append(f"{tag} on {label}: {feet_inches(variant['height_ft'])} to the "
+                              f"{TOP_WORDS.get(variant['top'], variant['top']).lower()}, accuracy "
+                              f"{round(variant['confidence'] * 100)}%.")
+        if not measured:
+            statements.append(f"{tag} on {label}: no height could be measured here.")
+    if not found and ask is not None:
+        warnings.insert(0, f"No height could be measured for {tag} on the named sections.")
+    _adopt_tops(found)
+    result["variants"] = _merge(found)
+    return result

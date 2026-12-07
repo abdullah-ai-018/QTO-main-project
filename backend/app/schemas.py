@@ -422,6 +422,7 @@ class SectionHeightsIn(BaseModel):
     tag: str = Field(min_length=1, max_length=30)
     refresh: bool = False
     measure: bool = False  # the estimator asks for a measurement even when a height is printed
+    sections: list[str] = Field(default_factory=list, max_length=2)  # sheet names to measure, e.g. ["A-501", "A-502"]
 
 
 class SectionHeightSource(BaseModel):
@@ -446,6 +447,8 @@ class SectionHeightVariant(BaseModel):
 class SectionHeightsOut(BaseModel):
     tag: str
     variants: list[SectionHeightVariant] = Field(default_factory=list)
+    statements: list[str] = Field(default_factory=list)  # one line per named section: the height and its accuracy
+    sections: list[str] = Field(default_factory=list)
     usage: dict = Field(default_factory=dict)
     warnings: list[str] = Field(default_factory=list)
     pages: list[dict] = Field(default_factory=list)

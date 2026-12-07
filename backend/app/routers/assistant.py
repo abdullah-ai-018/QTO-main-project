@@ -138,6 +138,27 @@ def find_section_heights(sheet_id: str, body: SectionHeightsIn, db: Session = De
 
     sheet = get_sheet(db, sheet_id, user)
     tag = body.tag.strip().upper()
+    if body.sections:  # the estimator named the sections: measure exactly those, every time
+        try:
+            with _context_session() as context:
+                stamp = sh.context_stamp(context, db, sheet.project_id)
+                over_budget = qto_assistant._budget_used(db, user)
+                result = sh.find_named_sections(db, context, sheet.project_id, sheet, tag, body.sections,
+                                                ask=None if over_budget else sh.default_ask)
+                if over_budget:
+                    result["warnings"].append("The company's daily AI budget is used up, so nothing was measured.")
+        except (ContextUnavailable, SQLAlchemyError) as exc:
+            log.warning("Named sections could not read the context database (%s)", type(exc).__name__)
+            raise HTTPException(503, "The saved drawing text is not available right now.") from exc
+        # The floor's other answers for this wall type (printed, computed) stay; the named measurements join them.
+        saved = _cached_section_heights(db, sheet.id, tag)
+        if saved and saved.result.get("version") == sh.LOGIC_VERSION:
+            kept = [v for v in saved.result.get("variants", []) if (v.get("sheet"), v.get("page")) not in
+                    {(n.get("sheet"), n.get("page")) for n in result["variants"] if n.get("method") == "measured"}]
+            result["variants"] = kept + result["variants"]
+        sh.record_usage(db, sheet.project_id, sheet.id, user, result["usage"])
+        sh.save_result(db, sheet, tag, result, stamp, user.id)
+        return SectionHeightsOut(**result)
     try:
         with _context_session() as context:
             stamp = sh.context_stamp(context, db, sheet.project_id)
