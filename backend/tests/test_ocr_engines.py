@@ -326,3 +326,57 @@ def test_the_pending_flag_allows_for_the_second_engine(engines, monkeypatch):
     assert seconds_pending() == 600 + 300 + fb.PENDING_GRACE_S
     monkeypatch.setattr(settings, "ocr_engine", "paddle")
     assert seconds_pending() == 600 + fb.PENDING_GRACE_S
+
+
+# ---------- PaddleOCR's own budget: a page it gets stuck on goes to OCRia ----------
+
+def test_a_page_paddle_cannot_finish_in_its_budget_goes_to_ocria(engines, monkeypatch):
+    import time as clock
+
+    monkeypatch.setattr(settings, "ocr_paddle_budget_s", 0.05)
+
+    def stuck():
+        clock.sleep(0.1)
+        ocr._check_time()  # what Paddle does between two tiles
+        return PADDLE
+
+    engines.paddle = stuck
+    with ocr.time_limit(600):
+        assert ocr.ocr_image(IMG) == OCRIA
+    assert engines.calls == ["paddle", "ocria"] and ocr.last_engine() == "ocria"
+
+
+def test_paddle_stops_after_one_tile_when_its_pace_cannot_finish_the_page(monkeypatch):
+    import time as clock
+
+    calls = []
+
+    class Slow:
+        def predict(self, tile):
+            calls.append(tile.shape)
+            clock.sleep(0.05)
+            return [{"rec_texts": [], "rec_scores": [], "rec_boxes": []}]
+
+    monkeypatch.setattr(ocr, "_get_engine", lambda: Slow())
+    sheet = np.zeros((1500, 5000, 3), np.uint8)  # three tiles of drawing, no blank paper
+    with ocr.time_limit(0.07), pytest.raises(ocr.OcrTimeout):
+        ocr.paddle_image(sheet)
+    assert len(calls) == 1  # it did not wait for the other two tiles
+
+
+def test_the_paddle_budget_leaves_the_page_limit_for_ocria(engines, monkeypatch):
+    monkeypatch.setattr(settings, "ocr_paddle_budget_s", 180)
+    seen = {}
+
+    def paddle():
+        seen["paddle"] = ocr._seconds_left()
+        raise ocr.OcrTimeout("stuck")
+
+    def second():
+        seen["ocria"] = ocr._seconds_left()
+        return OCRIA
+
+    engines.paddle, engines.ocria = paddle, second
+    with ocr.time_limit(600):
+        assert ocr.ocr_image(IMG) == OCRIA
+    assert seen["paddle"] <= 180 and seen["ocria"] > 290  # OCRia still gets its own budget

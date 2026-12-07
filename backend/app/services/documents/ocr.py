@@ -74,6 +74,24 @@ def _check_time() -> None:
         raise OcrTimeout("OCR ran out of time on this page")
 
 
+def _seconds_left() -> float | None:
+    deadline = getattr(_limit, "deadline", None)
+    return None if deadline is None else deadline - time.monotonic()
+
+
+@contextmanager
+def _paddle_budget(seconds: float):
+    """PaddleOCR's share of the page: its own budget, never past the page's limit (which stays in place for OCRia)."""
+    left = _seconds_left()
+    share = seconds if seconds and seconds > 0 else None
+    if left is not None:
+        share = max(0.0, left) if share is None else min(share, max(0.0, left))
+    with time_limit(share) if share is not None else nullcontext():
+        if share is not None and share <= 0:
+            raise OcrTimeout("OCR ran out of time on this page")
+        yield
+
+
 def mkldnn_supported() -> bool:
     return platform.machine().lower() in ("x86_64", "amd64")
 
@@ -187,7 +205,8 @@ def _paddle_then_ocria(img: np.ndarray) -> list[dict]:
         failures.append("PaddleOCR stopped the worker on this page")
     else:
         try:
-            words = _run("paddle", img)
+            with _paddle_budget(settings.ocr_paddle_budget_s):
+                words = _run("paddle", img)
             if words:
                 return words
             paddle_empty = True
@@ -256,11 +275,11 @@ def paddle_image(img: np.ndarray) -> list[dict]:
     h, w = img.shape[:2]
     engine = _get_engine()
     found: list[dict] = []
-    for x0, y0, x1, y1 in _tiles(w, h):
+    tiles = [box for box in _tiles(w, h)
+             if (piece := img[box[1]:box[3], box[0]:box[2]]).size and piece.min() <= 245]  # blank paper is skipped
+    for done, (x0, y0, x1, y1) in enumerate(tiles):
         _check_time()
         tile = img[y0:y1, x0:x1]
-        if tile.size == 0 or tile.min() > 245:  # blank paper
-            continue
         # Same input size every time: PaddlePaddle keeps a cache per input shape, so ragged edge
         # tiles would grow memory page after page. Pad with white paper instead.
         if tile.shape[0] != TILE or tile.shape[1] != TILE:
@@ -268,8 +287,14 @@ def paddle_image(img: np.ndarray) -> list[dict]:
             padded[: tile.shape[0], : tile.shape[1]] = tile
             tile = padded
         tile = np.ascontiguousarray(tile)
+        started = time.monotonic()
         with _lock:  # one inference at a time per process
             res = engine.predict(tile)
+        left = _seconds_left()
+        remaining = len(tiles) - done - 1
+        if left is not None and remaining and (time.monotonic() - started) * remaining > left:
+            # This pace will not finish the page in time: stop now and let the second engine read it.
+            raise OcrTimeout("PaddleOCR would not finish this page in time")
         if not res:
             continue
         r = res[0]

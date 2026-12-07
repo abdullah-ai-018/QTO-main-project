@@ -68,6 +68,10 @@ class Settings(BaseSettings):
     ocr_max_pages_per_pdf: int = 0
     ocr_max_side_px: int = 2800  # the sheet image is shrunk to this long side before OCR (150 dpi is 5400 px on 36 in)
     ocr_page_timeout_s: int = 600  # OCR stops starting new tiles on a page after this many seconds
+    # PaddleOCR's own share of a page. A page it cannot finish in this time (a dense notes sheet, maps, photos) is handed
+    # to OCRia-nano-1 at once, which reads such a page in seconds. After the first tile Paddle also stops early when its
+    # pace shows it would not finish in time, so a stuck page costs about this long, not the whole page limit.
+    ocr_paddle_budget_s: int = 180
     ocr_retry_timeout_s: int = 900  # a page the estimator asks to read again (a worker task) gets this long instead
     # Seconds OCRia-nano-1, the second engine, gets for a page PaddleOCR could not read, on top of the page's own limit.
     ocr_ocria_timeout_s: int = 300
