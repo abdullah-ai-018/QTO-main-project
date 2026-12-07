@@ -414,9 +414,11 @@ def measure_page(item: dict, tag: str, ask: Ask, load_image, usage: dict, warnin
     """One image crop around the tag to the model; at most one variant back."""
     page, lines = item["page"], item["lines"]
     anchors = _tag_boxes(lines, tag)
+    point = item.get("point")  # the estimator's own point on the section (sheet pixels): measured there
+    centre = [point[0], point[1], point[0], point[1]] if point else (anchors[0] if anchors else None)
     try:
         image = load_image(page)
-        png, box, dpi = _crop(image, page, anchors[0] if anchors else None)
+        png, box, dpi = _crop(image, page, centre)
         answer, used = ask(SYSTEM, _prompt(tag), SCHEMA, [png])
         _add_usage(usage, used)
     except AIError as exc:
@@ -648,7 +650,7 @@ def named_pages(db: Session, context: Session, project_id: str, names: list[str]
 
 
 def find_named_sections(db: Session, context: Session, project_id: str, sheet: Sheet, tag: str, names: list[str], *,
-                        ask: Ask | None = default_ask, load_image=None) -> dict:
+                        ask: Ask | None = default_ask, load_image=None, points: dict | None = None) -> dict:
     """The height of wall type `tag` measured on the sections the estimator named, one measurement per named section.
     Each height comes with its accuracy and a one-line statement; the measured variants are saved like the others, so
     the chatbot reads them with the rest of the project's wall heights."""
@@ -676,6 +678,8 @@ def find_named_sections(db: Session, context: Session, project_id: str, sheet: S
         if ask is None:
             warnings.append(f"{label}: the model was not used, so nothing was measured")
             continue
+        point = (points or {}).get(page.sheet_number) or (points or {}).get(_name_key(page.sheet_number))
+        item = {**item, "point": point} if point else item
         measured = _believable(measure_page(item, tag, ask, load_image, usage, warnings, label), limits, warnings, label)
         for variant in measured:
             found.append({**variant, "sheet": page.sheet_number, "page": page.page_number})

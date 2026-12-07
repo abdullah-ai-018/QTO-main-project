@@ -423,6 +423,7 @@ class SectionHeightsIn(BaseModel):
     refresh: bool = False
     measure: bool = False  # the estimator asks for a measurement even when a height is printed
     sections: list[str] = Field(default_factory=list, max_length=2)  # sheet names to measure, e.g. ["A-501", "A-502"]
+    points: dict[str, list[float]] = Field(default_factory=dict)  # optional: {sheet name: [x, y]} the cut point, sheet px
 
 
 class SectionHeightSource(BaseModel):

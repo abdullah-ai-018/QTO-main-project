@@ -143,8 +143,9 @@ def find_section_heights(sheet_id: str, body: SectionHeightsIn, db: Session = De
             with _context_session() as context:
                 stamp = sh.context_stamp(context, db, sheet.project_id)
                 over_budget = qto_assistant._budget_used(db, user)
+                points = {name: point for name, point in body.points.items() if len(point) == 2}
                 result = sh.find_named_sections(db, context, sheet.project_id, sheet, tag, body.sections,
-                                                ask=None if over_budget else sh.default_ask)
+                                                ask=None if over_budget else sh.default_ask, points=points)
                 if over_budget:
                     result["warnings"].append("The company's daily AI budget is used up, so nothing was measured.")
         except (ContextUnavailable, SQLAlchemyError) as exc:

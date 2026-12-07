@@ -172,3 +172,14 @@ def test_an_unknown_section_name_is_said_plainly_and_measures_nothing(api, world
     body = api.post(f"/sheets/{world.plan.id}/section-heights", json={"tag": "A3", "sections": ["Z-999"]}).json()
     assert body["variants"] == [] and body["pages"] == []
     assert "No sheet of this set has one of those names" in body["warnings"][0]
+
+
+def test_a_point_given_for_a_named_section_is_where_the_crop_is_taken(world, monkeypatch):
+    wall_section(world, number="A-501")
+    seen = []
+    real_crop = sh._crop
+    monkeypatch.setattr(sh, "_crop", lambda image, page, anchor: (seen.append(anchor), real_crop(image, page, anchor))[1])
+    result = sh.find_named_sections(world.db, world.context, "project", world.plan, "A3", ["A-501"],
+                                    ask=stub(measured_answer()), load_image=blank_image, points={"A-501": [1500, 785]})
+    assert seen and seen[0] == [1500, 785, 1500, 785]
+    assert any(v["method"] == "measured" for v in result["variants"])
