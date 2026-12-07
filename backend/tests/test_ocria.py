@@ -139,8 +139,24 @@ def test_engine_loads_once_per_process(monkeypatch):
     first = ocria._get_engine()
     second = ocria._get_engine()
     assert first is second
-    assert built == [{"ocr_backend": "ocria-nano", "output_format": "json", "quiet": True}]
+    assert built == [{"ocr_backend": "ocria-nano", "output_format": "json", "quiet": True, "pool_size": 1,
+                      "parse_timeout": ocria.settings.ocr_ocria_timeout_s}]
     monkeypatch.setattr(ocria, "_engine", None)
+
+
+class ParseTimeoutError(Exception):
+    """Same name as LiteParse's, which is how ocria recognises it."""
+
+
+@pytest.mark.parametrize("raised, expected", [(ParseTimeoutError(), ocr.OcrTimeout), (RuntimeError("x"), RuntimeError)])
+def test_a_parse_that_does_not_finish_stops_the_parser(monkeypatch, raised, expected):
+    closed = []
+    fake = FakeEngine(raised)
+    fake.close = lambda: closed.append(True)
+    monkeypatch.setattr(ocria, "_engine", fake)
+    with pytest.raises(expected):
+        ocria.ocr_image(np.zeros((10, 10, 3), np.uint8))
+    assert closed == [True] and ocria._engine is None  # the next page gets a new parser
 
 
 # ------------------------------------------------------------------ engine choice and fallback
@@ -171,8 +187,7 @@ def dispatch(monkeypatch):
     return SimpleNamespace(calls=calls, ocria=set_ocria, engine=set_engine)
 
 
-def test_paddle_is_the_default_and_ocria_is_not_called(dispatch, monkeypatch):
-    assert Settings.model_fields["ocr_engine"].default == "paddle"
+def test_paddle_alone_does_not_call_ocria(dispatch):
     dispatch.ocria(OCRIA_WORDS)
     dispatch.engine("paddle")
     assert ocr.ocr_image(IMG) == PADDLE_WORDS
@@ -228,7 +243,7 @@ def test_timeout_is_not_swallowed_by_the_fallback(dispatch):
     assert dispatch.calls == ["ocria"]
 
 
-def test_unknown_engine_name_means_paddle(dispatch, caplog):
+def test_unknown_engine_name_means_the_default_order(dispatch, caplog):
     dispatch.ocria(OCRIA_WORDS)
     dispatch.engine("tesseract")
     with caplog.at_level(logging.WARNING):

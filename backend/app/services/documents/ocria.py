@@ -1,16 +1,19 @@
 """OCRia-nano-1 as an OCR engine for sheet images (LlamaIndex, run through the LiteParse package).
 
-OCR_ENGINE=ocria or auto reads a sheet with this module first (see `ocr.ocr_image`); PaddleOCR is the fallback.
+By default (OCR_ENGINE=paddle_then_ocria) this is the second engine: it reads a page PaddleOCR could not (see
+`ocr.ocr_image`). OCR_ENGINE=ocria or auto puts it first.
 
 LICENCE WARNING: the OCRia-nano-1 weights are under the OCRia-nano-1 Model License (modified Open RAIL-M). Free only for
 organisations under $2M gross revenue AND under $2M total funding, and not for a document parsing or OCR product that
-competes with LlamaParse or LlamaCloud. Nothing in this module downloads the weights. The owner pulls them once with
-`lit models pull ocria-nano` after reading and accepting that licence. Until then `ocr_image` raises OcriaUnavailable.
+competes with LlamaParse or LlamaCloud. The owner approved it for this project. Nothing in this module downloads the
+weights: the Docker build pulls them (`lit models pull ocria-nano`, skipped if it fails), and they are never committed.
+Without them `ocr_image` raises OcriaUnavailable.
 
 The package is optional and imported lazily, so the backend starts without it (requirements-ocria.txt).
 Output has the same shape as PaddleOCR's: [{"text", "score", "box": [x0, y0, x1, y1]}] in sheet-image pixels.
 """
 
+import atexit
 import logging
 import os
 import tempfile
@@ -18,7 +21,9 @@ import threading
 
 import numpy as np
 
-log = logging.getLogger(__name__)
+from app.core.config import settings
+
+log =logging.getLogger(__name__)
 
 MODEL_NAME = "ocria-nano"
 MIN_SCORE = 0.6  # the same floor PaddleOCR words must clear (ocr.MIN_SCORE)
@@ -43,9 +48,31 @@ def _get_engine():
                 raise OcriaUnavailable("the liteparse package is not installed (pip install -r requirements-ocria.txt)") from exc
             if not any(m.name == MODEL_NAME and m.complete for m in models.list()):
                 raise OcriaUnavailable("the OCRia-nano-1 weights are not pulled (lit models pull ocria-nano, after the licence is accepted)")
-            _engine = LiteParse(ocr_backend=MODEL_NAME, output_format="json", quiet=True)
+            # pool_size=1: LiteParse parses in a child process of its own, killed at parse_timeout. That is what makes the
+            # time budget real (one parse is a single native call) and keeps a crash of OCRia out of the worker.
+            _engine = LiteParse(ocr_backend=MODEL_NAME, output_format="json", quiet=True, pool_size=1,
+                                parse_timeout=settings.ocr_ocria_timeout_s if settings.ocr_ocria_timeout_s > 0 else None)
+            atexit.register(_close_at_exit, _engine)  # LiteParse's own __del__ crashes the interpreter at shutdown
             log.info("OCRia-nano-1 loaded")
         return _engine
+
+
+def _close_at_exit(engine) -> None:
+    try:
+        engine.close()
+    except Exception:  # noqa: BLE001 - the process is ending
+        pass
+
+
+def _discard(engine) -> None:
+    """Stop a parser whose parse did not finish normally, so its child can never answer for the next page."""
+    global _engine
+    with _load_lock:
+        if _engine is engine:
+            _engine = None
+    close = getattr(engine, "close", None)
+    if close is not None:
+        close()
 
 
 def words_from_result(result, width: int, height: int) -> list[dict]:
@@ -76,7 +103,8 @@ def words_from_result(result, width: int, height: int) -> list[dict]:
 
 
 def ocr_image(img: np.ndarray) -> list[dict]:
-    """OCR one whole image (RGB or grey uint8). Raises OcriaUnavailable when the engine is not ready."""
+    """OCR one whole image (RGB or grey uint8). Raises OcriaUnavailable when the engine is not ready, and
+    ocr.OcrTimeout when the parse runs past OCR_OCRIA_TIMEOUT_S."""
     from PIL import Image
 
     if img.ndim == 2:
@@ -88,7 +116,15 @@ def ocr_image(img: np.ndarray) -> list[dict]:
     try:
         Image.fromarray(np.ascontiguousarray(img[..., :3])).save(path, compress_level=1)
         with _parse_lock:
-            result = engine.parse(path)
+            try:
+                result = engine.parse(path)
+            except BaseException as exc:  # the task's soft time limit included
+                _discard(engine)
+                if type(exc).__name__ == "ParseTimeoutError":  # by name: liteparse is optional
+                    from app.services.documents.ocr import OcrTimeout
+
+                    raise OcrTimeout("OCRia-nano-1 ran past its time limit") from exc
+                raise
     finally:
         try:
             os.remove(path)

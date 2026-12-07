@@ -69,21 +69,26 @@ class Settings(BaseSettings):
     ocr_max_side_px: int = 2800  # the sheet image is shrunk to this long side before OCR (150 dpi is 5400 px on 36 in)
     ocr_page_timeout_s: int = 600  # OCR stops starting new tiles on a page after this many seconds
     ocr_retry_timeout_s: int = 900  # a page the estimator asks to read again (a worker task) gets this long instead
+    # Seconds OCRia-nano-1, the second engine, gets for a page PaddleOCR could not read, on top of the page's own limit.
+    ocr_ocria_timeout_s: int = 300
     # Time limits of one OCR task (retry_page_ocr, read_title_corner). At the soft limit the page is saved as timed out
-    # and the queue moves on; the hard limit (the worker kills the task) must stay above the soft one.
-    ocr_task_soft_limit_s: int = 840
-    ocr_task_hard_limit_s: int = 900
+    # and the queue moves on; the hard limit (the worker kills the task) is above the soft one. One task may run both
+    # engines, so ocr_task_limits() raises values too low for the page or retry timeout plus ocr_ocria_timeout_s.
+    ocr_task_soft_limit_s: int = 1440
+    ocr_task_hard_limit_s: int = 1560
     # Time limits of the document context tasks (index_document_context, embed_document_context). At the soft limit the
     # indexing saves the pages it finished, marks the rest pending and returns; the hard limit (the worker kills the task)
     # must stay above the soft one. A task still marked running after the hard limit plus a grace is reported as failed.
     context_task_soft_limit_s: int = 600
     context_task_hard_limit_s: int = 720
-    # Which OCR engine reads sheets. paddle = PaddleOCR (default). ocria = OCRia-nano-1 through the LiteParse package
-    # (requirements-ocria.txt), with PaddleOCR when it fails or finds nothing. auto = OCRia when it is installed and its
-    # weights are pulled, otherwise PaddleOCR. WARNING: the OCRia-nano-1 weights are under the OCRia-nano-1 Model
+    # Which OCR engine reads sheets. paddle_then_ocria (default) = PaddleOCR, and OCRia-nano-1 through the LiteParse
+    # package (requirements-ocria.txt) for a page PaddleOCR cannot read (error, time limit, out of memory, no words).
+    # paddle = PaddleOCR only. ocria = OCRia first, PaddleOCR when it fails or finds nothing. auto = as ocria, quietly
+    # using PaddleOCR when OCRia is not set up. WARNING: the OCRia-nano-1 weights are under the OCRia-nano-1 Model
     # License (modified Open RAIL-M): free only for organisations under $2M revenue AND under $2M funding, and never for
-    # a product that competes with LlamaParse or LlamaCloud. Read the licence before using ocria or auto.
-    ocr_engine: str = "paddle"  # paddle | ocria | auto
+    # a product that competes with LlamaParse or LlamaCloud. The owner approved it for this project; anyone else running
+    # this must read it first.
+    ocr_engine: str = "paddle_then_ocria"  # paddle_then_ocria | paddle | ocria | auto
     # Time limits of the render task (process_file, reading an uploaded PDF) and the AI job task (run_ai_job, wall
     # analysis). Soft: the task stops with SoftTimeLimitExceeded and is logged. Hard: the worker kills it. Hard above soft.
     render_task_soft_limit_s: int = 5400
@@ -103,6 +108,16 @@ class Settings(BaseSettings):
     migrate_statement_timeout_s: int = 600
     migrate_max_retries: int = 120
     migrate_retry_delay_s: float = 3.0
+
+
+OCR_LIMIT_MARGIN_S = 120  # model loading, the tile in progress when a limit passes, and saving the result
+
+
+def ocr_task_limits(s: Settings) -> tuple[int, int]:
+    """(soft, hard) seconds of one OCR task: the configured values, never less than what both engines may need."""
+    reading = max(s.ocr_page_timeout_s, s.ocr_retry_timeout_s) + s.ocr_ocria_timeout_s
+    soft = max(s.ocr_task_soft_limit_s, reading + OCR_LIMIT_MARGIN_S)
+    return soft, max(s.ocr_task_hard_limit_s, soft + OCR_LIMIT_MARGIN_S)
 
 
 def ai_mode(s: Settings) -> str:

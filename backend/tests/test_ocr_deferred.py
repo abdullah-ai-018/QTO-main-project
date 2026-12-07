@@ -204,10 +204,10 @@ def test_a_page_that_cannot_be_queued_is_marked_could_not_read(world, monkeypatc
 
 
 def test_ocr_tasks_have_a_hard_and_a_soft_time_limit_from_settings():
-    assert worker.retry_page_ocr_task.time_limit == settings.ocr_task_hard_limit_s == 900
-    assert worker.retry_page_ocr_task.soft_time_limit == settings.ocr_task_soft_limit_s == 840
-    assert worker.read_title_corner_task.time_limit == 900
-    assert worker.read_title_corner_task.soft_time_limit == 840
+    assert worker.retry_page_ocr_task.time_limit == settings.ocr_task_hard_limit_s == 1560
+    assert worker.retry_page_ocr_task.soft_time_limit == settings.ocr_task_soft_limit_s == 1440
+    assert worker.read_title_corner_task.time_limit == 1560
+    assert worker.read_title_corner_task.soft_time_limit == 1440
 
 
 def test_the_default_cap_is_zero_which_means_no_limit(monkeypatch):
@@ -236,7 +236,7 @@ def test_a_stuck_page_times_out_and_the_next_page_still_runs(world, monkeypatch)
         first = fb.page_state(db.get(WallPage, "s00"))
         second = fb.page_state(db.get(WallPage, "s01"))
     assert first["status"] == "timed out"
-    assert first["reason"] == "OCR took longer than 14 minutes, skipped; you can retry it from the page list"
+    assert first["reason"] == "OCR took longer than 24 minutes, skipped; you can retry it from the page list"
     assert first["pending"] is False
     assert second["status"] == "read"
 
@@ -244,7 +244,7 @@ def test_a_stuck_page_times_out_and_the_next_page_still_runs(world, monkeypatch)
 def test_a_timed_out_page_can_be_retried_and_is_read(world, monkeypatch):
     add_file(world, "file", str(world.tmp / "none.pdf"), 1)
     add_sheet(world, "s00", "file", 0, sheet_png(world.tmp / "s00.png"),
-              fb.read_state(fb.TIMED_OUT, "OCR took longer than 14 minutes, skipped; you can retry it from the page list"))
+              fb.read_state(fb.TIMED_OUT, "OCR took longer than 24 minutes, skipped; you can retry it from the page list"))
     monkeypatch.setattr(ocr, "ocr_image", lambda img: [word("A-101", [420, 300, 480, 320])])
     monkeypatch.setattr(pp, "_save_rendered_context", lambda *a, **k: True)
     worker.retry_page_ocr_task("s00")  # the estimator's retry: no time given, so the retry limit applies
@@ -264,7 +264,7 @@ def test_a_title_corner_task_that_hits_the_soft_limit_is_saved_as_timed_out(worl
     with world.session() as db:
         state = fb.page_state(db.get(WallPage, "s00"))
     assert state["status"] == "timed out" and state["pending"] is False
-    assert "OCR took longer than 14 minutes" in state["reason"]
+    assert "OCR took longer than 24 minutes" in state["reason"]
 
 
 # ---------------------------------------------------------------- the OCR task: budget, failure, context

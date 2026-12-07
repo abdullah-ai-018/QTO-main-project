@@ -6,6 +6,10 @@ a CPU, so it is never run blindly: only pages that matter are read, one page at 
 and each page gives up after `ocr_page_timeout_s`. There is no page cap by default (`ocr_max_pages_per_pdf` = 0). A
 page that is not read keeps a plain warning; a skipped or failed OCR never fails the run.
 
+A page is read by PaddleOCR first and by OCRia-nano-1 when that fails (see `ocr.ocr_image`). When both fail the page is
+saved with both reasons and left; the estimator can retry it. A crash that kills the worker process is handled by the
+notes of `ocr_attempts`: the redelivered task skips the engine that crashed.
+
 Every page OCR considers gets a state (see `read_state`): its status, the reason, the seconds it took, the engine and
 the time. The state is saved on the page (`WallPage.ocr`) and shown per page. An estimator can read one page again
 from the page list; that runs as a worker task (`retry_page`) with the longer `ocr_retry_timeout_s`.
@@ -22,9 +26,9 @@ import fitz
 from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
+from app.core.config import ocr_task_limits, settings
 from app.models import Sheet, WallPage
-from app.services.documents import ocr
+from app.services.documents import ocr, ocr_attempts
 from app.services.documents.ocr import ocr_enabled, sheet_ocr
 from app.services.documents.search import page_lines
 
@@ -90,7 +94,8 @@ def read_title_corner(image_path: str, timeout_s: float | None = None) -> list[d
     if img is None:
         return []
     limit = settings.ocr_page_timeout_s if timeout_s is None else timeout_s
-    return corner_ocr(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), limit)
+    with ocr_attempts.page_attempt(image_path, "corner"):
+        return corner_ocr(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), limit)
 
 
 PRIORITY = {"wall_types": 0, "floor_plan": 1, "wall_schedule": 2, "legend": 3, "no_sheet_identity": 4}
@@ -176,7 +181,7 @@ def read_state(status: str, reason: str | None = None, seconds: float | None = N
 
 def soft_limit_state(seconds: float | None = None) -> dict:
     """The state of a page whose OCR task reached its soft time limit: timed out, with the plain reason the estimator sees."""
-    minutes = f"{settings.ocr_task_soft_limit_s / 60:g}"
+    minutes = f"{ocr_task_limits(settings)[0] / 60:g}"
     return read_state(TIMED_OUT, f"OCR took longer than {minutes} minutes, skipped; you can retry it from the page list",
                       seconds)
 
@@ -210,7 +215,7 @@ def read_pages(sheets: list, budget: OcrBudget) -> OcrOutcome:
             cached = None
         if cached:
             outcome.read.append(sheet.id)
-            outcome.states[sheet.id] = read_state(CACHED)
+            outcome.states[sheet.id] = read_state(CACHED, engine=ocr.cached_engine(sheet.image_path))
         else:
             todo.append(sheet)
     if todo and not ocr_enabled():
@@ -230,13 +235,15 @@ def read_pages(sheets: list, budget: OcrBudget) -> OcrOutcome:
         started = time.monotonic()
         try:
             words = sheet_ocr(sheet.image_path, timeout_s=settings.ocr_page_timeout_s)
+        except ocr.OcrFailed as exc:
+            state = failed_read_state(exc, _elapsed(started))
         except ocr.OcrTimeout:
             state = read_state(TIMED_OUT, f"OCR ran past its {settings.ocr_page_timeout_s} second limit", _elapsed(started))
         except Exception as exc:  # noqa: BLE001 - OCR is a fallback; any failure leaves the page as it was
             log.warning("OCR fallback failed on sheet %s: %s", sheet.id, exc)
             state = read_state(FAILED, "the OCR engine stopped with an error", _elapsed(started))
         else:
-            engine = ocr.last_engine() or ocr.ocr_engine_name()
+            engine = ocr.last_engine() or ocr.first_engine()
             if words:
                 state = read_state(READ, None, _elapsed(started), engine)
             else:
@@ -278,6 +285,11 @@ def failed_state(reason: str) -> dict:
     return read_state(FAILED, reason)
 
 
+def failed_read_state(error: "ocr.OcrFailed", seconds: float) -> dict:
+    """The state of a page no engine could read: the reasons, and "timed out" when running out of time was one."""
+    return read_state(TIMED_OUT if error.timed_out else FAILED, error.reason, seconds)
+
+
 def page_state(page: WallPage | None) -> dict | None:
     """The OCR state the read model and the API show for a page, with `pending` while a retry is queued or running."""
     if page is None or not page.ocr:
@@ -291,7 +303,8 @@ def page_state(page: WallPage | None) -> dict | None:
 
 def mark_pending(page: WallPage, time_limit_s: float) -> None:
     """Mark a retry as queued on the page. Its pending flag lapses by itself if the worker never finishes."""
-    until = datetime.now(timezone.utc) + timedelta(seconds=time_limit_s + PENDING_GRACE_S)
+    seconds = time_limit_s + ocr.second_engine_budget_s() + PENDING_GRACE_S
+    until = datetime.now(timezone.utc) + timedelta(seconds=seconds)
     page.ocr = {**(page.ocr or {}), "pending_until": until.isoformat()}
 
 
@@ -317,33 +330,38 @@ def retry_page(db: Session, sheet: Sheet, time_limit_s: float | None = None) -> 
     # block the startup migration. The values are taken first because a commit expires the loaded rows.
     sheet_id, image_path = sheet.id, sheet.image_path
     db.commit()
-    if not ocr_enabled():
-        state = failed_state("OCR is turned off on this server")
-    else:
+    with ocr_attempts.page_attempt(image_path) as attempt:  # covers the whole task: see ocr_attempts.MAX_DEATHS
+        if not ocr_enabled():
+            state = failed_state("OCR is turned off on this server")
+        else:
+            try:
+                words = ocr.reread_sheet(image_path, limit)
+                engine = ocr.last_engine() or ocr.first_engine()
+                if words:
+                    state = read_state(READ, None, _elapsed(started), engine)
+                else:
+                    state = read_state(FAILED, "no text was found on it", _elapsed(started), engine)
+            except SoftTimeLimitExceeded:  # the task's soft time limit: saved as timed out, so the queue moves on
+                state = soft_limit_state(_elapsed(started))
+            except ocr.OcrFailed as exc:
+                state = failed_read_state(exc, _elapsed(started))
+            except ocr.OcrTimeout:
+                which = "limit" if time_limit_s else "retry limit"
+                state = read_state(TIMED_OUT, f"OCR ran past its {limit} second {which}", _elapsed(started))
+            except Exception as exc:  # noqa: BLE001 - a failed read is reported on the page, never raised
+                log.warning("OCR read failed on sheet %s: %s", sheet_id, type(exc).__name__)
+                state = read_state(FAILED, "the OCR engine stopped with an error", _elapsed(started))
+        page.ocr = state  # the last result; a failed read keeps the cache file, so the page still has the words read before
+        db.commit()
+        if attempt.exhausted:  # the process keeps dying on this page: nothing more is done with it
+            return state
         try:
-            words = ocr.reread_sheet(image_path, limit)
-            engine = ocr.last_engine() or ocr.ocr_engine_name()
-            if words:
-                state = read_state(READ, None, _elapsed(started), engine)
-            else:
-                state = read_state(FAILED, "no text was found on it", _elapsed(started), engine)
-        except SoftTimeLimitExceeded:  # the task's soft time limit: saved as timed out, so the queue moves on
-            state = soft_limit_state(_elapsed(started))
-        except ocr.OcrTimeout:
-            which = "limit" if time_limit_s else "retry limit"
-            state = read_state(TIMED_OUT, f"OCR ran past its {limit} second {which}", _elapsed(started))
-        except Exception as exc:  # noqa: BLE001 - a failed read is reported on the page, never raised
-            log.warning("OCR read failed on sheet %s: %s", sheet_id, type(exc).__name__)
-            state = read_state(FAILED, "the OCR engine stopped with an error", _elapsed(started))
-    page.ocr = state  # the last result; a failed read keeps the cache file, so the page still has the words read before
-    db.commit()
-    try:
-        from app.services.documents.pdf_processing import refresh_page_after_ocr
+            from app.services.documents.pdf_processing import refresh_page_after_ocr
 
-        refresh_page_after_ocr(db, sheet, words)
-    except Exception:  # noqa: BLE001 - the state is saved; a context that cannot be refreshed never fails the read
-        db.rollback()
-        log.exception("Could not refresh the context of sheet %s after OCR", sheet.id)
+            refresh_page_after_ocr(db, sheet, words)
+        except Exception:  # noqa: BLE001 - the state is saved; a context that cannot be refreshed never fails the read
+            db.rollback()
+            log.exception("Could not refresh the context of sheet %s after OCR", sheet.id)
     return state
 
 
@@ -370,10 +388,11 @@ def queue_scanned_pages(db: Session, file_id: str) -> tuple[list[tuple[str, floa
     skipped: list[str] = []
     limit = settings.ocr_page_timeout_s
     cap = settings.ocr_max_pages_per_pdf
+    extra = ocr.second_engine_budget_s()  # a page's turn can take both engines' time
     for row in waiting:
         if cap <= 0 or len(queued) < cap:
             kind = "corner" if (row.ocr or {}).get("reason") == CORNER_REASON else "scanned"
-            mark_pending(row, limit * (len(queued) + 1))
+            mark_pending(row, (limit + extra) * (len(queued) + 1) - extra)  # mark_pending adds this page's extra
             queued.append((row.sheet_id, limit, kind))
         else:
             row.ocr = read_state(SKIPPED, f"the limit of {settings.ocr_max_pages_per_pdf} OCR pages per PDF was reached")
@@ -397,32 +416,37 @@ def read_corner_page(db: Session, sheet: Sheet, time_limit_s: float | None = Non
     # block the startup migration. The values are taken first because a commit expires the loaded rows.
     sheet_id, image_path = sheet.id, sheet.image_path
     db.commit()
-    if not ocr_enabled():
-        state = failed_state("OCR is turned off on this server")
-    else:
+    with ocr_attempts.page_attempt(image_path, "corner") as attempt:
+        if not ocr_enabled():
+            state = failed_state("OCR is turned off on this server")
+        else:
+            try:
+                words = read_title_corner(image_path, limit)
+                engine = ocr.last_engine() or ocr.first_engine()
+                if words:
+                    state = read_state(READ, None, _elapsed(started), engine)
+                else:
+                    state = read_state(FAILED, "no text was found in the title block", _elapsed(started), engine)
+            except SoftTimeLimitExceeded:  # the task's soft time limit: saved as timed out, so the queue moves on
+                state = soft_limit_state(_elapsed(started))
+            except ocr.OcrFailed as exc:
+                state = failed_read_state(exc, _elapsed(started))
+            except ocr.OcrTimeout:
+                state = read_state(TIMED_OUT, f"OCR ran past its {limit} second limit", _elapsed(started))
+            except Exception as exc:  # noqa: BLE001 - a failed title block read is reported on the page, never raised
+                log.warning("Title block OCR failed on sheet %s: %s", sheet_id, type(exc).__name__)
+                state = read_state(FAILED, "the OCR engine stopped with an error", _elapsed(started))
+        page.ocr = state
+        db.commit()
+        if attempt.exhausted:
+            return state
         try:
-            words = read_title_corner(image_path, limit)
-            engine = ocr.last_engine() or ocr.ocr_engine_name()
-            if words:
-                state = read_state(READ, None, _elapsed(started), engine)
-            else:
-                state = read_state(FAILED, "no text was found in the title block", _elapsed(started), engine)
-        except SoftTimeLimitExceeded:  # the task's soft time limit: saved as timed out, so the queue moves on
-            state = soft_limit_state(_elapsed(started))
-        except ocr.OcrTimeout:
-            state = read_state(TIMED_OUT, f"OCR ran past its {limit} second limit", _elapsed(started))
-        except Exception as exc:  # noqa: BLE001 - a failed title block read is reported on the page, never raised
-            log.warning("Title block OCR failed on sheet %s: %s", sheet_id, type(exc).__name__)
-            state = read_state(FAILED, "the OCR engine stopped with an error", _elapsed(started))
-    page.ocr = state
-    db.commit()
-    try:
-        from app.services.documents.pdf_processing import refresh_page_after_corner
+            from app.services.documents.pdf_processing import refresh_page_after_corner
 
-        refresh_page_after_corner(db, sheet, words)
-    except Exception:  # noqa: BLE001 - the state is saved; a context that cannot be refreshed never fails the read
-        db.rollback()
-        log.exception("Could not refresh the context of sheet %s after its title block read", sheet.id)
+            refresh_page_after_corner(db, sheet, words)
+        except Exception:  # noqa: BLE001 - the state is saved; a context that cannot be refreshed never fails the read
+            db.rollback()
+            log.exception("Could not refresh the context of sheet %s after its title block read", sheet.id)
     return state
 
 
