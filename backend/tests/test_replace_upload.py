@@ -78,7 +78,7 @@ def test_replace_pdf_archives_the_picked_pdf_only_when_the_new_one_is_ready(monk
     monkeypatch.setattr(pp.fitz, "open", broken)
     try:
         pp.process_file("new")
-    except RuntimeError:
+    except (RuntimeError, ValueError):  # the check at the start of process_file refuses the unreadable file
         pass
     assert db.get(PlanFile, "new").status == "failed"
     assert live() == {"old", "new"}  # the failed replacement hid nothing
