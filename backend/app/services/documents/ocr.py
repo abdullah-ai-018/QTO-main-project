@@ -14,6 +14,7 @@ import gc
 import json
 import logging
 import os
+import platform
 import threading
 import time
 from contextlib import contextmanager, nullcontext
@@ -73,17 +74,22 @@ def _check_time() -> None:
         raise OcrTimeout("OCR ran out of time on this page")
 
 
+def mkldnn_supported() -> bool:
+    return platform.machine().lower() in ("x86_64", "amd64")
+
+
 def _get_engine():
     global _engine
     with _lock:
         if _engine is None:
             from paddleocr import PaddleOCR
 
-            # MKL-DNN crashes PaddlePaddle on ARM (Apple silicon Docker); the plain CPU path is stable.
+            # MKL-DNN reads a dense sheet several times faster on Intel and AMD (a 2000 px tile: about 2 minutes against
+            # more than 7 on a laptop CPU). It crashes PaddlePaddle on ARM (Apple silicon Docker), so it stays off there.
             _engine = PaddleOCR(
                 use_doc_orientation_classify=False, use_doc_unwarping=False, use_textline_orientation=False,
                 text_detection_model_name="PP-OCRv5_mobile_det", text_recognition_model_name="PP-OCRv5_mobile_rec",
-                enable_mkldnn=False, cpu_threads=settings.ocr_threads,
+                enable_mkldnn=mkldnn_supported(), cpu_threads=settings.ocr_threads,
             )
         return _engine
 

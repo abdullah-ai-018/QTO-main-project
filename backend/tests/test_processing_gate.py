@@ -226,7 +226,7 @@ def test_a_page_without_saved_text_keeps_the_gate_closed(gate):
     assert refused.value.detail == "Processing is not finished yet: Saving page text: 1 of 2"
 
 
-def test_a_scanned_page_still_waiting_for_ocr_keeps_the_gate_closed(gate):
+def test_a_scanned_page_still_waiting_for_ocr_is_shown_but_does_not_lock_the_pdf(gate):
     primary, secondary = gate
     with primary.begin() as db:
         _add_pdf(db)
@@ -235,8 +235,9 @@ def test_a_scanned_page_still_waiting_for_ocr_keeps_the_gate_closed(gate):
     _save_context(secondary, {"page-1": store.PAGE_OK, "page-2": store.PAGE_NEEDS_OCR})
     with primary() as db:
         state = pp.processing_state(db, db.get(PlanFile, "pdf"))
-    assert state["processing_done"] is False
-    assert state["blocking"] == "Reading scanned pages with OCR: 1 left"
+    assert state["processing_done"] is True and state["blocking"] == ""
+    ocr = next(step for step in state["steps"] if step["key"] == "ocr")
+    assert ocr["state"] == "running" and ocr["message"] == "Reading scanned pages with OCR: 1 left"
 
 
 def test_an_unreadable_title_corner_is_a_step_of_its_own(gate):

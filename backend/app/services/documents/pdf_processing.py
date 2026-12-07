@@ -1127,10 +1127,15 @@ def _shown(numbers: list[int]) -> str:
     return ", ".join(map(str, numbers[:12])) + (" and more" if len(numbers) > 12 else "")
 
 
+# OCR of scanned pages takes minutes per page on a CPU. It goes on in the background and never locks the PDF: the steps
+# still say how many pages are left, and each page's text arrives when its read ends.
+BACKGROUND_STEPS = ("title_block", "ocr")
+
+
 def processing_state(db: Session, plan: PlanFile) -> dict:
     """The PDF's processing gate: {"processing_done": bool, "steps": [{key, label, state, message}], "blocking": the
     message of the first step that keeps the PDF locked, or ""}. A step is done, running or failed. Only a running step
-    locks the PDF: a failed or stuck step is settled, shown as a warning, and the sheets open without its result. The
+    (other than the OCR in BACKGROUND_STEPS) locks the PDF: a failed or stuck step is settled, shown as a warning, and the sheets open without its result. The
     one exception is a PDF whose render failed with nothing to open, which stays refused. Nothing here starts any work."""
     from app.services.documents.ocr_fallback import CORNER_REASON, SCANNED_PENDING
 
@@ -1255,7 +1260,8 @@ def processing_state(db: Session, plan: PlanFile) -> dict:
         steps.append(_step("wall_tags", *tag_search_state(db, plan)))
 
     blocking = next((step["message"] for step in steps
-                     if step["state"] == RUNNING or refused and step["key"] == "render"), "")
+                     if step["state"] == RUNNING and step["key"] not in BACKGROUND_STEPS
+                     or refused and step["key"] == "render"), "")
     return {"processing_done": not blocking, "steps": steps, "blocking": blocking}
 
 

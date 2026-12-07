@@ -128,7 +128,9 @@ export default function ProcessingPopup({ projectId, uploading = false, modal = 
   }, [uploading]);
 
   const warned = snap.steps.some((s) => s.state === "failed");
-  const stop = snap.loaded && snap.done && !uploading && !warned;
+  // OCR of scanned pages goes on after the floor plans open, so the status is read until nothing runs any more.
+  const background = snap.steps.some((s) => s.state === "running");
+  const stop = snap.loaded && snap.done && !uploading && !warned && !background;
   useEffect(() => {
     if (stop) return;
     let live = true;
@@ -194,10 +196,17 @@ export default function ProcessingPopup({ projectId, uploading = false, modal = 
         <DialogCard label="Processing done" onClose={dismiss}>
           <div className="po-check" aria-hidden="true">✓</div>
           <h2>Processing done</h2>
-          <p className="muted" role="status">{DONE_TEXT}</p>
+          <p className="muted" role="status">{DONE_TEXT}{running && " Scanned pages are still being read in the background."}</p>
           <StepList steps={steps} />
           <button className="primary" onClick={dismiss}>Close</button>
         </DialogCard>
+      );
+    } else if (running) {
+      banner = (
+        <div className="po-banner" role="status" aria-live="polite">
+          <span className="po-mini" aria-hidden="true" />
+          <span>In the background, you can keep working · {now}</span>
+        </div>
       );
     }
   } else if (attention && (snap.loaded || uploading)) {

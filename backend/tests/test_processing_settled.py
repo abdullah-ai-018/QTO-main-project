@@ -184,4 +184,4 @@ def test_a_lost_ocr_task_is_failed_and_open(env, until, age, lost):
         db.get(WallPage, "s1").ocr = ocr
     state, steps = _state(env)
     assert steps["ocr"]["state"] == ("failed" if lost else "running")
-    assert state["processing_done"] is lost
+    assert state["processing_done"] is True  # OCR runs in the background and never locks the PDF
