@@ -16,9 +16,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.models import AiRun, PlanFile, Project, Sheet, User, WallInstance, WallPage, WallTypeColor
-from app.services.ai import llm, page_analysis
-from app.services.ai.local_page_kind import (WALL_TABLE, classify_page_from_text, demote_non_wall_sheet,
-                                              require_printed_scale)
+from app.services.ai import llm
+from app.services.ai.local_page_kind import WALL_TABLE, demote_non_wall_sheet, require_printed_scale
 from app.services.ai.pricing import estimate_cost
 from app.services.ai.wall_pipeline_providers import same_detection_box, tag_key
 from app.services.documents import ocr_fallback
@@ -83,6 +82,50 @@ def _assign_colors(db: Session, project_id: str, types: list[dict]) -> None:
 
 def _text(sheet: Sheet, document: fitz.Document) -> list[dict]:
     return ocr_fallback.text_lines(sheet, document)[0]
+
+
+def _overlaps(a: list[float], b: list[float]) -> bool:
+    """Two text boxes cover the same place (more than half of the smaller one is shared)."""
+    ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return smaller > 0 and ix * iy > 0.5 * smaller
+
+
+def jev_page_lines(sheet: Sheet, document: fitz.Document) -> list[dict]:
+    """Every text line Jev is given for a page: the PDF's own text layer and all cached OCR words, so a tag or note that
+    only one of them holds is not lost. An OCR word that sits where a PDF line already is, is not added twice."""
+    from app.services.documents import ocr
+
+    lines = list(_text(sheet, document))
+    words = ocr.sheet_ocr(sheet.image_path, run=False) or []
+    for word in words:
+        if not any(_overlaps(word["box"], line["box"]) for line in lines):
+            lines.append({"text": word["text"], "box": word["box"]})
+    return lines
+
+
+def _context_hints(sheets: list[Sheet]) -> dict[str, str]:
+    """What the saved context knows about each page (sheet number, title, scale, categories), as text for Jev. Empty when
+    the context database is not available: Jev still gets the page and its text."""
+    from sqlalchemy import select
+
+    from app.core.context_db import ContextSessionLocal, init_context_database
+    from app.services.context.models import ContextPage
+
+    if not sheets:
+        return {}
+    try:
+        if not init_context_database():
+            return {}
+        with ContextSessionLocal() as context:
+            rows = context.scalars(select(ContextPage).where(ContextPage.id.in_([s.id for s in sheets]))).all()
+            return {row.id: "Saved context: sheet number "
+                            f"{row.sheet_number or 'unknown'}, title {row.title or 'unknown'}, "
+                            f"scale {(row.details or {}).get('scale') or 'not saved'}." for row in rows}
+    except Exception:  # noqa: BLE001 - the hints are extra; the page is still analyzed without them
+        log.exception("Saved context could not be read for the wall analysis")
+        return {}
 
 
 def _sheet_rows(db: Session, *, project_id: str, file_id: str | None = None):
@@ -414,29 +457,19 @@ def _read_page_types(db: Session, run: AiRun, provider, plan: PlanFile, sheet: S
     db.commit()
 
 
-def _classify_chunk(db: Session, run: AiRun, provider, chunk: list[tuple], lines_of: dict) -> dict:
+def _classify_chunk(db: Session, run: AiRun, provider, chunk: list[tuple], lines_of: dict, hints: dict) -> dict:
     """What each page of the chunk is: {sheet id: (classification, usage) or the AIError}.
 
-    A small model reads the page's saved text (cheap: no picture is sent). Jev keeps the walls and their tags, and still
-    looks at a page whose text cannot show what it is (a scan) or that Gemini could not read."""
-    answers: dict = {}
-    with_text = [item for item in chunk if len(lines_of[item[1].id]) >= 5]
-    if with_text and configured("gemini"):
-        read = _call_many(db, run, "gemini", page_analysis.classify_page_text,
-                          [(lines_of[sheet.id], sheet.number, sheet.title, sheet.page_index + 1, (sheet.width, sheet.height))
-                           for _, sheet, _ in with_text])
-        answers.update({sheet.id: result for (_, sheet, _), result in zip(with_text, read)
-                        if not isinstance(result, Exception)})
-    left = [item for item in chunk if item[1].id not in answers]
-
-    def classify(path, lines, number):
+    Jev looks at every page: the whole sheet picture, its PDF and OCR text, and what the saved context knows about it.
+    No text rule and no other model decides a page's kind; those rules only run on Jev's answer."""
+    def classify(path, lines, number, hint):
         with Image.open(path) as image:
-            return provider.classify_page(image, lines, number)
+            return provider.classify_page(image, lines, number, hint)
 
-    results = _call_many(db, run, "jev", classify, [(sheet.image_path, lines_of[sheet.id], sheet.page_index + 1)
-                                                    for _, sheet, _ in left])
-    answers.update({sheet.id: result for (_, sheet, _), result in zip(left, results)})
-    return answers
+    results = _call_many(db, run, "jev", classify, [(sheet.image_path, lines_of[sheet.id], sheet.page_index + 1,
+                                                     hints.get(sheet.id, ""))
+                                                    for _, sheet, _ in chunk])
+    return {sheet.id: result for (_, sheet, _), result in zip(chunk, results)}
 
 
 def _catalog_job(run: AiRun, db: Session) -> None:
@@ -466,7 +499,7 @@ def _catalog_job(run: AiRun, db: Session) -> None:
         todo = [(index, sheet, page) for index, (sheet, page) in enumerate(planned) if page.classification is None]
         def readable_text(sheet: Sheet) -> list[dict]:
             try:
-                return _text(sheet, document)
+                return jev_page_lines(sheet, document)
             except SoftTimeLimitExceeded:
                 raise
             except Exception:  # noqa: BLE001 - one damaged page must not stop the others: it is read from its picture
@@ -474,27 +507,25 @@ def _catalog_job(run: AiRun, db: Session) -> None:
                 return []
 
         lines_of = {sheet.id: readable_text(sheet) for _, sheet, _ in todo}
-        from_text = {sheet.id: classify_page_from_text(lines_of[sheet.id], sheet.number, sheet.title) for _, sheet, _ in todo}
-        # Printed titles settle most pages without a model call; the rest are read by the model, a few at a time.
-        asked = [(index, sheet, page) for index, sheet, page in todo if from_text[sheet.id] is None]
+        hints = _context_hints([sheet for _, sheet, _ in todo])
+        # Jev reads every page of the PDF; its answers are the only page kinds. Pages go a few at a time (ai_parallel).
+        asked = list(todo)
         answers: dict[str, object] = {}
         step = max(1, settings.ai_parallel)
         for k in range(0, len(asked), step):
             chunk = asked[k:k + step]
             _stage(db, run, "page_classification", progress={"completed": chunk[0][0], "total": len(planned)})
 
-            answers.update(_classify_chunk(db, run, provider, chunk, lines_of))
+            answers.update(_classify_chunk(db, run, provider, chunk, lines_of, hints))
         first_failure: Exception | None = None
         for index, sheet, page in todo:
             page.catalog_stage, page.catalog_error = "page_classification", None
             _stage(db, run, "page_classification", progress={"completed": index, "total": len(planned)})
             try:
-                outcome, usage = from_text[sheet.id], {"model": "page-text"}
-                if outcome is None:
-                    answer = answers[sheet.id]
-                    if isinstance(answer, Exception):
-                        raise answer
-                    outcome, usage = answer
+                answer = answers[sheet.id]
+                if isinstance(answer, Exception):
+                    raise answer
+                outcome, usage = answer
                 outcome = require_printed_scale(outcome, lines_of[sheet.id])  # no printed scale: not a floor plan
                 outcome = demote_non_wall_sheet(outcome, sheet.title)  # an egress sheet or a details sheet is not one either
                 page.classification = {**outcome, "model": usage.get("model"), "processed_at": now().isoformat()}
@@ -524,7 +555,8 @@ def _catalog_job(run: AiRun, db: Session) -> None:
             page.catalog_stage, page.catalog_error = "wall_information", None
             _stage(db, run, "wall_information", progress={"completed": index, "total": len(planned)})
             try:
-                _read_page_types(db, run, provider, plan, sheet, page, _text(sheet, document), notes.get(sheet.id))
+                _read_page_types(db, run, provider, plan, sheet, page, jev_page_lines(sheet, document),
+                                 notes.get(sheet.id))
             except Exception as exc:
                 db.rollback()
                 page.catalog_error = str(exc)[:1000] if isinstance(exc, llm.AIError) else "Wall information extraction failed."

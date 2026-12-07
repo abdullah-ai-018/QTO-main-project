@@ -55,7 +55,7 @@ def test_uploaded_pdf_workflow_resumes_and_preserves_detection_and_review(monkey
     monkeypatch.setattr(ai.run_ai_job_task, "delay", ai_tasks.run_ai_job)
     events = []
 
-    def classify(image, lines, page):
+    def classify(image, lines, page, hint=""):
         events.append(("classify", page))
         assert image.size == (700, 500)
         return {"kind": "wall_schedule" if page == 1 else "floor_plan", "has_wall_types": page == 1,

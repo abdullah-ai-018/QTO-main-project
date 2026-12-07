@@ -93,7 +93,7 @@ def test_without_a_gemini_key_the_page_is_left_to_jev(monkeypatch):
         pa.classify_page_text(plan_page(), None, None, 1, (5400, 3600))
 
 
-# ---- the workflow reads pages with Gemini first and falls back to Jev ----
+# ---- Jev reads every page of the PDF; no text rule or other model decides a page's kind ----
 
 class Sheet:
     def __init__(self, sid, page_index):
@@ -102,61 +102,51 @@ class Sheet:
 
 
 class FakeProvider:
-    def classify_page(self, image, lines, number):
-        raise AssertionError("Jev must not be asked about a page Gemini read")
+    def __init__(self):
+        self.asked = []
+
+    def classify_page(self, image, lines, number, hint=""):
+        self.asked.append((number, hint))
+        return {"kind": "other"}, {"model": "jev"}
 
 
 def _chunk(*sheets):
     return [(i, sheet, None) for i, sheet in enumerate(sheets)]
 
 
-def test_gemini_reads_pages_with_text_and_jev_is_not_asked(monkeypatch):
+def test_jev_reads_every_page_with_its_saved_context_hint(monkeypatch):
+    from PIL import Image
+
     from app.services.ai import wall_workflow as ww
 
-    calls = []
+    provider, providers = FakeProvider(), []
 
-    def many(db, run, provider, func, jobs):
-        calls.append(provider)
-        return [({"kind": "floor_plan", "has_wall_types": False, "confidence": .9}, {"model": "g"}) for _ in jobs]
+    def many(db, run, name, func, jobs):
+        providers.append(name)
+        return [func(*job) for job in jobs]
 
     monkeypatch.setattr(ww, "_call_many", many)
-    monkeypatch.setattr(ww, "configured", lambda name=None: True)
+    monkeypatch.setattr(ww.Image, "open", lambda path: Image.new("RGB", (700, 500), "white"))
     sheets = [Sheet("a", 0), Sheet("b", 1)]
-    answers = ww._classify_chunk(None, None, FakeProvider(), _chunk(*sheets), {"a": plan_page(), "b": plan_page()})
-    assert calls == ["gemini", "jev"] and set(answers) == {"a", "b"}  # the Jev call has no pages left to read
+    answers = ww._classify_chunk(None, None, provider, _chunk(*sheets), {"a": plan_page(), "b": []},
+                                 {"a": "Saved context: sheet A1.0."})
+    assert providers == ["jev"] and set(answers) == {"a", "b"}  # a page with no text is still read: by its picture
+    assert provider.asked == [(1, "Saved context: sheet A1.0."), (2, "")]
 
 
-def test_a_page_gemini_could_not_read_and_a_scan_go_to_jev(monkeypatch):
+def test_a_failed_page_does_not_stop_the_others(monkeypatch):
+    from PIL import Image
+
     from app.services.ai import wall_workflow as ww
 
-    jev_jobs = []
-
-    def many(db, run, provider, func, jobs):
-        if provider == "gemini":
-            return [llm.AIError("Gemini timed out.") for _ in jobs]  # the one page with text fails
-        jev_jobs.extend(job[2] for job in jobs)
-        return [({"kind": "other"}, {"model": "jev"}) for _ in jobs]
+    def many(db, run, name, func, jobs):
+        return [llm.AIError("Jev timed out.") if job[2] == 2 else func(*job) for job in jobs]
 
     monkeypatch.setattr(ww, "_call_many", many)
-    monkeypatch.setattr(ww, "configured", lambda name=None: True)
-    sheets = [Sheet("text", 0), Sheet("scan", 1)]
-    answers = ww._classify_chunk(None, None, FakeProvider(), _chunk(*sheets), {"text": plan_page(), "scan": []})
-    assert sorted(jev_jobs) == [1, 2] and set(answers) == {"text", "scan"}  # both pages are read by Jev (page numbers 1 and 2)
-
-
-def test_without_a_gemini_key_every_page_goes_to_jev(monkeypatch):
-    from app.services.ai import wall_workflow as ww
-
-    seen = []
-
-    def many(db, run, provider, func, jobs):
-        seen.append(provider)
-        return [({"kind": "other"}, {"model": "jev"}) for _ in jobs]
-
-    monkeypatch.setattr(ww, "_call_many", many)
-    monkeypatch.setattr(ww, "configured", lambda name=None: name != "gemini")
-    ww._classify_chunk(None, None, FakeProvider(), _chunk(Sheet("a", 0)), {"a": plan_page()})
-    assert seen == ["jev"]
+    monkeypatch.setattr(ww.Image, "open", lambda path: Image.new("RGB", (700, 500), "white"))
+    answers = ww._classify_chunk(None, None, FakeProvider(), _chunk(Sheet("a", 0), Sheet("b", 1)),
+                                 {"a": plan_page(), "b": plan_page()}, {})
+    assert isinstance(answers["b"], llm.AIError) and answers["a"][0]["kind"] == "other"
 
 
 # ---- one page with no text must not stop the whole PDF ----

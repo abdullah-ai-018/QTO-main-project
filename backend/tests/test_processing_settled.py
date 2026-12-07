@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import fitz
 import pytest
+from PIL import Image
 
 from app.core.config import settings
 from app.models import AiRun, PlanFile, Sheet, User, WallPage
@@ -103,20 +104,16 @@ def test_an_analysis_never_started_is_failed_only_after_the_grace_time(env):
 
 def test_retry_classifies_only_the_missed_pages(env, monkeypatch):
     _pdf(env)
-    monkeypatch.setattr(settings, "gemini_api_key", "test-only")
     asked, broken = [], {2}
 
-    def classify(lines, number, title, page_number, size):
+    def classify(image, lines, page_number, hint=""):
         asked.append(page_number)
         if page_number in broken:
-            raise llm.AIError("Gemini is unavailable.")
+            raise llm.AIError("Jev is unavailable.")
         return {"kind": "other", "has_wall_types": False, "evidence": {}}, {"model": "test"}
 
-    def jev(*args, **kwargs):
-        raise llm.AIError("Jev is unavailable.")
-
-    monkeypatch.setattr(page_analysis, "classify_page_text", classify)
-    monkeypatch.setattr(wp, "classify_page", jev)
+    monkeypatch.setattr(wp, "classify_page", classify)
+    monkeypatch.setattr(wall_workflow.Image, "open", lambda path: Image.new("RGB", (700, 500), "white"))
     monkeypatch.setattr(wall_workflow, "_text", lambda sheet, document: [
         {"text": f"note {i}", "box": [0, i * 10, 40, i * 10 + 8]} for i in range(6)])
     monkeypatch.setattr(wall_workflow, "verify_sheet_from_pdf", lambda *args: None)
