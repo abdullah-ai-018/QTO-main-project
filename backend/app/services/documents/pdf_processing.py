@@ -1004,7 +1004,7 @@ def process_file(file_id: str) -> None:
                         log.exception("Page %s of %s could not be read", i + 1, file_id)
                         failure = exc
                     f = db.query(PlanFile).filter_by(id=file_id).populate_existing().with_for_update().one_or_none()
-                    if f is None:  # the file was deleted while it was being processed
+                    if f is None or f.archived_at is not None:  # deleted (or replaced) while it was being processed: stop
                         return
                     try:
                         if failure is not None:
@@ -1025,7 +1025,7 @@ def process_file(file_id: str) -> None:
                 renderer.close()
 
         f = db.query(PlanFile).filter_by(id=file_id).populate_existing().with_for_update().one_or_none()
-        if f is not None:
+        if f is not None and f.archived_at is None:
             f.status = "ready" if len(unreadable) < f.page_count else "failed"
             if unreadable:
                 shown = ", ".join(map(str, unreadable[:12])) + (" and more" if len(unreadable) > 12 else "")
