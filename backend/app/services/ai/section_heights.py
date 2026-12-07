@@ -480,9 +480,12 @@ def _adopt_tops(found: list[dict]) -> None:
 
 
 def find_section_heights(db: Session, context: Session, project_id: str, sheet: Sheet, tag: str, *,
-                         ask: Ask | None = default_ask, load_image=None) -> dict:
+                         ask: Ask | None = default_ask, load_image=None, force_measure: bool = False) -> dict:
     """The height variants of wall type `tag` that the sections of the set show. `ask` is the model call (None: never
-    use a model); it returns (answer, usage). The usage is returned so the caller books the cost."""
+    use a model); it returns (answer, usage). The usage is returned so the caller books the cost.
+
+    `force_measure` is the estimator asking for a measurement (a wall type with several heights, a short wall): one
+    section is then measured even when a height is printed, and it is listed beside the printed ones."""
     tag = (tag or "").strip()
     load_image = load_image or _open_page_image
     usage = {"model": "", "input_tokens": 0, "output_tokens": 0, "calls": 0}
@@ -496,6 +499,7 @@ def find_section_heights(db: Session, context: Session, project_id: str, sheet: 
     plans = [plan.id for plan in _plans(db, project_id)]
     limits = wall_limits(db, context, plans, sheet, tag)
     named: list[tuple[dict, str]] = []  # pages that name the wall and may be measured, best first
+    showing: list[tuple[dict, str]] = []  # every page that names it, printed height or not
     for item in candidate_pages(db, context, project_id, sheet, tag):
         page = item["page"]
         label = f"{page.sheet_number or 'page'} (page {page.page_number})"
@@ -514,12 +518,17 @@ def find_section_heights(db: Session, context: Session, project_id: str, sheet: 
         near = [row for row in lines if _is_near(row["box"], anchors, TITLE_NEAR_IN * (page.dpi or 100))]
         variants = [*printed_variants(lines, entities, anchors, page.dpi), *computed_variants(level_marks(near))]
         variants = _believable(variants, limits, warnings, label)
+        showing.append((item, label))
         if not any(v["method"] in PRINTED_METHODS for v in variants):
             named.append((item, label))
         for variant in variants:
             found.append({**variant, "sheet": page.sheet_number, "page": page.page_number})
-    # One measurement at most, and only when no page prints the height (or its level marks give it) beside the wall.
-    if named and not any(v["method"] in PRINTED_METHODS for v in found):
+    # One measurement at most: when no page prints the height (or its level marks give it) beside the wall, or when the
+    # estimator asked for one.
+    if force_measure:
+        named = named or showing
+        result["measure_tried"] = ask is not None
+    if named and (force_measure or not any(v["method"] in PRINTED_METHODS for v in found)):
         if ask is None:
             warnings.extend(f"{label}: shows the wall with no printed height; the model was not used" for _, label in named)
         else:
@@ -540,6 +549,9 @@ def find_section_heights(db: Session, context: Session, project_id: str, sheet: 
         warnings.insert(0, advice)
     _adopt_tops(found)
     result["variants"] = _merge(found)
+    for variant in result["variants"]:  # a measurement that matches a printed height is one variant: say that it matched
+        if variant["method"] != "measured" and any(src["method"] == "measured" for src in variant["sources"]):
+            warnings.append(f"The system's own measurement agrees with {feet_inches(variant['height_ft'])}.")
     return result
 
 

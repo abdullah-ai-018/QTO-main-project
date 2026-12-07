@@ -9,7 +9,7 @@ from app.core.auth import get_current_user
 from app.core.db import get_db
 from app.core.deps import get_project
 from app.models import AiRun, Classification, PlanFile, Sheet, TakeoffItem, User
-from app.services.takeoff.export import build_workbook, item_quantity
+from app.services.takeoff.export import build_workbook, feet_inches, item_quantity, takeoff_report
 from app.services.takeoff.markup_pdf import build_markup_pdf
 from app.services.takeoff.materials import UNITS, summarize
 
@@ -30,6 +30,11 @@ def _heights(db: Session, project_id: str) -> dict[str, float | None]:
     return {sid: v for sid, v in db.query(Sheet.id, Sheet.wall_height_ft).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None))}
 
 
+def _live_sheets(db: Session, project_id: str) -> list[Sheet]:
+    return (db.query(Sheet).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None))
+            .order_by(Sheet.sort_order, Sheet.page_index, Sheet.id).all())
+
+
 @router.get("/projects/{project_id}/summary")
 def project_summary(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     p = get_project(db, project_id, user)
@@ -41,9 +46,10 @@ def project_summary(project_id: str, db: Session = Depends(get_db), user: User =
 def export_xlsx(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     p = get_project(db, project_id, user)
     classes, items, ppf = _load(db, p.id)
-    summary = summarize(classes, items, p.settings or {}, ppf, _heights(db, p.id))
+    ordered = _live_sheets(db, p.id)
+    report = takeoff_report(classes, items, p.settings or {}, ppf, _heights(db, p.id), ordered)
 
-    sheets = {s.id: s for s in db.query(Sheet).filter(Sheet.project_id == p.id, Sheet.archived_at.is_(None))}
+    sheets = {s.id: s for s in ordered}
     cmap = {c.id: c for c in classes}
     rows = []
     ids = {i.id for i in items}
@@ -51,7 +57,7 @@ def export_xlsx(project_id: str, db: Session = Depends(get_db), user: User = Dep
         s, c = sheets[it.sheet_id], cmap.get(it.classification_id)
         rows.append([s.number, s.title, c.name if c else "", it.kind, item_quantity(it, ids), UNITS[it.kind]])
 
-    data = build_workbook(p, summary, rows)
+    data = build_workbook(p, report, rows, {c.id: c.tag or "" for c in classes})
     return Response(
         data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -67,6 +73,7 @@ CSV_COLUMNS = [("Condition", "name"), ("Kind", "kind"), ("Quantity", "quantity")
                ("Items", "item_count"), ("Wall SF", "wall_sqft"), ("Board SF", "board_sqft"),
                ("Board sheets", "board_sheets"), ("Board size", "board_size"), ("Studs", "studs"),
                ("Track LF", "track_lf"), ("Screws", "screws"), ("Tape LF", "tape_lf"), ("Mud buckets", "mud_buckets")]
+CSV_EXTRA = ["Tag", "Heights"]  # after the columns above, so an import that reads them by position still works
 
 
 @router.get("/projects/{project_id}/export.csv")
@@ -77,10 +84,12 @@ def export_csv(project_id: str, db: Session = Depends(get_db), user: User = Depe
     summary = summarize(classes, items, p.settings or {}, ppf, _heights(db, p.id))
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow([h for h, _ in CSV_COLUMNS])
+    w.writerow([h for h, _ in CSV_COLUMNS] + CSV_EXTRA)
+    tags = {c.id: c.tag or "" for c in classes}
     for r in summary["rows"]:
         if r["item_count"] or r["opening_qty"]:
-            w.writerow([r[k] for _, k in CSV_COLUMNS])
+            w.writerow([r[k] for _, k in CSV_COLUMNS]
+                       + [tags.get(r["classification_id"], ""), " / ".join(feet_inches(h) for h in r["heights_ft"])])
     # BOM so Excel opens it as UTF-8 (names with accents or inch marks)
     return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{_filename(p, "csv")}"'})
@@ -89,18 +98,22 @@ def export_csv(project_id: str, db: Session = Depends(get_db), user: User = Depe
 @router.get("/projects/{project_id}/export.pdf")
 def export_markup_pdf(project_id: str, walls_only: bool = False, db: Session = Depends(get_db),
                       user: User = Depends(get_current_user)):
-    """The plan pages that have takeoff on them, with every item drawn in its condition's color.
+    """The plan pages that have takeoff on them, with every item drawn in its condition's color and each wall numbered,
+    followed by the wall schedule with floor and project totals.
     walls_only=true leaves ceilings and counts off, for a walls-only bid markup."""
     p = get_project(db, project_id, user)
-    classes, items, _ = _load(db, p.id)
-    sheets = db.query(Sheet).filter(Sheet.project_id == p.id, Sheet.archived_at.is_(None)).order_by(Sheet.sort_order).all()
+    classes, items, ppf = _load(db, p.id)
+    if walls_only:
+        items = [i for i in items if i.kind == "linear"]
+    sheets = _live_sheets(db, p.id)
+    report = takeoff_report(classes, items, p.settings or {}, ppf, _heights(db, p.id), sheets)
     paths = {f.id: f.path for f in db.query(PlanFile).filter(PlanFile.project_id == p.id)}
     by_sheet: dict[str, list] = {}
     for it in items:
         by_sheet.setdefault(it.sheet_id, []).append(it)
     try:
         data = build_markup_pdf(p.name, sheets, paths, by_sheet, {c.id: c for c in classes},
-                                walls_only=walls_only)
+                                walls_only=walls_only, report=report)
     except ValueError as e:
         raise HTTPException(400, str(e))
     return Response(data, media_type="application/pdf",

@@ -521,3 +521,12 @@ def test_the_assistant_stops_when_the_daily_ai_budget_is_used_up(monkeypatch):
     monkeypatch.setattr(qto_assistant.settings, "ai_daily_budget_usd", 5.0)
     assert qto_assistant.answer(db, object(), "project-a", user, "What is wall 2A made of?", None, [])["status"] == "answered"
     assert db.query(AiRun).filter(AiRun.kind == "assistant").count() == 1
+
+
+def test_words_printed_nowhere_are_said_to_be_missing_from_the_documents(monkeypatch):
+    note = {"id": "E1", "kind": "not_found", "sheet_id": None, "file_id": None, "page_number": None, "sheet_number": "",
+            "title": "", "text": "I searched the text and tables of all 3 saved pages and found none of these words: elevator."}
+    Harness(monkeypatch, evidence=[note], answers=[{"status": "no_answer", "answer": "", "citations": []}])
+    result = ask(FakeDB(), "where is the elevator?")
+    assert result["status"] == "no_answer" and "could not find this in your project documents" in result["answer"]
+    assert "all 3 saved pages" in result["answer"]

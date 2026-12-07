@@ -125,7 +125,21 @@ function measureAction(value: unknown): AssistantMeasureAction | null {
   const m = (value && typeof value === "object" ? value : null) as Record<string, unknown> | null;
   if (!m || typeof m.tag !== "string" || !m.tag) return null;
   const ids = Array.isArray(m.item_ids) ? m.item_ids.filter((id): id is string => typeof id === "string").slice(0, 50) : [];
-  return { tag: m.tag.slice(0, 30), sheet_id: typeof m.sheet_id === "string" ? m.sheet_id : null, item_ids: ids };
+  const runs = (Array.isArray(m.runs) ? m.runs : []).slice(0, 50).flatMap((r) => {
+    const o = (r && typeof r === "object" ? r : {}) as Record<string, unknown>;
+    if (typeof o.id !== "string" || !o.id) return [];
+    return [{
+      id: o.id,
+      sheet: typeof o.sheet === "string" ? o.sheet.slice(0, 40) : "",
+      length_ft: typeof o.length_ft === "number" && Number.isFinite(o.length_ft) ? o.length_ft : null,
+      height: typeof o.height === "string" ? o.height.slice(0, 200) : "",
+      split: o.split === true,
+    }];
+  });
+  return {
+    tag: m.tag.slice(0, 30), sheet_id: typeof m.sheet_id === "string" ? m.sheet_id : null, item_ids: ids,
+    reason: typeof m.reason === "string" ? m.reason.slice(0, 200) : "", runs,
+  };
 }
 
 /** The server shape is trusted only after it is checked here, so a malformed reply cannot break the panel. */

@@ -147,15 +147,24 @@ def _measured(db: Session, project_id: str, tag: str) -> list[dict]:
     return [v for v in (row.result.get("variants") or []) if v.get("method") == "measured"] if row else []
 
 
+def _printed_too(db: Session, project_id: str, tag: str) -> bool:
+    from app.services.ai import section_heights
+
+    row = section_heights.project_answer(db, project_id, tag)
+    return bool(row) and any(v.get("method") != "measured" for v in row.result.get("variants") or [])
+
+
 def measured_note(db: Session, project_id: str, tags: list[str]) -> str:
     """The line the app adds to an answer about a wall type whose height was measured from the section. Copied by the
     app, never written by the model, so the estimator always sees where the number came from and is told to check it."""
     lines = []
     for tag in dict.fromkeys(tags):
         for variant in _measured(db, project_id, tag)[:1]:
+            why = ("on request; the drawings also print other heights for it" if _printed_too(db, project_id, tag)
+                   else "because no height is printed for it")
             lines.append(f"Wall type {tag}: the height of {_num(variant['height_ft'], 2)} ft ({feet_inches(variant['height_ft'])}) "
-                         f"was measured by the system from the section on sheet {variant.get('sheet') or '-'}, because no "
-                         "height is printed for it. Check it yourself on the floor plan.")
+                         f"was measured by the system from the section on sheet {variant.get('sheet') or '-'}, {why}. "
+                         "Check it yourself on the floor plan.")
     return "\n".join(lines[:3])
 
 
@@ -250,10 +259,74 @@ def wall_type_heights(db: Session, context, project_id: str, tag: str, wall_heig
             "item_ids": [i.id for i in items if not second_face(i, ids)][:MEASURE_ITEMS]}
 
 
+SHORT_WALL_FT = 7.0  # a wall this low is a partial-height wall: the estimator may want it measured
+
+
+def measure_reason(options: list[dict], asked: bool) -> str:
+    """Why a measurement of this wall type is offered, or "" when one printed height settles it. Nothing is ever measured
+    by itself: this only decides whether the button is shown."""
+    if asked:
+        return "You asked for a measurement."
+    if not any(o["source"] in ("legend", "section") for o in options):
+        return "No height is printed for this wall type."
+    heights = {round(o["height_ft"], 2) for o in options}
+    if len(heights) > 1:
+        return f"This wall type has {len(heights)} different heights."
+    if heights and min(heights) < SHORT_WALL_FT:
+        return "This is a short wall."
+    return ""
+
+
+def _runs(db: Session, project_id: str, item_ids: list[str], sheet_heights: dict) -> list[dict]:
+    """The traced walls a chosen height could be saved to, each with its floor, length and present height."""
+    from app.models import TakeoffItem
+
+    rows = {item.id: item for item in db.query(TakeoffItem).filter(TakeoffItem.id.in_(item_ids)).all()} if item_ids else {}
+    sheets = {s.id: s for s in db.query(Sheet).filter(Sheet.project_id == project_id)}
+    runs = []
+    for item_id in item_ids:
+        item = rows.get(item_id)
+        if item is None:
+            continue
+        ev, sheet = item.evidence or {}, sheets.get(item.sheet_id)
+        split = valid_parts(ev)
+        height = ev.get("height_ft") or sheet_heights.get(item.sheet_id)
+        now = (" + ".join(f"{p['share'] * 100:.0f}% at {feet_inches(p['height_ft'])}" for p in split) if split
+               else feet_inches(float(height)) if height else "no height set")
+        runs.append({"id": item.id, "sheet": (sheet.number or f"page {sheet.page_index + 1}") if sheet else "",
+                     "length_ft": None if item.quantity is None else round(item.quantity, 1), "height": now,
+                     "split": bool(split)})
+    return runs
+
+
+def _plan_sheet_id(db: Session, project_id: str, tag: str, sheet_id: str | None, runs: list[dict],
+                   item_ids: list[str]) -> str | None:
+    """The floor plan a measurement starts from (its section marks are followed): the open sheet when this wall type is
+    traced or marked on it, else the floor with most of its traced runs or marks, else the open or first sheet."""
+    from collections import Counter
+
+    from app.models import TakeoffItem, WallInstance
+    from app.services.ai.wall_pipeline_providers import tag_key
+
+    found: Counter = Counter()
+    if item_ids:
+        found.update(sid for (sid,) in db.query(TakeoffItem.sheet_id).filter(TakeoffItem.id.in_(item_ids)))
+    marks = (db.query(WallInstance).join(Sheet, Sheet.id == WallInstance.sheet_id)
+             .filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None), WallInstance.review_status != "removed"))
+    for mark in marks:
+        chosen = (mark.review_type or mark.wall_type or {}).get("tag") or (mark.detection or {}).get("tag")
+        if chosen and tag_key(str(chosen)) == tag_key(tag):
+            found[mark.sheet_id] += 1
+    if sheet_id in found:
+        return sheet_id
+    return found.most_common(1)[0][0] if found else sheet_id or _first_sheet_id(db, project_id)
+
+
 def height_block(db: Session, context, project_id: str, question: str, tags: list[str], *, sheet_id: str | None,
-                 editor: bool) -> dict:
-    """The structured height answer: height_options (chips), measure_action (editor only, when a wall type has no legend
-    or section height) and the split sentence of a traced wall type. Every number is copied from the saved context."""
+                 editor: bool, asked: bool = False) -> dict:
+    """The structured height answer: height_options (chips), measure_action (editor only: a wall type with no printed
+    height, with several heights, a short wall, or one the user asked to measure) and the split sentence of a traced
+    wall type. Every number is copied from the saved context."""
     from app.services.ai import assistant_retrieval as retrieval
 
     wall_heights = {s.id: s.wall_height_ft for s in db.query(Sheet).filter(Sheet.project_id == project_id,
@@ -266,8 +339,11 @@ def height_block(db: Session, context, project_id: str, question: str, tags: lis
         options += found["options"]
         if found["split"]:
             splits.append(found["split"])
-        if measure is None and editor and not any(o["source"] in ("legend", "section") for o in found["options"]):
-            measure = {"tag": tag, "sheet_id": sheet_id or _first_sheet_id(db, project_id), "item_ids": found["item_ids"]}
+        reason = measure_reason(found["options"], asked) if editor and measure is None else ""
+        if reason:
+            runs = _runs(db, project_id, found["item_ids"], wall_heights)
+            measure = {"tag": tag, "sheet_id": _plan_sheet_id(db, project_id, tag, sheet_id, runs, found["item_ids"]),
+                       "item_ids": found["item_ids"], "reason": reason, "runs": runs}
     if _FLOOR_ASK.search(question) and retrieval._floor_key(question):
         for group in retrieval.floor_height_options(db, context, project_id, question):
             first = (group["sources"] or [{}])[0]

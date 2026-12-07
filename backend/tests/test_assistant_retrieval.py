@@ -87,8 +87,19 @@ def test_the_open_sheet_leads_even_with_fewer_matches(db, context):
 def test_the_open_sheet_is_included_with_its_title_when_nothing_matches(db, context):
     _, second, _ = _project(db, context)
     result = ar.gather_evidence(db, context, "project", sheet_id=second.id, terms=["elevator"], tags=[])
-    assert len(result) == 1 and result[0]["sheet_id"] == second.id
+    assert [item["kind"] for item in result] == ["page_text", "not_found"] and result[0]["sheet_id"] == second.id
     assert "2ND FLOOR PLAN" in result[0]["text"] and "No text matching" in result[0]["text"]
+    assert "all 3 saved pages" in result[1]["text"] and "elevator" in result[1]["text"]
+
+
+def test_a_phrase_printed_in_other_words_is_found_word_by_word_in_text_and_tables(db, context):
+    _plan(db, context, pages=[("A-101", "1ST FLOOR PLAN", ["the wall notes"]),
+                              ("A-601", "SCHEDULES", ["SEALANT: ACOUSTIC, AT ALL HEADS"])])
+    result = ar.gather_evidence(db, context, "project", sheet_id=None, terms=["acoustic sealants"], tags=[],
+                                budget_chars=2000)
+    assert not any(item["kind"] == "not_found" for item in result)
+    assert any("SEALANT: ACOUSTIC" in item["text"] and item["sheet_number"] == "A-601" for item in result)
+    assert sum(len(item["text"]) for item in result) <= 2000
 
 
 def test_hits_group_by_page_and_the_total_stays_inside_the_budget(db, context):
