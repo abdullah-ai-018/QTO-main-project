@@ -266,10 +266,35 @@ def _has_scale(text: str) -> bool:
     return bool(DETAIL_WORD.search(text) and printed_scales(text))
 
 
+# "2x 5/8\" GYPSUM BOARD": the number of layers of a board, not wall type 2X.
+LAYER_COUNT = re.compile(r"^\d[Xx]$")
+LAYER_SIZE = re.compile(r"^\s*\d+(?:[-\s]\d+)?(?:/\d+)?\s*(?:\"|”|″|in\b|mm\b)", re.I)
+# A numbered note opens with an instruction or a reference ("4. PRIOR TO THE COMMENCEMENT ...", "11. ALL PARTITIONS TO BE
+# TYPE 1C ...", "3. REFER TO THE LATEST EDITION ..."); a wall type row opens with what the wall is.
+NOTE_OPENING = re.compile(r"^(?:ALL|REFER|PRIOR|AT|PROVIDE|SEE|WHERE|WHEN|IN|THE|CONTRACTOR|GC|G\.C\.|VERIFY|COORDINATE|"
+                          r"NOTE|ANY|EACH|DO\s+NOT|ALIGN|INSTALL|FIELD|UNLESS|THESE|THIS|EXISTING)\b", re.I)
+NOTE_WORDS = 8  # a note is a sentence: at least this many words
+
+
+def _numbered_note(tag: str, text: str) -> bool:
+    """A bare number in front of a sentence that instructs or refers is the number of a note, not a wall type, even when
+    the sentence talks about partitions. A row labelled WALL TYPE or PARTITION TYPE is never a note."""
+    if not tag.isdigit() or TYPE_LABEL.match(text):
+        return False
+    body = text.strip()
+    body = body[len(tag):].lstrip(" .):-") if body.upper().startswith(tag.upper()) else body
+    sentence = len(body.split()) >= NOTE_WORDS
+    return sentence and bool(NOTE_OPENING.match(body) or SPEC_SENTENCE.search(" ".join(body.split()[:25])))
+
+
 def _non_wall_row(tag: str, text: str, own_line: str | None = None) -> bool:
     """Drop only rows that are certainly not wall tags: sheet numbers, R-value insulation labels, window
     schedule rows, door/window tag families without a wall material, dimension notes and detail titles.
     Everything else stays, with review flagged later."""
+    body = text.strip()
+    body = body[len(tag):] if body.upper().startswith(tag.upper()) else body
+    if LAYER_COUNT.match(tag) and LAYER_SIZE.match(body):
+        return True
     return bool(SHEET_NUMBER.match(tag) or SHEET_REFERENCE.match(tag) or LABEL_WORD.match(tag) or SIZE_TAG.match(tag)
                 or re.match(r"^R-\d", tag, re.I) or WINDOW_SCHEDULE.search(text) or CONTACT_TEXT.search(text)
                 or TAG_LIST.search(text) or _has_scale(text) or (
@@ -523,17 +548,104 @@ def _cell_legend_candidates(lines: list[dict]) -> list[dict]:
     return candidates
 
 
+# ---------------------------------------------------------------- wall types printed as a schedule table
+# A partition schedule drawn as a table: a header row of column names (STUD SIZE, GWB, STUD GAUGE, FIRE RATING, STC ...)
+# and, under it, one row per wall type with its tag in the first column (1A, 1B, 2C ...) and only numbers in the other
+# cells. The row has no wall words of its own: the header says what each number is.
+TABLE_COLUMN = re.compile(r"^(?:STUD(?:\s+(?:SIZE|GAUGE|GA|SPACING|DEPTH))?|GWB|GYP(?:SUM)?(?:\s+BOARD|\.?\s*BD\.?)?|LAYERS?|"
+                          r"FIRE\s+RATING|RATING|STC|INSUL(?:ATION)?(?:\s+THK|\s+THICKNESS)?|THK|THICKNESS|"
+                          r"(?:WALL\s+)?WIDTH|UL\s*(?:DESIGN|NO\.?|#)?|HEIGHT|FRAMING|SHEATHING|MAX\.?\s+HEIGHT|"
+                          r"\d{1,2}\"\s*O\.?C\.?)$", re.I)
+TABLE_TAG = re.compile(r"^(?:\d{1,2}[A-Z]?|[A-Z]{1,3}-?\d{1,3}[A-Z]?)$", re.I)
+TABLE_HEADERS = 3        # a header row names at least this many wall columns
+TABLE_HEADER_GAP = 8.0   # the column names of one table are this close (text heights); a wider gap starts another table
+TABLE_TAG_LEFT = 4.0     # the tag column sits left of the first column name, at most this many text heights away
+TABLE_ROWS_REACH = 30.0  # rows are read this far (text heights) under the header row, up to the next header row
+TABLE_TITLE_REACH = 5.0  # the table's title ("SLAB TO SLAB PARTITION") is at most this far above its header row
+
+
+def _table_legend_candidates(lines: list[dict]) -> list[dict]:
+    """Wall types listed in a schedule table: each row becomes "TITLE: COLUMN value; COLUMN value; ...", so the row's
+    numbers keep their meaning (a stud size, a board, an STC rating) and the row reads as the wall it describes."""
+    columns = [line for line in lines if TABLE_COLUMN.match(" ".join(line["text"].split()))]
+    # Column names printed on one header row (their centres within most of a text height), then split along the row
+    # wherever a gap is wider than a table's columns ever are: several tables often stand side by side.
+    bands: list[list[dict]] = []
+    for line in sorted(columns, key=lambda line: _center(line["box"])[1]):
+        height = max(line["box"][3] - line["box"][1], 1)
+        if bands and abs(_center(bands[-1][0]["box"])[1] - _center(line["box"])[1]) <= 0.8 * height:
+            bands[-1].append(line)
+        else:
+            bands.append([line])
+    tables: list[list[dict]] = []
+    for band in bands:
+        band.sort(key=lambda line: line["box"][0])
+        for line in band:
+            height = max(line["box"][3] - line["box"][1], 1)
+            if tables and tables[-1][-1] in band and line["box"][0] - tables[-1][-1]["box"][2] <= TABLE_HEADER_GAP * height:
+                tables[-1].append(line)
+            else:
+                tables.append([line])
+    tables = [table for table in tables if len(table) >= TABLE_HEADERS]
+    candidates = []
+    for table in tables:
+        height = max(max(line["box"][3] - line["box"][1] for line in table), 1)
+        left, right = table[0]["box"][0], table[-1]["box"][2]
+        header_y = max(line["box"][3] for line in table)
+        # the next header row under this one (another table in the same column) ends this table's rows
+        below = [other for other in tables if other is not table and other[0]["box"][0] < right
+                 and other[-1]["box"][2] > left and min(line["box"][1] for line in other) > header_y]
+        bottom = min([header_y + TABLE_ROWS_REACH * height,
+                      *(min(line["box"][1] for line in other) - 2 * height for other in below)])
+        tags = [line for line in lines if TABLE_TAG.match(line["text"].strip())
+                and left - TABLE_TAG_LEFT * height <= line["box"][0] and line["box"][2] <= left + 0.5 * height
+                and header_y < _center(line["box"])[1] <= bottom]
+        if len(tags) < 1:
+            continue
+        top_y = min(line["box"][1] for line in table)
+        titles = [line for line in lines if line["box"][3] <= top_y and top_y - line["box"][3] <= TABLE_TITLE_REACH * height
+                  and left - TABLE_TAG_LEFT * height <= line["box"][0] < left + 4 * height
+                  and re.search(r"[A-Za-z]{3}", line["text"]) and not TABLE_COLUMN.match(line["text"].strip())]
+        title = min(titles, key=lambda line: line["box"][0])["text"].strip() if titles else ""
+        tags.sort(key=lambda line: _center(line["box"])[1])
+        centers = [_center(line["box"])[1] for line in tags]
+        for index, tag in enumerate(tags):
+            cy = centers[index]
+            upper = (centers[index - 1] + cy) / 2 if index else cy - 1.6 * height
+            lower = (centers[index + 1] + cy) / 2 if index + 1 < len(tags) else min(bottom, cy + 1.6 * height)
+            cells = [line for line in lines if line is not tag and line not in table and left - 0.5 * height <= line["box"][0]
+                     and line["box"][2] <= right + 2 * height and upper <= _center(line["box"])[1] <= lower]
+            values: dict[int, list[str]] = {}
+            for cell in sorted(cells, key=lambda line: (_center(line["box"])[1], line["box"][0])):
+                cx = _center(cell["box"])[0]
+                column = min(range(len(table)), key=lambda i: abs(_center(table[i]["box"])[0] - cx))
+                text = cell["text"].strip()
+                if text and text not in values.setdefault(column, []):
+                    values[column].append(text)
+            filled = [f"{' '.join(table[i]['text'].split())} {'/'.join(values[i])}" for i in sorted(values)
+                      if any(v.strip("-–— ") for v in values[i])]
+            if not filled:
+                continue
+            description = f"{tag['text'].strip()} {title + ': ' if title else ''}{'; '.join(filled)}"
+            candidates.append({"tag": tag["text"].strip().upper(), "lines": [tag, *cells], "text": description,
+                               "cell": True, "table": True})
+    return candidates
+
+
 def _all_legend_candidates(lines: list[dict]) -> list[dict]:
     """The text-row candidates plus the tag-cell rows; a cell row replaces the shorter same-line candidate. Wall types
     drawn as titled details are read by their own layout, which replaces every other reading of those tags."""
-    cells = _cell_legend_candidates(lines)
+    tables = _table_legend_candidates(lines)
+    in_table = {id(item["lines"][0]) for item in tables}
+    cells = [item for item in _cell_legend_candidates(lines) if id(item["lines"][0]) not in in_table]
     # A legend uses one family of tags. When a page's partition legend is lettered (A, B, C ...), a numbered callout of
     # a detail on the same page is not a wall type.
     if sum(bool(LETTER_CELL.match(item["tag"])) for item in cells) >= 2:
         cells = [item for item in cells if LETTER_CELL.match(item["tag"])]
-    taken = {id(item["lines"][0]) for item in cells}
-    rows = [item for item in _legend_candidates(lines) if id(item["lines"][0]) not in taken] + cells
-    details = _detail_legend_candidates(lines)
+    taken = {id(item["lines"][0]) for item in cells} | in_table
+    rows = [item for item in _legend_candidates(lines) if id(item["lines"][0]) not in taken] + cells + tables
+    tabled = {tag_key(item["tag"]) for item in tables}
+    details = [item for item in _detail_legend_candidates(lines) if tag_key(item["tag"]) not in tabled]
     if details:
         used = {id(line) for item in details for line in item["lines"]}
         drawn = {tag_key(item["tag"]) for item in details}
@@ -810,6 +922,9 @@ def extract_wall_types(image: Image.Image, lines: list[dict], page_number: int, 
         if not headings and not item.get("detail") and alone_printed[tag_key(item["tag"])] >= 2:
             continue  # no types heading, and the tag stands on its own in several places: callouts on a drawing
         text = _clean_description(item)
+        if not item.get("table") and (_numbered_note(item["tag"].strip(), text) or (
+                LAYER_COUNT.match(item["tag"].strip()) and LAYER_SIZE.match(text[len(item["tag"].strip()):]))):
+            continue  # a note number in front of a sentence, or "2x 5/8\" ..." (two layers of a board)
         if not item.get("cell") and _under_other_schedule(item, lines) and not (
                 MATERIAL.search(text) or STUD_WORD.search(text) or TEST_EVIDENCE.search(text) or THICKNESS.search(text)):
             continue  # a row of a door, access panel or toilet accessory schedule that names no board or studs
