@@ -154,7 +154,7 @@ export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, parts,
             </div>
           </div>
         ))}
-        <SectionChips state={section} tag={tag} withButton={false}
+        <SectionChips state={section} sheetId={sheetId} tag={tag} withButton={false}
           isOn={(v) => { const mine = rows[active]?.height; return !!mine && mine.label === variantHeight(v).label && Math.abs(mine.feet - v.height_ft) < 0.01; }}
           onPick={(v) => { setHeight(active, variantHeight(v), "section"); setTyped(""); }} />
         <div className="tp-typed">

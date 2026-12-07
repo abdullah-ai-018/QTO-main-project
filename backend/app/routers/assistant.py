@@ -12,7 +12,7 @@ from app.core.auth import get_current_user, require_editor
 from app.core.context_db import ContextSessionLocal, init_context_database
 from app.core.db import get_db
 from app.core.deps import get_project, get_sheet
-from app.models import SectionHeightResult, User
+from app.models import SectionHeightResult, Sheet, User
 from app.schemas import AssistantChatIn, AssistantChatOut, AssistantStartOut, SectionHeightsIn, SectionHeightsOut
 from app.services.ai import assistant_guard as guard
 from app.services.ai import llm, qto_assistant
@@ -125,6 +125,22 @@ def get_section_heights(sheet_id: str, tag: Annotated[str, Query(min_length=1, m
     return SectionHeightsOut(**{**row.result, "cached": True})
 
 
+@router.get("/sheets/{sheet_id}/named-section")
+def find_named_section(sheet_id: str, name: Annotated[str, Query(min_length=1, max_length=40)],
+                       db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """The sheet of this project that is called `name` (its number, letters and digits only: A-501 = A501), so the
+    estimator can point at the cut on it. Only the sheet's id, number, title and size."""
+    from app.services.ai import section_heights as sh
+
+    sheet = get_sheet(db, sheet_id, user)
+    key = sh._name_key(name)
+    for other in db.query(Sheet).filter(Sheet.project_id == sheet.project_id, Sheet.archived_at.is_(None)).all():
+        if key and sh._name_key(other.number) == key:
+            return {"id": other.id, "number": other.number, "title": other.title or "", "width": other.width,
+                    "height": other.height}
+    raise HTTPException(404, f"No sheet of this project is called {name}.")
+
+
 @router.post("/sheets/{sheet_id}/section-heights", response_model=SectionHeightsOut)
 def find_section_heights(sheet_id: str, body: SectionHeightsIn, db: Session = Depends(get_db),
                          user: User = Depends(require_editor)):
@@ -143,7 +159,7 @@ def find_section_heights(sheet_id: str, body: SectionHeightsIn, db: Session = De
             with _context_session() as context:
                 stamp = sh.context_stamp(context, db, sheet.project_id)
                 over_budget = qto_assistant._budget_used(db, user)
-                points = {name: point for name, point in body.points.items() if len(point) == 2}
+                points = {sh._name_key(name): point for name, point in body.points.items() if len(point) == 2}
                 result = sh.find_named_sections(db, context, sheet.project_id, sheet, tag, body.sections,
                                                 ask=None if over_budget else sh.default_ask, points=points)
                 if over_budget:

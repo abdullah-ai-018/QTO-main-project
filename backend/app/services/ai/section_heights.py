@@ -664,6 +664,7 @@ def find_named_sections(db: Session, context: Session, project_id: str, sheet: S
     if not tag:
         warnings.append("No wall type was given.")
         return result
+    points = {_name_key(name): point for name, point in (points or {}).items()}
     items = named_pages(db, context, project_id, names)
     if not items:
         warnings.append("No sheet of this set has one of those names. Type the name as it is printed, such as A-501.")
@@ -678,7 +679,7 @@ def find_named_sections(db: Session, context: Session, project_id: str, sheet: S
         if ask is None:
             warnings.append(f"{label}: the model was not used, so nothing was measured")
             continue
-        point = (points or {}).get(page.sheet_number) or (points or {}).get(_name_key(page.sheet_number))
+        point = (points or {}).get(_name_key(page.sheet_number))  # keys are sheet names as _name_key makes them
         item = {**item, "point": point} if point else item
         measured = _believable(measure_page(item, tag, ask, load_image, usage, warnings, label), limits, warnings, label)
         for variant in measured:

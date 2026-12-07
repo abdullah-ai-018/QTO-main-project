@@ -183,3 +183,10 @@ def test_a_point_given_for_a_named_section_is_where_the_crop_is_taken(world, mon
                                     ask=stub(measured_answer()), load_image=blank_image, points={"A-501": [1500, 785]})
     assert seen and seen[0] == [1500, 785, 1500, 785]
     assert any(v["method"] == "measured" for v in result["variants"])
+
+
+def test_a_named_section_is_found_by_its_printed_number_in_any_spacing(api, world):
+    cut = wall_section(world, number="A-501")
+    found = api.get(f"/sheets/{world.plan.id}/named-section", params={"name": "a 501"}).json()
+    assert found["id"] == cut.id and found["number"] == "A-501"
+    assert api.get(f"/sheets/{world.plan.id}/named-section", params={"name": "Z-999"}).status_code == 404

@@ -217,7 +217,7 @@ export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, on
           <p className="tp-auto" role="note">The legend says this is a partial-height wall (worked out from its text, check it). Type its height below.</p>
         ) : null}
         {/* The wall type's own heights come first: its sections, then the heights the floor prints for every wall. */}
-        <SectionChips state={section} tag={name && !mine ? name : null}
+        <SectionChips state={section} sheetId={sheetId} tag={name && !mine ? name : null}
           isOn={(v) => height !== null && height.label === variantHeight(v).label && Math.abs(height.feet - v.height_ft) < 0.01}
           onPick={(v) => { chosenByHand.current = true; setHeight(variantHeight(v)); setTyped(""); }} />
         {floorHeights === null ? <p className="xs muted" style={{ margin: "4px 0 0" }}>Reading the heights of this floor…</p> : null}

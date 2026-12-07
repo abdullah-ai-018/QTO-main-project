@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import type { SectionHeightVariant, SectionHeightsReply, User } from "@/lib/types";
+import SectionPointPicker from "./SectionPointPicker";
 
 const METHOD_NAME: Record<SectionHeightVariant["method"], string> = {
   printed: "printed on the section",
@@ -26,7 +27,7 @@ export interface SectionHeightsState {
   /** One line per named section: the height there and its accuracy. */
   statements: string[];
   /** Asks the server to look at the sections (one cheap AI check at most). Named sections are measured exactly. */
-  check: (refresh?: boolean, sections?: string[]) => Promise<void>;
+  check: (refresh?: boolean, sections?: string[], points?: Record<string, [number, number]>) => Promise<void>;
 }
 
 /**
@@ -57,11 +58,11 @@ export function useSectionHeights(sheetId: string, tag: string | null): SectionH
     return () => { live = false; };
   }, [sheetId, tag]);
 
-  const check = useCallback(async (refresh = false, sections: string[] = []) => {
+  const check = useCallback(async (refresh = false, sections: string[] = [], points: Record<string, [number, number]> = {}) => {
     if (!tag) return;
     setChecking(true); setError("");
     try {
-      const body = sections.length ? { tag, sections } : { tag, refresh };
+      const body = sections.length ? { tag, sections, points } : { tag, refresh };
       const r = await api<SectionHeightsReply>(`/sheets/${sheetId}/section-heights`, { method: "POST", body });
       setReply(r); setLoaded(true); setStatements(r.statements || []);
     } catch (e) {
@@ -82,17 +83,23 @@ interface ChipsProps {
   onPick: (v: SectionHeightVariant) => void;
   /** Show the check button (the wall picker); the split dialog only lists what is already known. */
   withButton?: boolean;
+  /** The floor plan the estimator is on: the named sections are found in its project. */
+  sheetId?: string;
 }
 
 /** Section heights as chips next to the floor heights, each with how it was found; measured ones carry a badge. */
-export function SectionChips({ state, tag, isOn, onPick, withButton = true }: ChipsProps) {
+export function SectionChips({ state, tag, isOn, onPick, withButton = true, sheetId = "" }: ChipsProps) {
   const { variants, warnings, loaded, checking, error, canEdit, statements, check } = state;
   const [first, setFirst] = useState("");
   const [second, setSecond] = useState("");
+  const [points, setPoints] = useState<Record<string, [number, number]>>({});
+  const [picking, setPicking] = useState<string | null>(null);
   if (!tag) return null;
   const has = variants.length > 0;
   if (!withButton && !has && warnings.length === 0) return null;
   const named = [first, second].map((n) => n.trim()).filter(Boolean);
+  const keyOf = (n: string) => n.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const pickedPoints = Object.fromEntries(named.filter((n) => points[keyOf(n)]).map((n) => [n, points[keyOf(n)]]));
   return (
     <div className="tp-hgroup sh">
       <span className="tp-hname">From the sections of {tag}</span>
@@ -102,12 +109,24 @@ export function SectionChips({ state, tag, isOn, onPick, withButton = true }: Ch
             onChange={(e) => setFirst(e.target.value)} />
           <input className="xs" placeholder="Section 2 (optional)" value={second} maxLength={40}
             onChange={(e) => setSecond(e.target.value)} />
+          {[first, second].map((n) => n.trim()).map((n) => n && (
+            <button key={`pick-${n}`} type="button" className="ghost small"
+              title="Opens the section sheet and takes one click where the wall is cut"
+              onClick={() => setPicking(n)}>
+              {points[keyOf(n)] ? `Cut point set on ${n}` : `Pick the cut on ${n}`}
+            </button>
+          ))}
           <button type="button" className="ghost small" disabled={checking || named.length === 0}
             title="Measures the height at each named section (one AI check per section). The result is saved for the chatbot."
-            onClick={() => void check(false, named)}>
+            onClick={() => void check(false, named, pickedPoints)}>
             Measure at these sections
           </button>
         </div>
+      )}
+      {picking && (
+        <SectionPointPicker sheetId={sheetId} name={picking} point={points[keyOf(picking)] ?? null}
+          onPick={(point) => { setPoints((prev) => ({ ...prev, [keyOf(picking)]: point })); setPicking(null); }}
+          onClose={() => setPicking(null)} />
       )}
       {withButton && canEdit && (
         <button type="button" className="ghost small" disabled={checking} onClick={() => void check(loaded && has)}
