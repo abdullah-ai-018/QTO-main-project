@@ -120,7 +120,12 @@ export default function ProcessingPopup({ projectId, uploading = false, modal = 
   onDoneRef.current = onDone;
 
   useEffect(() => { if (modal) setAttention(true); }, [modal]);
-  useEffect(() => { if (uploading) setAttention(true); }, [uploading]);
+  // An upload is in progress: the popup opens, and what it read before the upload no longer counts. When the upload ends,
+  // the status is read again (a "done" read before the file existed would otherwise stay on screen with nothing to show).
+  useEffect(() => {
+    if (uploading) { setAttention(true); return; }
+    setSnap({ loaded: false, done: false, steps: [] });
+  }, [uploading]);
 
   const warned = snap.steps.some((s) => s.state === "failed");
   const stop = snap.loaded && snap.done && !uploading && !warned;
