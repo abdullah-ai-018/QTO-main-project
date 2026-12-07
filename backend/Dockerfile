@@ -21,6 +21,17 @@ RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements-ocr.t
 COPY requirements.txt .
 RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt
 
+# Second OCR engine, OCRia-nano-1 (LiteParse), for pages PaddleOCR cannot read. Optional: neither step may fail the
+# build, and without it OCR uses PaddleOCR alone.
+# LICENCE WARNING: the OCRia-nano-1 weights are under the OCRia-nano-1 Model License (modified Open RAIL-M): free only
+# under $2M revenue AND $2M funding, and not for a product competing with LlamaParse or LlamaCloud. The owner approved
+# it for this project; read it before building this image for anyone else.
+COPY requirements-ocria.txt .
+RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements-ocria.txt \
+    || echo "WARNING: LiteParse was not installed; OCR uses PaddleOCR only"
+RUN timeout 900 lit models pull ocria-nano \
+    || echo "WARNING: the OCRia-nano-1 weights were not pulled (see docs/PIPELINE.md); OCR uses PaddleOCR only"
+
 COPY app ./app
 
 EXPOSE 8000

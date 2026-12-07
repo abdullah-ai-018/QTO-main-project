@@ -1,4 +1,5 @@
-"""Read text on scanned sheets with PaddleOCR (PP-OCRv5, Apache-2.0).
+"""Read text on scanned sheets with PaddleOCR (PP-OCRv5, Apache-2.0), with OCRia-nano-1 (see ocria.py) as the second
+engine for a page PaddleOCR cannot read.
 
 Vector PDFs carry their own text layer; scans do not, so without OCR a scanned sheet has no
 sheet number, no scale, no wall tags and no room names. We OCR the rendered sheet image in
@@ -9,16 +10,19 @@ Words are [x, y, text] in sheet-image pixels (centre of the text box), the same 
 page_words() returns for vector sheets, so wall tags and room names work the same way.
 """
 
+import gc
 import json
 import logging
 import os
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 import numpy as np
+from celery.exceptions import SoftTimeLimitExceeded
 
 from app.core.config import settings
+from app.services.documents import ocr_attempts
 
 log = logging.getLogger(__name__)
 
@@ -31,12 +35,21 @@ CORNER_MAX_SIDE = 1600  # the corner is small and its text is big, so it is read
 _engine = None
 _lock = threading.Lock()
 _limit = threading.local()
-OCR_ENGINES = ("paddle", "ocria", "auto")
+PADDLE_THEN_OCRIA = "paddle_then_ocria"  # the default: PaddleOCR reads the page, OCRia-nano-1 when it fails
+OCR_ENGINES = (PADDLE_THEN_OCRIA, "paddle", "ocria", "auto")
 _warned_engines: set[str] = set()
 
 
 class OcrTimeout(RuntimeError):
     """OCR on one page used up its time; the words read so far are not kept (a half-read page misleads)."""
+
+
+class OcrFailed(RuntimeError):
+    """No engine could read the page. `reason` is the plain text the estimator sees."""
+
+    def __init__(self, reason: str, timed_out: bool = False):
+        super().__init__(reason)
+        self.reason, self.timed_out = reason, timed_out
 
 
 def ocr_enabled() -> bool:
@@ -83,14 +96,26 @@ def _tiles(w: int, h: int):
 
 
 def ocr_engine_name() -> str:
-    """The engine chosen by OCR_ENGINE: paddle, ocria or auto. An unknown value means paddle (with one warning)."""
-    name = str(settings.ocr_engine or "paddle").strip().lower()
+    """The engine order chosen by OCR_ENGINE: paddle_then_ocria (default), paddle, ocria or auto. An unknown value means
+    the default (with one warning)."""
+    name = str(settings.ocr_engine or PADDLE_THEN_OCRIA).strip().lower().replace(" ", "_").replace("-", "_")
     if name not in OCR_ENGINES:
         if name not in _warned_engines:
             _warned_engines.add(name)
-            log.warning("OCR_ENGINE=%r is not one of %s; using paddle", name, ", ".join(OCR_ENGINES))
-        return "paddle"
+            log.warning("OCR_ENGINE=%r is not one of %s; using %s", settings.ocr_engine, ", ".join(OCR_ENGINES),
+                        PADDLE_THEN_OCRIA)
+        return PADDLE_THEN_OCRIA
     return name
+
+
+def first_engine() -> str:
+    """The engine that gets a page first."""
+    return "ocria" if ocr_engine_name() in ("ocria", "auto") else "paddle"
+
+
+def second_engine_budget_s() -> int:
+    """Extra seconds one page may take for OCRia after PaddleOCR used up the page's own time limit."""
+    return settings.ocr_ocria_timeout_s if ocr_engine_name() == PADDLE_THEN_OCRIA else 0
 
 
 def last_engine() -> str | None:
@@ -101,34 +126,125 @@ def last_engine() -> str | None:
 def ocr_image(img: np.ndarray) -> list[dict]:
     """img: RGB uint8. Returns [{text, score, box: [x0, y0, x1, y1]}] in image px.
 
-    Engine chosen by OCR_ENGINE. ocria and auto read the whole image with OCRia-nano-1 first; PaddleOCR reads it when
-    OCRia is not ready (auto, or ocria with a warning), raises, or finds no text. A time limit still stops the page.
+    Engine order chosen by OCR_ENGINE. The default reads with PaddleOCR and, when that raises, runs out of time or finds
+    nothing, with OCRia-nano-1 on its own time budget. ocria and auto read with OCRia first and PaddleOCR second.
+    Raises OcrFailed when no engine could read the page (OcrTimeout when the order stops at a time limit).
     """
     engine = ocr_engine_name()
     _limit.engine = None
+    attempt = ocr_attempts.current()
+    if attempt is not None and attempt.exhausted:
+        raise OcrFailed("OCR stopped the worker several times on this page, so it was skipped")
+    if engine == PADDLE_THEN_OCRIA:
+        return _paddle_then_ocria(img)
     if engine == "paddle":
-        return paddle_image(img)
+        if _crashed("paddle"):
+            raise OcrFailed("PaddleOCR stopped the worker on this page")
+        return _run("paddle", img)
+    return _ocria_then_paddle(img, engine)
+
+
+def _crashed(name: str) -> bool:
+    attempt = ocr_attempts.current()
+    return attempt is not None and name in attempt.crashed
+
+
+def _run(name: str, img: np.ndarray) -> list[dict]:
+    """Call one engine, noting it on disk first so a crash that kills this process is not repeated."""
+    _check_time()
+    attempt = ocr_attempts.current()
+    with attempt.running(name) if attempt is not None else nullcontext():
+        if name == "paddle":
+            words = paddle_image(img)
+        else:
+            from app.services.documents import ocria
+
+            words = ocria.ocr_image(img)
+    _limit.engine = name
+    return words
+
+
+def _release_paddle() -> None:
+    """Drop the PaddleOCR model after it failed (it may be out of memory), so the second engine has the room."""
+    global _engine
+    with _lock:
+        _engine = None
+    gc.collect()
+
+
+def _paddle_then_ocria(img: np.ndarray) -> list[dict]:
     from app.services.documents import ocria
 
-    try:
-        _check_time()
-        words = ocria.ocr_image(img)
-        if words:
-            _limit.engine = "ocria"
-            return words
-        log.warning("OCRia-nano-1 found no text on this sheet; PaddleOCR reads it instead")
-    except OcrTimeout:
-        raise
-    except ocria.OcriaUnavailable as exc:
-        (log.warning if engine == "ocria" else log.info)("OCRia-nano-1 is not ready (%s); using PaddleOCR", exc)
-    except Exception as exc:  # noqa: BLE001 - OCRia is optional; PaddleOCR always gets the page
-        log.warning("OCRia-nano-1 failed (%s); using PaddleOCR", exc)
-    return paddle_image(img)
+    failures: list[str] = []
+    timed_out = paddle_empty = False
+    if _crashed("paddle"):
+        failures.append("PaddleOCR stopped the worker on this page")
+    else:
+        try:
+            words = _run("paddle", img)
+            if words:
+                return words
+            paddle_empty = True
+            failures.append("PaddleOCR found no text")
+        except SoftTimeLimitExceeded:  # the task itself is out of time: there is none left for a second engine
+            raise
+        except OcrTimeout:
+            timed_out = True
+            failures.append("PaddleOCR ran out of time")
+        except Exception as exc:  # noqa: BLE001 - any failure, out of memory included, hands the page to OCRia
+            log.warning("PaddleOCR failed (%s: %s)", type(exc).__name__, exc)
+            failures.append("PaddleOCR ran out of memory" if isinstance(exc, MemoryError)
+                            else "PaddleOCR stopped with an error")
+            _release_paddle()
+    if _crashed("ocria"):
+        failures.append("OCRia-nano-1 stopped the worker on this page")
+    else:
+        log.info("OCRia-nano-1 reads this page: %s", failures[-1])
+        try:
+            with time_limit(settings.ocr_ocria_timeout_s):  # its own budget, whatever PaddleOCR used
+                words = _run("ocria", img)
+            if words or paddle_empty:  # two engines found nothing: the page has no text, which is not a failure
+                return words
+            failures.append("OCRia-nano-1 found no text")
+        except SoftTimeLimitExceeded:
+            raise
+        except OcrTimeout:
+            timed_out = True
+            failures.append("OCRia-nano-1 ran out of time")
+        except ocria.OcriaUnavailable as exc:
+            log.warning("OCRia-nano-1 is not ready (%s)", exc)
+            if paddle_empty:
+                _limit.engine = "paddle"
+                return []
+            failures.append("OCRia-nano-1 is not set up on this server")
+        except Exception as exc:  # noqa: BLE001 - both engines failed; the page says so
+            log.warning("OCRia-nano-1 failed (%s: %s)", type(exc).__name__, exc)
+            failures.append("OCRia-nano-1 stopped with an error")
+    raise OcrFailed("; ".join(failures), timed_out)
+
+
+def _ocria_then_paddle(img: np.ndarray, engine: str) -> list[dict]:
+    from app.services.documents import ocria
+
+    if not _crashed("ocria"):
+        try:
+            words = _run("ocria", img)
+            if words:
+                return words
+            log.warning("OCRia-nano-1 found no text on this sheet; PaddleOCR reads it instead")
+        except (OcrTimeout, SoftTimeLimitExceeded):
+            raise
+        except ocria.OcriaUnavailable as exc:
+            (log.warning if engine == "ocria" else log.info)("OCRia-nano-1 is not ready (%s); using PaddleOCR", exc)
+        except Exception as exc:  # noqa: BLE001 - OCRia is optional here; PaddleOCR always gets the page
+            log.warning("OCRia-nano-1 failed (%s); using PaddleOCR", exc)
+    if _crashed("paddle"):
+        raise OcrFailed("PaddleOCR stopped the worker on this page")
+    return _run("paddle", img)
 
 
 def paddle_image(img: np.ndarray) -> list[dict]:
     """PaddleOCR on the image in overlapping tiles. img: RGB uint8. Returns [{text, score, box}] in image px."""
-    _limit.engine = "paddle"
     if img.ndim == 2:
         img = np.stack([img] * 3, axis=-1)
     h, w = img.shape[:2]
@@ -215,12 +331,42 @@ def cache_path(image_path: str) -> str:
     return os.path.splitext(image_path)[0] + "_ocr.json"
 
 
-def save_cache(image_path: str, words: list[dict]) -> None:
-    path = cache_path(image_path)
+def engine_path(image_path: str) -> str:
+    return os.path.splitext(image_path)[0] + "_ocr_engine.json"
+
+
+def _write_json(path: str, data) -> None:
     tmp = f"{path}.{os.getpid()}.tmp"  # the analysis and indexing workers may read one sheet at the same time
     with open(tmp, "w") as fh:
-        json.dump(words, fh)
+        json.dump(data, fh)
     os.replace(tmp, path)
+
+
+def save_cache(image_path: str, words: list[dict], engine: str | None = None) -> None:
+    """Save the words, and beside them which engine read them (the word list itself keeps its shape)."""
+    _write_json(cache_path(image_path), words)
+    if engine:
+        _write_json(engine_path(image_path), {"engine": engine})
+    elif os.path.exists(engine_path(image_path)):
+        os.remove(engine_path(image_path))  # it described other words
+
+
+def cached_engine(image_path: str) -> str | None:
+    """The engine that read the cached words, or None (a cache written before this was recorded)."""
+    try:
+        with open(engine_path(image_path)) as fh:
+            return json.load(fh).get("engine")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _read_image(image_path: str, img: np.ndarray, timeout_s: float | None) -> list[dict]:
+    """OCR a loaded sheet image (BGR) at the working size, noting on disk which engine is reading it."""
+    import cv2
+
+    _limit.engine = None
+    with ocr_attempts.page_attempt(image_path):
+        return ocr_scaled(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), settings.ocr_max_side_px, timeout_s)
 
 
 def reread_sheet(image_path: str, timeout_s: float | None) -> list[dict]:
@@ -231,9 +377,9 @@ def reread_sheet(image_path: str, timeout_s: float | None) -> list[dict]:
     img = cv2.imread(image_path, cv2.IMREAD_COLOR)
     if img is None:
         raise OSError("the sheet image is missing")
-    words = ocr_scaled(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), settings.ocr_max_side_px, timeout_s)
+    words = _read_image(image_path, img, timeout_s)
     if words:
-        save_cache(image_path, words)
+        save_cache(image_path, words, last_engine())
     return words
 
 
@@ -260,8 +406,8 @@ def sheet_ocr(image_path: str, run: bool = True, *, retry_empty: bool = False,
     img = cv2.imread(image_path, cv2.IMREAD_COLOR)
     if img is None:
         return None
-    words = ocr_scaled(cv2.cvtColor(img, cv2.COLOR_BGR2RGB), settings.ocr_max_side_px, timeout_s)
-    save_cache(image_path, words)
+    words = _read_image(image_path, img, timeout_s)
+    save_cache(image_path, words, last_engine())
     return words
 
 

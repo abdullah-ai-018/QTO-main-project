@@ -5,7 +5,7 @@ from celery.exceptions import SoftTimeLimitExceeded
 from kombu.exceptions import OperationalError as BrokerError
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.core.config import ai_mode, settings
+from app.core.config import ai_mode, ocr_task_limits, settings
 
 celery_app = Celery("drywall", broker=settings.redis_url)
 celery_app.conf.task_acks_late = True
@@ -164,9 +164,14 @@ def purge_document_context_task() -> None:
 
 
 # Each OCR task has a soft limit (the page is saved as timed out and the task returns, so the queue moves on) and a hard
-# limit (the worker kills the task; only if the soft limit could not be acted on). Both come from settings.
-@celery_app.task(name="read_title_corner", time_limit=settings.ocr_task_hard_limit_s,
-                 soft_time_limit=settings.ocr_task_soft_limit_s)
+# limit (the worker kills the task; only if the soft limit could not be acted on). Both come from settings and cover both
+# OCR engines. A worker process killed while reading (a native crash, out of memory) hands the task back to the queue
+# (reject_on_worker_lost): the next process skips the engine that crashed, and gives up after a few deaths (ocr_attempts).
+OCR_SOFT_LIMIT_S, OCR_HARD_LIMIT_S = ocr_task_limits(settings)
+
+
+@celery_app.task(name="read_title_corner", time_limit=OCR_HARD_LIMIT_S, soft_time_limit=OCR_SOFT_LIMIT_S,
+                 reject_on_worker_lost=True)
 def read_title_corner_task(sheet_id: str, time_limit_s: float | None = None) -> None:
     """Read the title block corner of an outlined drawing (queued after its PDF rendered). Never runs in a web request."""
     from app.core.db import SessionLocal
@@ -183,8 +188,8 @@ def read_title_corner_task(sheet_id: str, time_limit_s: float | None = None) -> 
                 save_timed_out(db, sheet_id)
 
 
-@celery_app.task(name="retry_page_ocr", time_limit=settings.ocr_task_hard_limit_s,
-                 soft_time_limit=settings.ocr_task_soft_limit_s)
+@celery_app.task(name="retry_page_ocr", time_limit=OCR_HARD_LIMIT_S, soft_time_limit=OCR_SOFT_LIMIT_S,
+                 reject_on_worker_lost=True)
 def retry_page_ocr_task(sheet_id: str, time_limit_s: float | None = None) -> None:
     """Read one page with OCR: a scanned page queued after its PDF rendered (time_limit_s = ocr_page_timeout_s), or a page
     the estimator asked to read again (no limit given: ocr_retry_timeout_s). Never runs in a web request."""
