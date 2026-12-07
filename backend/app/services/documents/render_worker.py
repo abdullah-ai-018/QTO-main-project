@@ -42,4 +42,4 @@ def main(path: str, jobs: list[dict]) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], json.loads(sys.argv[2]))
+    main(sys.argv[1], json.load(sys.stdin) if sys.argv[2] == "-" else json.loads(sys.argv[2]))

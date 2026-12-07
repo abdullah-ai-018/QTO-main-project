@@ -404,6 +404,60 @@ def page_detail(db: Session, document_id: str, page_id: str, *, limit: int = 100
     }
 
 
+SHEET_RELATION_KINDS = ("printed_sheet_reference", "section_reference", "pdf_page_link")
+
+
+def sheet_relations(db: Session, document_ids, *, page_id: str | None = None) -> list[dict]:
+    """Which sheet points to which: callouts ("3/A-300"), section marks, "SEE SHEET X" and the PDF's own page links.
+
+    Pass the PDFs of one project that are in use (not archived). With `page_id`, only the relations from or to that page.
+    A sheet named in another of these PDFs (a set uploaded in parts) is resolved here when exactly one page has that
+    number; links within one PDF are resolved when they are saved. `status` is resolved, ambiguous (several pages have
+    the number) or pending (no page has it)."""
+    ids = (document_ids,) if isinstance(document_ids, str) else tuple(document_ids)
+    if not ids:
+        return []
+    pages = {row.id: row for row in db.execute(
+        select(ContextPage.id, ContextPage.document_id, ContextPage.page_number, ContextPage.sheet_number,
+               ContextPage.sheet_key).where(ContextPage.document_id.in_(ids)))}
+    by_sheet = defaultdict(list)
+    for row in pages.values():
+        by_sheet[row.sheet_key].append(row.id)
+    statement = select(ContextReference).where(ContextReference.document_id.in_(ids),
+                                               ContextReference.kind.in_(SHEET_RELATION_KINDS))
+    if page_id is not None:
+        if page_id not in pages:
+            return []
+        mine = [ContextReference.source_page_id == page_id, ContextReference.target_page_id == page_id]
+        if pages[page_id].sheet_key:
+            mine.append(ContextReference.target_sheet_key == pages[page_id].sheet_key)
+        statement = statement.where(or_(*mine))
+
+    found = []
+    for link in db.scalars(statement.execution_options(populate_existing=True)):
+        source = pages.get(link.source_page_id)
+        target_id, status = link.target_page_id, link.status
+        if status == "pending" and link.target_sheet_key:
+            matches = by_sheet.get(link.target_sheet_key, [])
+            if len(matches) == 1:
+                target_id, status = matches[0], "resolved"
+            elif matches:
+                status = "ambiguous"
+        target = pages.get(target_id)
+        if source is None or (page_id is not None and page_id not in (source.id, target_id)):
+            continue
+        found.append({
+            "kind": link.kind, "status": status, "label": link.label, "box": link.box, "evidence": link.evidence,
+            "source_document_id": source.document_id, "source_page_id": source.id,
+            "source_page_number": source.page_number, "source_sheet_number": source.sheet_number,
+            "target_document_id": target.document_id if target else None, "target_page_id": target_id,
+            "target_page_number": target.page_number if target else link.target_page_number,
+            "target_sheet_number": target.sheet_number if target else link.target_sheet_number,
+        })
+    return sorted(found, key=lambda row: (ids.index(row["source_document_id"]), row["source_page_number"], row["kind"],
+                                          row["target_sheet_number"] or "", row["label"] or ""))
+
+
 def search_document(db: Session, document_ids, query: str, *, category: str | None = None,
                     limit: int = 100, offset: int = 0) -> list[dict]:
     ids = (document_ids,) if isinstance(document_ids, str) else tuple(document_ids)

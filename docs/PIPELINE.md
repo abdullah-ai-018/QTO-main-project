@@ -78,6 +78,10 @@ The wait in stages 6 and 8 is the model's answer, which is why those two send se
 | One page cannot be rendered or read | The page is left out, the others are kept, and the PDF row names it (the file is `ready` with a note; it fails only if no page is readable). The gate shows the render step as `failed` and opens the other pages; the analysis reads them |
 | The analysis fails while pages are being classified, or never starts | The `classify` step shows `failed` with the reason; the sheets open, an unclassified page is shown as `other` (nothing is saved for it), and "Retry analysis" classifies only the missed pages |
 | A step is lost (OCR task, page text indexing, a render killed half way) | After its time limit (or 30 minutes for work that never started) the step shows `failed` and no longer locks the PDF. Only a running step locks; a PDF whose render failed with no page stays refused |
+| The render task reaches its time limit | The PDF is `failed` with "took too long" (never taken for one bad page); pages already saved, with their page text, are kept |
+| A page's picture is huge or very long | The long side is capped at `MAX_RENDER_PX` (8000), so a page never needs more than about 64 million pixels |
+| Sheet titles that need the whole set (drawing list, text repeated on every title block) | Each page is saved with its context as soon as it is rendered, with the title read from the page; once every page is read, a title the set reads differently replaces it and that page's context is saved again |
+| "3/A-300", "SEE SHEETS A-5.1 AND A-300" | Saved as references of the page (`printed_sheet_reference`, `section_reference`) and resolved to pages; `context.store.sheet_relations` reads them, also across the PDFs of a project |
 | The worker stops half way | The upload is resumed: pages already saved are kept and only the missing ones are made |
 | A model call fails, a page image cannot be opened, or the daily budget is used up | The page gets a warning; the others go on. The analysis can be started again and only the missing work is paid for |
 | The replacement PDF fails | The PDF it was replacing stays in use; nothing is hidden |

@@ -30,16 +30,22 @@ HEADINGS = tuple((kind, re.compile(pattern, re.I)) for kind, pattern in (
     ("legend", r"\b(?:symbols?\s+)?legend\b"),
     ("sheet_index", r"\b(?:drawing|sheet)\s+index\b"),
 ))
-DRAWING_NO = r"[A-Z]{1,3}\s*[-‑–—.]?\s*\d{2,4}(?:\.\d{1,3})?[A-Z]?"
+# A drawing number: two or more digits ("A-300", "A101.1"), or one digit with a decimal ("A-5.1", "A1.0").
+DRAWING_NO = r"[A-Z]{1,3}\s*[-‑–—.]?\s*(?:\d{2,4}(?:\.\d{1,3})?|\d\.\d{1,2})[A-Z]?"
 REFERENCE = re.compile(
-    rf"(?<!\w)(?:\b(?:(?:refer\s+to|see|on)\s+)?(?:sheet|drawing)\s+(?:no\.?\s*)?"
-    rf"|\b(?:detail\s+)?\d{{1,4}}[A-Z]?\s*/\s*)(?P<sheet>{DRAWING_NO})(?![\w.-])", re.I,
+    rf"(?<!\w)(?:\b(?:(?:refer\s+to|see|on)\s+)?(?:sheets?|drawings?|dwgs?\.?)\s+(?:no\.?\s*)?"
+    rf"|\b(?:detail\s+)?(?P<mark>\d{{1,4}}[A-Z]?)\s*/\s*)(?P<sheet>{DRAWING_NO})(?![\w.-])", re.I,
 )
+# "SEE SHEETS A-300, A-301 AND A-302": the numbers after the first. No space inside a number here, so words and sizes
+# after "and" are not read as sheets.
+MORE_SHEETS = re.compile(r"\s*(?:,|&|\band\b)\s*(?P<sheet>[A-Z]{1,3}[-‑–—.]?(?:\d{2,4}(?:\.\d{1,3})?|\d\.\d{1,2})[A-Z]?)(?![\w.-])",
+                         re.I)
 WALL_PREFIX = re.compile(r"\b(?:wall|partition)\s+(?:type|tag)\s*[:#=]?\s*$", re.I)
 WALL_CODE = re.compile(r"^WT\s*[-‑–—.]?\s*\d", re.I)
-SHEET_ONLY = re.compile(r"^[A-Z]{1,3}\s*[-‑–—.]?\s*\d{2,4}(?:\.\d{1,3})?[A-Z]?$")
-SEE_SHEET = re.compile(r"\b(?:see|refer\s+to|per)\s+(?:sheets?\s+|drawings?\s+)?"
-                       r"(?P<sheet>[A-Z]{1,3}\s*[-‑–—.]?\s*\d{2,4}(?:\.\d{1,3})?[A-Z]?)(?![\w.-])", re.I)
+SHEET_ONLY = re.compile(rf"^{DRAWING_NO}$")
+SHORT_NUMBER = re.compile(r"^[A-Z]{1,3}\s*[-‑–—.]?\s*\d\.")  # "R2.5" can be a radius: a callout only beside a bubble number
+SEE_SHEET = re.compile(rf"\b(?:see|refer\s+to|per)\s+(?:sheets?\s+|drawings?\s+|dwgs?\.?\s*)?(?P<sheet>{DRAWING_NO})(?![\w.-])",
+                       re.I)
 CALLOUT_MARK = re.compile(r"^(?:\d{1,2}|[A-Z])$")
 FLOOR_LABEL = re.compile(
     r"^(?:(?:\d{1,2}(?:ST|ND|RD|TH)|FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|NINTH|TENTH|GROUND|"
@@ -54,7 +60,7 @@ SECTION_WIDTH_PX = 2200        # the drawn building of a section reaches this fa
 TITLE_BLOCK_SHARE = 0.75      # a sheet number printed in the bottom-right corner is the drawing's own title block
 LEVEL_REACH_PX = 600           # a floor-to-floor dimension string stands this close to its level marks
 MIN_LEVELS = 3
-EXTRACTOR_VERSION = 11         # bump when extraction gains new information: older saved pages are indexed again
+EXTRACTOR_VERSION = 12         # bump when extraction gains new information: older saved pages are indexed again
 SPARSE_LINES = 25              # fewer text lines than this on a big drawing page means the text may be outlines
 SPARSE_DRAWING_BYTES = 20_000
 UNREADABLE_TITLE_LINES = 60
@@ -251,11 +257,24 @@ def _entities_and_references(sheet_number: str, lines: list[dict], categories: l
                                        "target_entity_kind": "wall_definition", "target_entity_value": tag,
                                        "evidence": {"text": text}})
         for match in REFERENCE.finditer(text):
-            target = "".join(match.group("sheet").split()).upper()
-            if tag_key(target) != tag_key(sheet_number):
-                references.append({**base, "kind": "printed_sheet_reference", "target_sheet_number": target,
-                                   "evidence": {"text": text}})
+            for number in _named_sheets(match, text):
+                target = "".join(number.split()).upper()
+                if tag_key(target) != tag_key(sheet_number):
+                    mark = match.group("mark")  # "3/A-300": drawing 3 on sheet A-300
+                    references.append({**base, "kind": "printed_sheet_reference", "target_sheet_number": target,
+                                       "label": f"{mark.upper()}/{target}" if mark else None,
+                                       "evidence": {"text": text}})
     return entities, references
+
+
+def _named_sheets(match: re.Match, text: str) -> list[str]:
+    """The sheet a reference names, and the others listed after it."""
+    numbers, end = [match.group("sheet")], match.end()
+    if not match.groupdict().get("mark"):
+        while more := MORE_SHEETS.match(text, end):
+            numbers.append(more.group("sheet"))
+            end = more.end()
+    return numbers
 
 
 def _centre(box: list[float]) -> tuple[float, float]:
@@ -281,6 +300,8 @@ def _callouts(lines: list[dict], sheet: Sheet) -> list[dict]:
         marks = sorted(((_centre(other["box"])[0] - x) ** 2 + (_centre(other["box"])[1] - y) ** 2, other["text"].strip())
                        for other in lines if other is not row and CALLOUT_MARK.match(other["text"].strip()))
         marker = next((value for distance, value in marks[:1] if distance <= reach ** 2), "")
+        if not marker and SHORT_NUMBER.match(text):
+            continue
         target = "".join(text.split()).upper()
         key = (target, round(x / 20), round(y / 20))
         if key not in seen:
@@ -581,10 +602,11 @@ def extract_page_context(page: "fitz.Page | PageRead", sheet: Sheet, *, ocr_word
     entities.extend(_level_heights(texts))
     for index, row in enumerate(texts):
         for match in SEE_SHEET.finditer(row["text"]):
-            target = "".join(match.group("sheet").split()).upper()
-            if tag_key(target) != tag_key(sheet.number or ""):
-                references.append({"kind": "printed_sheet_reference", "text_index": index, "box": row["box"],
-                                   "target_sheet_number": target, "evidence": {"text": row["text"]}})
+            for number in _named_sheets(match, row["text"]):
+                target = "".join(number.split()).upper()
+                if tag_key(target) != tag_key(sheet.number or ""):
+                    references.append({"kind": "printed_sheet_reference", "text_index": index, "box": row["box"],
+                                       "target_sheet_number": target, "evidence": {"text": row["text"]}})
     images = _images(read, transform, sheet.page_index + 1)
     for image in images:
         entities.append({"kind": "image", "value": image["name"], "box": image["box"],

@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 
 import fitz  # PyMuPDF
 from PIL import Image
+from celery.exceptions import SoftTimeLimitExceeded
 from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
@@ -318,6 +319,8 @@ def budgeted(work, budget_s: float) -> tuple[object, str]:
         note = ""
     except _OverBudget:
         value, note = None, TABLE_BUDGET_NOTE
+    except SoftTimeLimitExceeded:  # the task's own time limit, not this page's: the task has to stop
+        raise
     except Exception as exc:  # noqa: BLE001 - a failed search is a note on the page, never a failed upload
         value, note, failure = None, TABLE_FAILED_NOTE, exc
     finally:
@@ -490,6 +493,8 @@ def sheet_context(document: "fitz.Document | list[PageRead] | dict[int, PageRead
         needed = max(3, pages // 2 + 1)
         return SheetContext(frozenset(t for t, n in seen.items() if n >= needed) if pages >= 4 else frozenset(), index,
                             visible)
+    except SoftTimeLimitExceeded:
+        raise
     except Exception:  # noqa: BLE001 - titles are a nicety; never fail the upload on them
         log.exception("Could not read the set's title blocks and drawing list")
         return SheetContext()
@@ -630,6 +635,7 @@ def check_pdf(path: str) -> tuple[int, str]:
 
 RENDER_PROCS = max(1, min(6, os.cpu_count() or 1))
 RENDER_STALL_S = 600  # no page finished for this long while the analysis waits: the render processes are stopped
+ARGV_JOBS_CHARS = 30_000  # a longer job list (a big set on few processors) does not fit on a command line: sent on stdin
 
 
 class PageRenderer:
@@ -652,9 +658,16 @@ class PageRenderer:
         for k in range(min(RENDER_PROCS, len(jobs))):
             chunk = jobs[k::RENDER_PROCS]
             indexes = {job["index"] for job in chunk}
+            listed = json.dumps(chunk)  # ASCII, so non-ASCII paths pass through either way
+            piped = len(listed) > ARGV_JOBS_CHARS
             try:
-                proc = subprocess.Popen([sys.executable, "-m", "app.services.documents.render_worker", path, json.dumps(chunk)],
-                                        stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
+                proc = subprocess.Popen(
+                    [sys.executable, "-m", "app.services.documents.render_worker", path, "-" if piped else listed],
+                    stdin=subprocess.PIPE if piped else None, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+                    errors="replace")
+                if piped:
+                    with proc.stdin:
+                        proc.stdin.write(listed)
             except OSError:
                 log.warning("A page render process could not start; its pages are rendered here")
                 self._pending -= indexes
@@ -727,6 +740,8 @@ def _start_context_capture(db, plan: PlanFile, document: fitz.Document) -> bool:
             context.commit()
         db.commit()
         return True
+    except SoftTimeLimitExceeded:
+        raise
     except Exception:
         db.rollback()
         log.exception("Context indexing unavailable for PDF %s", file_id)
@@ -751,6 +766,8 @@ def _save_rendered_context(db, read: PageRead, sheet: Sheet, ocr_words: list[dic
                 payload = {**payload, "status": "needs_ocr", "error": SCANNED_REASON}
             else:
                 payload = extract_page_context(read, sheet, ocr_words=ocr_words, allow_ocr=False)
+        except SoftTimeLimitExceeded:
+            raise
         except Exception:
             log.exception("Could not extract context for sheet %s", sheet_id)
             payload = {**page_context_metadata(sheet), "status": "failed", "error": "PDF page context extraction failed."}
@@ -765,6 +782,8 @@ def _save_rendered_context(db, read: PageRead, sheet: Sheet, ocr_words: list[dic
                 context.commit()
         db.commit()
         return True
+    except SoftTimeLimitExceeded:
+        raise
     except Exception:
         db.rollback()
         log.exception("Could not write context for sheet %s. Remaining pages can be indexed separately.", sheet_id)
@@ -784,6 +803,8 @@ def _save_failed_page_context(db, f: PlanFile, index: int, page_id: str, error: 
                               error=error[:1000], metadata={"tables": {"count": 0, "note": "page not read"}})
             context.commit()
         return True
+    except SoftTimeLimitExceeded:
+        raise
     except Exception:  # noqa: BLE001 - the context database may be down; the upload itself goes on
         log.exception("Could not save the failed context row for page %s of %s", index + 1, f.id)
         return False
@@ -796,7 +817,7 @@ def corner_waits(read: PageRead, text: str) -> bool:
 
 
 def _add_page(db, f: PlanFile, page: "fitz.Page", read: PageRead, i: int, out_dir: str, start_order: int, planned: dict,
-              rendered: dict | None, capture_context: bool, context: "SheetContext | None" = None) -> bool:
+              rendered: dict | None, capture_context: bool) -> bool:
     """Save one page as a sheet: image, thumbnail, number, title, scale and its saved text. `read` is the page's one read
     (PageRead) and `rendered` the render process's report of the page image, when there is one. Returns whether context
     capture is still on."""
@@ -820,7 +841,7 @@ def _add_page(db, f: PlanFile, page: "fitz.Page", read: PageRead, i: int, out_di
 
     from app.services.documents.ocr_fallback import CORNER_REASON, SCANNED_PENDING, SCANNED_REASON, read_state
 
-    number, title = guess_sheet_info(read, context)
+    number, title = guess_sheet_info(read)  # the set-wide title is applied afterwards (_apply_set_titles)
     text = page_text(read)
     scanned = is_scanned(read, text)
     # A scanned page (no text layer) and a drawing whose title block is outlined are not read here: OCR of them takes
@@ -901,6 +922,33 @@ def archive_replaced(db: Session, new: PlanFile) -> int:
     return len(old)
 
 
+TOOK_TOO_LONG = "Reading this PDF took too long and was stopped. Split it into smaller parts and upload them."
+
+
+def _apply_set_titles(db, file_id: str, reads: dict[int, PageRead], context: SheetContext, capture_context: bool) -> None:
+    """Each page is saved as soon as it is rendered, with the title read from that page alone. Once every page has been
+    read, a title the whole set reads differently (the drawing list, text repeated on every sheet) replaces it, and that
+    page's context is saved again. A title that is no longer the page's own reading is left alone."""
+    for i, read in sorted(reads.items()):
+        try:
+            alone = guess_sheet_info(read)[1]
+            title = guess_sheet_info(read, context)[1]
+            if title == alone:
+                continue
+            sheet = db.query(Sheet).filter_by(file_id=file_id, page_index=i).order_by(Sheet.created_at, Sheet.id).first()
+            if sheet is None or sheet.title != alone:
+                continue
+            sheet.title = title
+            db.commit()
+            if capture_context:
+                _save_rendered_context(db, read, sheet, None)
+        except SoftTimeLimitExceeded:
+            raise
+        except Exception:  # noqa: BLE001 - the page keeps the title read from the page itself
+            db.rollback()
+            log.exception("Could not apply the set's title to page %s of %s", i + 1, file_id)
+
+
 def process_file(file_id: str) -> None:
     db = SessionLocal()
     try:
@@ -916,11 +964,14 @@ def process_file(file_id: str) -> None:
         start_order = first.sort_order - first.page_index if first else db.query(Sheet).filter_by(project_id=f.project_id).count()
 
         unreadable: list[int] = []
+        _, problem = check_pdf(f.path)  # refused at upload; a stored file that went bad since still ends with this message
+        if problem:
+            raise ValueError(problem)
         with fitz.open(f.path) as doc:
             f.page_count = doc.page_count
             db.commit()
-            # Every page still missing starts rendering now, in background processes; the analysis below takes each page
-            # when it is ready. The rendering is started before the set is read, so it overlaps with that work.
+            # Every page still missing starts rendering now, in background processes; the loop below saves each page as
+            # soon as it is ready.
             have = {index: sid for sid, index in db.query(Sheet.id, Sheet.page_index).filter(Sheet.file_id == file_id)}
             planned: dict[int, str] = {k: uid() for k in range(doc.page_count) if k not in have}
             jobs = [{"index": k, "image": os.path.join(out_dir, f"{sid}.png"), "thumb": os.path.join(out_dir, f"{sid}_thumb.png"),
@@ -929,39 +980,42 @@ def process_file(file_id: str) -> None:
             renderer = PageRenderer(f.path, jobs)
             try:
                 capture_context = _start_context_capture(db, f, doc)
-                # Each page is read once: by the render process that rendered it (text, pictures, links, labels and the
-                # tables it found within the time budget), or here when no process did. The set-wide title context
-                # needs every page's text first, so the reads are collected before the pages are saved.
-                renders = {k: renderer.take(k) for k in planned}
                 reads: dict[int, PageRead] = {}
-                read_errors: dict[int, Exception] = {}
                 for i in range(doc.page_count):
+                    # Each page is read once: by the render process that rendered it (text, pictures, links, labels and
+                    # the tables it found within the time budget), or here when no process did. The wait for the render
+                    # happens before the PDF's row is locked.
+                    payload, failure = None, None
                     try:
-                        payload = renders.get(i)
+                        payload = renderer.take(i) if i in planned else None
                         read = (PageRead.from_json(payload["read"]) if payload and payload.get("read")
                                 else PageRead.from_page(doc[i]))
                         if payload:  # the tables the render process found (or the note saying why it did not)
                             read.tables, read.table_note = payload.get("tables"), payload.get("table_note") or ""
                         reads[i] = read
+                    except SoftTimeLimitExceeded:
+                        raise
                     except Exception as exc:  # noqa: BLE001 - one unreadable page must not lose the others
                         log.exception("Page %s of %s could not be read", i + 1, file_id)
-                        read_errors[i] = exc
-                context = sheet_context(reads)  # repeated title block text and the drawing list need the whole set
-                for i in range(doc.page_count):
+                        failure = exc
                     f = db.query(PlanFile).filter_by(id=file_id).populate_existing().with_for_update().one_or_none()
                     if f is None:  # the file was deleted while it was being processed
                         return
                     try:
-                        if i in read_errors:
-                            raise read_errors[i]
+                        if failure is not None:
+                            raise failure
                         capture_context = _add_page(db, f, doc[i], reads[i], i, out_dir, start_order, planned,
-                                                    renders.get(i), capture_context, context)
+                                                    payload, capture_context)
+                    except SoftTimeLimitExceeded:
+                        raise
                     except Exception as exc:  # noqa: BLE001 - one damaged page must not lose the other pages
                         db.rollback()
                         log.exception("Page %s of %s could not be processed", i + 1, file_id)
                         unreadable.append(i + 1)
                         if capture_context:  # the page still gets its context row, saying it failed
                             _save_failed_page_context(db, f, i, planned.get(i) or have.get(i) or uid(), str(exc))
+                # The drawing list and the text repeated on every title block need the whole set.
+                _apply_set_titles(db, file_id, reads, sheet_context(reads), capture_context)
             finally:
                 renderer.close()
 
@@ -978,7 +1032,8 @@ def process_file(file_id: str) -> None:
         db.rollback()
         f = db.get(PlanFile, file_id)
         if f:
-            f.status, f.error = "failed", str(e)[:1000]
+            f.status = "failed"
+            f.error = TOOK_TOO_LONG if isinstance(e, SoftTimeLimitExceeded) else str(e)[:1000] or type(e).__name__
             db.commit()
         raise
     finally:
