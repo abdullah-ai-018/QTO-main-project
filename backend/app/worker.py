@@ -110,10 +110,12 @@ def _start_uploaded_wall_catalog(file_id: str, created_by: str) -> None:
 @celery_app.task(name="run_ai_job", time_limit=settings.ai_job_task_hard_limit_s,
                  soft_time_limit=settings.ai_job_task_soft_limit_s)
 def run_ai_job_task(run_id: str) -> None:
-    from app.services.ai.ai_tasks import run_ai_job
+    from app.services.ai.ai_tasks import RESUME, run_ai_job
 
     try:
-        run_ai_job(run_id)
+        if run_ai_job(run_id) == RESUME:
+            log.warning("AI job %s continues in a new task (its time limit was reached)", run_id)
+            run_ai_job_task.delay(run_id)
     except SoftTimeLimitExceeded:
         log.error("AI job %s stopped at its soft time limit", run_id)
         raise

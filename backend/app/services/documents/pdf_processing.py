@@ -754,7 +754,7 @@ def _save_rendered_context(db, read: PageRead, sheet: Sheet, ocr_words: list[dic
     (no OCR runs here). `ocr_words` given: the words of that OCR, used as they are."""
     sheet_id, file_id = sheet.id, sheet.file_id
     try:
-        from app.core.context_db import ContextSessionLocal
+        from app.core.context_db import ContextSessionLocal, init_context_database
         from app.services.context.extract import extract_page_context, page_context_metadata
         from app.services.context.models import ContextPage
         from app.services.context.store import save_page_context
@@ -773,6 +773,9 @@ def _save_rendered_context(db, read: PageRead, sheet: Sheet, ocr_words: list[dic
             payload = {**page_context_metadata(sheet), "status": "failed", "error": "PDF page context extraction failed."}
         # Keep the source document present until the separate context transaction is committed.
         if db.query(PlanFile.id).filter(PlanFile.id == file_id).with_for_update().scalar() is None:
+            db.rollback()
+            return False
+        if not init_context_database():
             db.rollback()
             return False
         with ContextSessionLocal() as context:
@@ -794,9 +797,11 @@ def _save_failed_page_context(db, f: PlanFile, index: int, page_id: str, error: 
     """A page that could not be read still gets its context row, with status failed and the reason, so every page of the
     PDF is accounted for in the saved context."""
     try:
-        from app.core.context_db import ContextSessionLocal
+        from app.core.context_db import ContextSessionLocal, init_context_database
         from app.services.context.store import save_page_context
 
+        if not init_context_database():
+            return False
         with ContextSessionLocal() as context:
             save_page_context(context, document_id=f.id, page_id=page_id, page_number=index + 1,
                               sheet_number=f"Page {index + 1}", title="", width=0, height=0, dpi=0, status="failed",

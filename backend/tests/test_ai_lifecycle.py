@@ -84,6 +84,32 @@ def test_resume_restarts_the_queue_timeout(db, monkeypatch):
     assert run.status == "queued" and run.error is None
 
 
+def test_soft_time_limit_queues_the_job_again_until_the_resume_cap(db, monkeypatch):
+    from celery.exceptions import SoftTimeLimitExceeded
+
+    from app.services.ai import wall_workflow
+
+    def out_of_time(run, session):
+        raise SoftTimeLimitExceeded()
+
+    monkeypatch.setattr(wall_workflow, "execute", out_of_time)
+    monkeypatch.setattr(ai_tasks, "SessionLocal", sessionmaker(bind=db.get_bind()))
+    run = AiRun(project_id="project", file_id="plan-a", kind="wall_catalog", status="queued")
+    db.add(run)
+    db.commit()
+
+    assert ai_tasks.run_ai_job(run.id) == ai_tasks.RESUME
+    db.refresh(run)
+    assert run.status == "queued" and run.result["resumes"] == 1
+
+    run.result = {"resumes": ai_tasks.MAX_RESUMES}
+    run.status = "queued"
+    db.commit()
+    assert ai_tasks.run_ai_job(run.id) is None
+    db.refresh(run)
+    assert run.status == "failed" and "time limit" in run.error
+
+
 def test_legacy_title_job_redelivery_never_calls_claude(db, monkeypatch):
     run = AiRun(project_id="project", kind="sheet_info")
     db.add(run)

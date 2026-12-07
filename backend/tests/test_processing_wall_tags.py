@@ -198,7 +198,7 @@ def test_a_failed_or_stuck_run_is_failed_but_open(env):
         assert step["state"] == "failed" and "budget" in step["message"] and state["processing_done"]
 
 
-def test_a_job_past_its_time_limit_is_failed_with_a_plain_message(env, monkeypatch):
+def test_a_job_past_its_time_limit_continues_in_a_new_task(env, monkeypatch):
     def slow(run, db):
         raise SoftTimeLimitExceeded()
 
@@ -207,4 +207,4 @@ def test_a_job_past_its_time_limit_is_failed_with_a_plain_message(env, monkeypat
     _run(env)
     with env[0]() as db:
         run = db.get(AiRun, "run")
-        assert run.status == "failed" and "time limit" in run.error
+        assert run.status == "queued" and run.result["resumes"] == 1
