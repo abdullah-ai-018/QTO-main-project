@@ -23,11 +23,10 @@ from statistics import median
 
 from PIL import Image
 
-from app.services.ai import llm, vision_providers as vp, wall_pipeline_providers as wp
+from app.services.ai import drawing_area, llm, vision_providers as vp, wall_pipeline_providers as wp
 
 Box = list[float]
 
-RIGHT_COLUMN = 0.78  # Notes and title-block column, ignored unless nothing else on the page matches.
 MAX_CALLOUT_CHARS = 40  # Longer lines are notes or schedules, not a callout.
 MAX_CALLOUT_WORDS = 4
 NOTE_LINE_CHARS = 28  # A "long" text line, as found in note blocks and legends.
@@ -184,14 +183,18 @@ def _iou(a: Box, b: Box) -> float:
 
 
 def _from_lines(lines: list[dict], tags: list[str], size: tuple[int, int], regions: list[Box],
-                source: str, coverage: dict) -> list[dict]:
+                source: str, coverage: dict, panels: list[Box] | None = None) -> list[dict]:
+    """``panels`` are the sheet's title block strips (drawing_area.title_panels); with none found, only a narrow strip
+    at the right edge is left out."""
+    panels = panels or [[drawing_area.EDGE_STRIP * size[0], 0, size[0], size[1]]]
+    blocks = drawing_area.list_blocks(lines)
     patterns = [(tag, pattern) for tag in tags if (pattern := _tag_pattern(tag))]
     long_lines = [wp._center(line["box"]) for line in lines
                   if _valid_box(line.get("box")) and len((line.get("text") or "").strip()) > NOTE_LINE_CHARS]
     excluded = coverage["excluded"]
     heights = [line["box"][3] - line["box"][1] for line in lines if _valid_box(line.get("box"))]
     normal = median(heights) if heights else 0  # the height of ordinary text on this page
-    main, right = [], []
+    main = []
     keynotes = _keynotes(lines) if any(wp.tag_key(tag).isdigit() for tag in tags) else {}
     for line in lines:
         text, box = line.get("text") or "", line.get("box")
@@ -231,6 +234,12 @@ def _from_lines(lines: list[dict], tags: list[str], size: tuple[int, int], regio
                 if around >= NOTE_NEIGHBORS:
                     excluded["notes_or_legend_block"] += 1
                     continue
+                if drawing_area.in_panel(spot, panels):
+                    excluded["side_panel"] = excluded.get("side_panel", 0) + 1
+                    continue  # the title block with its notes and legends, not a wall on the plan
+                if drawing_area.list_row(spot, blocks, lines):
+                    excluded["list_rows"] = excluded.get("list_rows", 0) + 1
+                    continue  # a row of a notes, keynote or legend list: the tag with words beside it
                 item = {
                     "tag": tag, "detection_box": spot, "_verified": False, "_numeric": numeric,
                     "confidence": TEXT_CONFIDENCE if source == "text" else OCR_CONFIDENCE,
@@ -242,9 +251,7 @@ def _from_lines(lines: list[dict], tags: list[str], size: tuple[int, int], regio
                 if note is not None:  # the note of that number talks about a wall: it may be the tag, an estimator looks
                     item["requires_review"] = item["_force_review"] = True
                     item["evidence"]["note"] = f"The sheet's keynote list also has a note {tag}: {note[:120]}"
-                (right if center[0] > RIGHT_COLUMN * size[0] else main).append(item)
-    # The right-hand column holds the notes, legends and title block: a tag printed there is not a wall on the plan.
-    excluded["right_column"] += len(right)
+                main.append(item)
     return main
 
 
@@ -324,8 +331,13 @@ def _prints_other(box: Box, tag: str, lines: list[dict]) -> bool:
 
 
 def _picture_marks(items: list[dict], lines: list[dict], source: str | None, text_reads: bool,
-                   coverage: dict) -> list[dict]:
-    """The picture-only marks worth showing. A page without text (a scan) keeps them all, flagged by their scores."""
+                   coverage: dict, panels: list[Box]) -> list[dict]:
+    """The picture-only marks worth showing. A page without text (a scan) keeps them all, flagged by their scores.
+    A mark inside a title block strip that was actually found on the sheet is never shown."""
+    inside = [item for item in items if drawing_area.in_panel(item["detection_box"], panels)]
+    if inside:
+        coverage["excluded"]["side_panel"] += len(inside)
+        items = [item for item in items if item not in inside]
     if source not in ("text", "ocr") or not lines:
         return items
     kept = []
@@ -392,13 +404,14 @@ def locate_tags(image: Image.Image, lines: list[dict], catalog: list[dict], sour
     tags = list(dict.fromkeys(entry["tag"] for entry in catalog if entry.get("tag")))
     coverage = {"scope": [0, 0, *image.size], "tier": None, "source": source, "callouts_found": 0,
                 "regions_checked": 0, "limited_regions": [],
-                "excluded": {"note_text": 0, "definition_rows": 0, "notes_or_legend_block": 0, "right_column": 0}}
+                "excluded": {"note_text": 0, "definition_rows": 0, "notes_or_legend_block": 0, "side_panel": 0}}
     found: list[dict] = []
+    panels = drawing_area.title_panels(image, lines) if tags else []
     if tags and lines and source in ("text", "ocr"):
-        found = _dedupe(_from_lines(lines, tags, image.size, regions or [], source, coverage))
+        found = _dedupe(_from_lines(lines, tags, image.size, regions or [], source, coverage, panels))
         coverage["tier"] = source
     if tags and not found:
-        found = _dedupe(_picture_marks(_from_jev(image, tags, usage, coverage), lines, source, False, coverage))
+        found = _dedupe(_picture_marks(_from_jev(image, tags, usage, coverage), lines, source, False, coverage, panels))
         coverage["tier"] = "jev"
     elif tags and found:
         # A page where the text layer found some tags can still hide others (outlined text, a tag drawn as a symbol).
@@ -409,7 +422,7 @@ def locate_tags(image: Image.Image, lines: list[dict], catalog: list[dict], sour
         if missing:
             try:
                 extra = [item for item in _picture_marks(_from_jev(image, missing, usage, coverage), lines, source, True,
-                                                         coverage)
+                                                         coverage, panels)
                          if not any(_inside(wp._center(item["detection_box"]), region, REGION_PADDING) for region in regions or [])]
             except llm.AIError as exc:  # the text found the other tags: keep them, say which ones could not be searched
                 extra = []

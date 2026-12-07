@@ -1,5 +1,5 @@
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from app.services.ai import llm, tag_locator as tl, vision_providers as vp
 
@@ -60,7 +60,7 @@ def test_notes_column_legend_rows_and_note_text_are_not_callouts(monkeypatch):
     found, usage = tl.locate_tags(IMAGE, lines, CATALOG, "text", [[90, 690, 140, 720]])
     assert [(item["tag"], item["detection_box"][:2]) for item in found] == [("1C", [400, 400])]
     excluded = usage["coverage"]["excluded"]
-    assert excluded["right_column"] == 1 and excluded["note_text"] == 1 and excluded["definition_rows"] == 1
+    assert excluded["side_panel"] == 1 and excluded["note_text"] == 1 and excluded["definition_rows"] == 1
 
 
 def test_callout_inside_a_block_of_long_notes_is_excluded(monkeypatch):
@@ -74,8 +74,27 @@ def test_callout_inside_a_block_of_long_notes_is_excluded(monkeypatch):
 def test_the_right_hand_notes_and_title_column_is_never_marked(monkeypatch):
     monkeypatch.setattr(vp, "ask_jev", jev())
     found, usage = tl.locate_tags(IMAGE, [line("1C", 900, 400, 20)], CATALOG, "text")
-    assert usage["coverage"]["excluded"]["right_column"] == 1
+    assert usage["coverage"]["excluded"]["side_panel"] == 1
     assert all(item["evidence"]["source"] == "jev" for item in found)  # only what Jev boxes on the drawing itself
+
+
+def test_a_title_block_is_found_by_its_rule_and_tags_beside_it_are_kept(monkeypatch):
+    monkeypatch.setattr(vp, "ask_jev", jev())
+    page = Image.new("RGB", (1000, 800), "white")
+    ImageDraw.Draw(page).line([(850, 10), (850, 790)], fill="black", width=3)
+    fields = [line("PROJECT NO", 870, 600, 80), line("DRAWN BY", 870, 640, 80), line("A-101", 900, 760, 50)]
+    found, usage = tl.locate_tags(page, [*fields, line("1C", 810, 400, 20), line("1C", 880, 300, 20)], CATALOG, "text")
+    assert [item["detection_box"][0] for item in found] == [810]  # near the edge, but on the drawing
+    assert usage["coverage"]["excluded"]["side_panel"] == 1
+
+
+def test_a_row_of_a_keynote_list_is_not_a_callout_but_a_tag_with_nothing_beside_it_is(monkeypatch):
+    monkeypatch.setattr(vp, "ask_jev", jev())
+    lines = [line("KEYNOTES", 100, 100, 80), line("1C", 100, 125, 20), line("PROVIDE NEW PARTITION", 130, 125, 150),
+             line("1C", 140, 150, 20)]
+    found, usage = tl.locate_tags(IMAGE, lines, CATALOG, "text")
+    assert [item["detection_box"][:2] for item in found] == [[140, 150]]
+    assert usage["coverage"]["excluded"]["list_rows"] == 1
 
 
 def test_ocr_lines_are_the_second_tier(monkeypatch):

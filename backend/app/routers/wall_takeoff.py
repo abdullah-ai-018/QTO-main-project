@@ -92,6 +92,7 @@ def wall_takeoff(sheet_id: str, db: Session = Depends(get_db), user: User = Depe
         tags.append({"tag": entry["tag"], "description": entry.get("description"), "category": entry.get("category"),
                      "material": entry.get("material"), "color": condition.color if condition else None,
                      "requires_review": bool(entry.get("requires_review")), "custom": False,
+                     "other_definitions": entry.get("other_definitions") or [],
                      "sides": wall_runs.describe_faces(entry.get("description")),
                      "height_hint": wall_runs.height_hint(entry.get("description")),
                      "section_heights": answers.get(tag_key(entry["tag"]), {}).get("variants", [])})
@@ -131,12 +132,14 @@ def create_wall_run(sheet_id: str, body: WallRunIn, db: Session = Depends(get_db
         condition = wall_runs.ensure_condition(db, sheet.project_id, entry or {"tag": existing.tag}, _color(body.color))
     now = datetime.now(timezone.utc).isoformat()
     parts = _parts_evidence(body.parts)
+    legend = wall_runs.run_legend(entry)
     item = TakeoffItem(
         sheet_id=sheet.id, classification_id=condition.id, kind="linear", points=body.points, created_by=user.id,
         quantity=compute_quantity("linear", body.points, sheet.pixels_per_foot),
         evidence={"source": "manual", "kind": "wall_run", "tag": condition.tag, "floor_height_ft": sheet.wall_height_ft,
                   "height_ft": float(height), "height_label": (body.height_label or "").strip()[:120],
-                  **({"parts": parts} if parts else {}), "approved_by": user.email, "approved_at": now,
+                  **({"parts": parts} if parts else {}), **({"legend": legend} if legend else {}),
+                  "approved_by": user.email, "approved_at": now,
                   "history": [{"at": now, "by": user.email, "action": f"traced as wall type {condition.tag}"}]})
     db.add(item)
     db.commit()

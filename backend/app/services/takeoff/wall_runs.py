@@ -153,9 +153,14 @@ def apply_build_to_condition(condition: Classification, build: dict, who: str, w
 def refresh_from_legend(condition: Classification, entry: dict, description: str) -> None:
     """The legend is read again (better, or from a corrected PDF): a wall type made from an earlier reading takes the new
     text, the drywall decision and the layers and sides the legend gives. Nothing the estimator chose is touched: a type
-    with its own materials, one added by hand, or one whose drywall scope was decided by someone is left as it is."""
-    if (not description or condition.source != "ai" or condition.build is not None
-            or (condition.drywall_proof or {}).get("source") != "wall legend"):
+    with its own materials, one added by hand, or one whose drywall scope was decided by someone is left as it is.
+    A wall type with no description at all (added before the legend was read) takes the legend's, so its walls get their
+    materials. When sheets define the tag differently, a saved description is never replaced by another sheet's."""
+    proof = condition.drywall_proof or {}
+    empty = not (condition.notes or "").strip() and not proof.get("manual")
+    if not description or condition.build is not None:
+        return
+    if not empty and (condition.source != "ai" or proof.get("source") != "wall legend" or entry.get("other_definitions")):
         return
     if " ".join((condition.notes or "").split()) == description[:2000]:
         return
@@ -165,6 +170,18 @@ def refresh_from_legend(condition: Classification, entry: dict, description: str
     condition.layers, condition.sides = defaults["layers"], defaults["sides"]
     condition.include_framing, condition.is_drywall = defaults["include_framing"], defaults["is_drywall"]
     condition.drywall_proof = {"source": "wall legend", "category": defaults["category"], "text": description[:300]}
+
+
+def run_legend(entry: dict | None) -> dict | None:
+    """For a tag the sheets define differently: the definition a traced wall is counted with, kept on the wall itself."""
+    if not entry or not entry.get("other_definitions"):
+        return None
+    description = " ".join(str(entry.get("description") or "").split())
+    if not description:
+        return None
+    defaults = condition_defaults(entry)
+    return {"text": description[:2000], "own_sheet": bool(entry.get("own_sheet")),
+            **{key: defaults[key] for key in ("layers", "sides", "include_framing", "is_drywall")}}
 
 
 def ensure_condition(db: Session, project_id: str, entry: dict, color: str | None,
@@ -226,6 +243,10 @@ def _run(item, condition, here, project_settings, ppf, heights, height=None) -> 
             # usually takes board, so the estimator is asked (the popup adds it if so).
             run["input_needed"].append("masonry with studs: the PDF prints no board, so none is counted")
             run["needs_material"] = True
+    legend = evidence.get("legend")
+    if legend and not condition.build and not evidence.get("build"):
+        run["input_needed"].append("the sheets define this tag differently: counted with "
+                                   + ("this sheet's own legend" if legend.get("own_sheet") else "one of them, check which applies"))
     run["flag"] = NEEDS_INPUT if run["input_needed"] else None
     if run["double"] and twin is not None:
         run["twin_id"] = twin.id

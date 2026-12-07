@@ -310,7 +310,7 @@ LOOK_ALIKES = [
 
 
 def locate(lines, tags, size=(4000, 3000), regions=None):
-    coverage = {"excluded": {"note_text": 0, "definition_rows": 0, "notes_or_legend_block": 0, "right_column": 0}}
+    coverage = {"excluded": {"note_text": 0, "definition_rows": 0, "notes_or_legend_block": 0, "side_panel": 0}}
     found = tl._from_lines(lines, tags, size, regions or [], "text", coverage)
     return sorted((item["tag"], tuple(item["detection_box"][:2])) for item in found)
 
@@ -358,4 +358,6 @@ def test_a_tag_printed_inside_this_sheets_legend_is_a_definition_not_a_callout()
 
 
 def test_the_right_hand_column_is_not_marked():
-    assert locate(plan_lines() + [text("2A", 3500, 900, 12, 30)], ["2A"]) == []
+    # With no title block to find, the right-hand strip (10% of the width) is left out; a tag left of it stays.
+    assert locate(plan_lines() + [text("2A", 3700, 900, 12, 30)], ["2A"]) == []
+    assert locate(plan_lines() + [text("2A", 3500, 900, 12, 30)], ["2A"]) == [("2A", (3500, 900))]
