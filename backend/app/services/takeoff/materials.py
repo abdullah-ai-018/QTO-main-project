@@ -2,6 +2,7 @@
 
 import math
 import re
+from types import SimpleNamespace
 
 from app.models import DEFAULT_PROJECT_SETTINGS, Classification, TakeoffItem
 
@@ -214,12 +215,20 @@ def build_of(item, c) -> dict:
     """What goes on each side of a wall run: its own choice, else its wall type's, else the type's layers and sides.
 
     "explicit" is true when the estimator chose it (layers of zero then mean no board at all on that side).
+
+    A wall whose tag the sheets define differently carries its own sheet's definition (evidence "legend"), which stands
+    in for the wall type's description.
     """
+    evidence = getattr(item, "evidence", None) or {}
+    legend = evidence.get("legend")
+    if legend:
+        c = SimpleNamespace(notes=legend["text"], build=getattr(c, "build", None), layers=legend["layers"],
+                            sides=legend["sides"], include_framing=legend["include_framing"],
+                            stud_spacing_in=c.stud_spacing_in)
     printed = legend_material(getattr(c, "notes", None))
     # A board the legend prints for a named face says which face; a board printed with no side named is the wall's, so
     # it may stand in for a face with no material of its own. A face the legend names but prints no board for gets none.
     named = legend_faces(getattr(c, "notes", None)) is not None
-    evidence = getattr(item, "evidence", None) or {}
     for source in (evidence.get("build"), getattr(c, "build", None)):
         if isinstance(source, dict) and source.get("sides"):
             # A face of a double-traced wall keeps its own build even with no material on it (the bare face of a
@@ -242,7 +251,8 @@ def build_of(item, c) -> dict:
     read = legend_sides(getattr(c, "notes", None), c.sides)
     return {"sides": [{"name": f"Side {chr(65 + n)}", "material": read[n]["material"] if read[n] else printed,
                        "layers": read[n]["layers"] if read[n] else c.layers} for n in range(c.sides)],
-            "include_framing": c.include_framing, "stud_spacing_in": c.stud_spacing_in, "explicit": False}
+            "include_framing": c.include_framing, "stud_spacing_in": c.stud_spacing_in, "explicit": False,
+            **({"applies": legend["is_drywall"] is not False} if legend else {})}
 
 
 def side_status(item, c) -> dict:
@@ -252,12 +262,13 @@ def side_status(item, c) -> dict:
     "needs estimator input"."""
     build = build_of(item, c)
     sides = build["sides"]
+    notes = ((getattr(item, "evidence", None) or {}).get("legend") or {}).get("text") or getattr(c, "notes", None)
     covered = [s for s in sides if s["layers"] > 0]
     # Only a wall with board on BOTH faces can be "double sided"; a face with no board makes it a one-sided wall.
     return {"differs": len(covered) == 2 and (covered[0]["material"], covered[0]["layers"]) != (covered[1]["material"], covered[1]["layers"]),
             "missing": any(not s["material"] for s in covered),
-            "unnamed": (not build["explicit"] and len(covered) == 2 and legend_faces(getattr(c, "notes", None)) is None
-                        and legend_material(getattr(c, "notes", None)) is not None)}
+            "unnamed": (not build["explicit"] and len(covered) == 2 and legend_faces(notes) is None
+                        and legend_material(notes) is not None)}
 
 
 def second_face(item, ids: set) -> bool:
@@ -392,7 +403,7 @@ def summarize(classifications: list[Classification], items: list[TakeoffItem], s
             for i, wall, height in heights:
                 build = build_of(i, c)
                 faces = sum(side["layers"] for side in build["sides"])
-                counted.append((i, wall, height, build, faces, faces > 0 if build["explicit"] else row["board_applies"]))
+                counted.append((i, wall, height, build, faces, faces > 0 if build["explicit"] else build.get("applies", row["board_applies"])))
             # A wall boarded only on its second face is still a boarded wall: its first trace carries the framing.
             boarded_behind = {i.evidence["twin_of"] for i, *_, applies in counted if applies and second_face(i, ids)}
             for i, wall, height, build, faces, applies in counted:

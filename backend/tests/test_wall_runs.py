@@ -625,3 +625,35 @@ def test_the_material_popup_is_offered_the_boards_and_studs_this_pdf_prints_firs
     assert body["layers"] == [2]
     assert '5/8" Type X GWB' not in body["standard_boards"] and '5/8" GWB' in body["standard_boards"]
     assert client.get("/projects/nope/material-options").status_code == 404
+
+
+# ---------------------------------------------------------------- a tag two sheets define differently
+
+def test_a_wall_keeps_its_own_sheets_legend_when_another_sheet_defines_the_tag_differently():
+    from app.services.ai import wall_workflow
+
+    here = {"tag": "A1", "description": TWO_LAYER, "material": "5/8\" TYPE X GWB, METAL STUDS", "sheet_id": "s1",
+            "other_definitions": [{"sheet_id": "s2", "description": "1/2\" GWB ONE SIDE"}], "own_sheet": True}
+    there = {"tag": "A1", "description": "(1) LAYER OF 1/2\" GWB ON ONE SIDE OF 3 5/8\" METAL STUDS", "material": "1/2\" GWB"}
+    assert wall_workflow._differs(here, there) and not wall_workflow._differs(here, {**here, "sheet_id": "s9"})
+    legend = wall_runs.run_legend(here)
+    assert legend["sides"] == 2 and legend["own_sheet"] and wall_runs.run_legend({**here, "other_definitions": []}) is None
+    # The wall type holds the other sheet's definition; the wall counts with the one it was traced under.
+    condition = _condition(notes=there["description"], sides=1)
+    wall = SimpleNamespace(id="w", classification_id="c", sheet_id="s1", quantity=10, evidence={"legend": legend})
+    row = summarize([condition], [wall], {}, None, {"s1": 10})["rows"][0]
+    assert row["board_sqft"] == 10 * 10 * 4  # two faces of two layers
+    other = SimpleNamespace(id="x", classification_id="c", sheet_id="s2", quantity=10, evidence={})
+    assert summarize([condition], [other], {}, None, {"s2": 10})["rows"][0]["board_sqft"] == 100
+
+
+def test_a_legend_read_later_fills_a_wall_type_that_has_no_description():
+    condition = SimpleNamespace(source="manual", build=None, drywall_proof=None, notes="", tag="A1", name="A1", layers=1,
+                                sides=2, include_framing=True, is_drywall=None)
+    wall_runs.refresh_from_legend(condition, {"tag": "A1", "description": TWO_LAYER}, TWO_LAYER)
+    assert condition.notes == TWO_LAYER[:2000] and condition.layers == 2 and condition.is_drywall is True
+    # A description someone saved is not replaced by a sheet that defines the tag differently.
+    kept = SimpleNamespace(source="ai", build=None, drywall_proof={"source": "wall legend"}, notes="OLD", tag="A1",
+                           name="A1", layers=1, sides=2, include_framing=True, is_drywall=True)
+    wall_runs.refresh_from_legend(kept, {"tag": "A1", "other_definitions": [{"sheet_id": "s2"}]}, TWO_LAYER)
+    assert kept.notes == "OLD"

@@ -17,7 +17,8 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models import AiRun, PlanFile, Project, Sheet, User, WallInstance, WallPage, WallTypeColor
 from app.services.ai import llm, page_analysis
-from app.services.ai.local_page_kind import classify_page_from_text, demote_non_wall_sheet, require_printed_scale
+from app.services.ai.local_page_kind import (WALL_TABLE, classify_page_from_text, demote_non_wall_sheet,
+                                              require_printed_scale)
 from app.services.ai.pricing import estimate_cost
 from app.services.ai.wall_pipeline_providers import same_detection_box, tag_key
 from app.services.documents import ocr_fallback
@@ -96,8 +97,19 @@ def _type_rows(rows) -> list[dict]:
     return [entry for _, page in rows if page for entry in page.wall_types or []]
 
 
+def _differs(a: dict, b: dict) -> bool:
+    """Do two definitions of a tag print a different board or framing, thickness or assembly? A field only one of them
+    prints is not a difference."""
+    def value(entry: dict, field: str) -> set[str]:
+        return {" ".join(part.casefold().split()) for part in str(entry.get(field) or "").split(",") if part.strip()}
+
+    return any(value(a, field) and value(b, field) and value(a, field) != value(b, field)
+               for field in ("material", "thickness", "assembly"))
+
+
 def catalog(db: Session, sheet: Sheet) -> list[dict]:
-    """Prefer definitions in this PDF, retaining all source evidence for each candidate."""
+    """This sheet's own legend wins for itself, then definitions in this PDF, retaining all source evidence for each
+    candidate. ``other_definitions`` lists what other sheets say differently, so a conflict is shown, never hidden."""
     rows = _sheet_rows(db, project_id=sheet.project_id).all()
     sheet_numbers = {re.sub(r"\.0+$", "", tag_key(s.number)) for s, _ in rows}
     grouped: dict[str, list[dict]] = {}
@@ -109,7 +121,9 @@ def catalog(db: Session, sheet: Sheet) -> list[dict]:
         grouped.setdefault(key, []).append(entry)
     result = []
     for sources in grouped.values():
-        preferred = [entry for entry in sources if entry["file_id"] == sheet.file_id] or sources
+        own = [entry for entry in sources if entry.get("sheet_id") == sheet.id and entry.get("material")
+               and not entry.get("requires_review")]
+        preferred = own or [entry for entry in sources if entry["file_id"] == sheet.file_id] or sources
         # A row of the printed legend defines the type. Mentions of the same tag in notes or sections stay listed as
         # sources, but they cannot make the definition look contradictory.
         defining = [entry for entry in preferred if entry.get("legend_row") and not entry.get("requires_review")]
@@ -121,7 +135,13 @@ def catalog(db: Session, sheet: Sheet) -> list[dict]:
             {part.strip().lower() for part in str(entry.get("material") or "").split(",") if part.strip()})
         best = max(defining or preferred, key=lambda entry: (not entry.get("requires_review"), entry.get("confidence") or 0,
                                                                detail(entry)))
-        result.append({**best, "sources": preferred, "conflicting_sources": conflicts})
+        others = {}
+        for entry in sources:
+            if not entry.get("requires_review") and entry.get("sheet_id") != best.get("sheet_id") and _differs(entry, best):
+                others.setdefault(" ".join(str(entry.get("description") or "").split()), {
+                    key: entry.get(key) for key in ("sheet_id", "page_number", "description")})
+        result.append({**best, "sources": preferred, "conflicting_sources": conflicts,
+                       "own_sheet": best.get("sheet_id") == sheet.id, "other_definitions": list(others.values())})
     return sorted(result, key=lambda entry: tag_key(entry["tag"]))
 
 
@@ -483,7 +503,9 @@ def _catalog_job(run: AiRun, db: Session) -> None:
                     verify_sheet_from_pdf(db, sheet, document[sheet.page_index])
                 # The catalog holds the legends of the wall information pages and nothing else. Sections, details and
                 # notes mention wall tags in passing; those mentions are not definitions, so those pages are not read.
-                reads_tags = bool(outcome.get("has_wall_types"))
+                # A floor plan that prints a wall legend is read too, whether or not the model flagged it.
+                reads_tags = bool(outcome.get("has_wall_types")) or (
+                    outcome["kind"] == FLOOR_PLAN and _prints_wall_legend(lines_of[sheet.id]))
                 page.catalog_stage = "wall_information" if reads_tags else "ready"
                 if not reads_tags:
                     page.wall_types = []
@@ -495,24 +517,34 @@ def _catalog_job(run: AiRun, db: Session) -> None:
                 if isinstance(exc, SoftTimeLimitExceeded):
                     raise
                 first_failure = first_failure or exc  # the other pages are still saved: a retry reads only the missed ones
-        if first_failure:
-            raise first_failure
         _ocr_pass(db, run, document, planned, budget, notes, after_classification=True)
         for index, (sheet, page) in enumerate(planned):
-            if page.wall_types is not None:
+            if page.wall_types is not None or page.classification is None:
                 continue
             page.catalog_stage, page.catalog_error = "wall_information", None
             _stage(db, run, "wall_information", progress={"completed": index, "total": len(planned)})
             try:
                 _read_page_types(db, run, provider, plan, sheet, page, _text(sheet, document), notes.get(sheet.id))
             except Exception as exc:
+                db.rollback()
                 page.catalog_error = str(exc)[:1000] if isinstance(exc, llm.AIError) else "Wall information extraction failed."
                 db.commit()
-                raise
+                if isinstance(exc, SoftTimeLimitExceeded):
+                    raise
+                first_failure = first_failure or exc
     # Wall heights are not measured here: no model reads the sections during the analysis. The estimator asks for a
     # measurement one wall type at a time from the chatbot (POST /sheets/{id}/section-heights).
-    _mark_all_floor_plans(run, db, planned)
+    _mark_all_floor_plans(run, db, planned, partial=first_failure is not None)
+    if first_failure:  # everything else is done and saved; the run says what failed, and a retry reads only that
+        raise first_failure
     _stage(db, run, "wall_identification", progress={"completed": len(planned), "total": len(planned)})
+
+
+def _prints_wall_legend(lines: list[dict]) -> bool:
+    return any(len(line["text"].strip()) <= 80 and WALL_TABLE.search(line["text"]) for line in lines)
+
+
+PARTIAL = "partial_catalog"  # in a page's coverage: searched while some page of the PDF could not be read
 
 
 def _floor_plans(rows) -> list[tuple[Sheet, WallPage]]:
@@ -620,14 +652,17 @@ def tag_search_state(db: Session, plan: PlanFile) -> tuple[str, str]:
     return "failed", f"Wall tags could not be found on page(s) {pages}{detail}. {retry}"
 
 
-def _mark_all_floor_plans(run: AiRun, db: Session, planned: list[tuple[Sheet, WallPage]]) -> None:
+def _mark_all_floor_plans(run: AiRun, db: Session, planned: list[tuple[Sheet, WallPage]],
+                          partial: bool = False) -> None:
     """Find every catalog tag on every floor plan while the PDF is processed, whether or not its scale is verified, so
     the marks show as soon as it is. A page already searched is never searched again.
 
     The plans are searched a few at a time (the model's answer is the wait). A floor plan that cannot be read does not
-    stop the others; its warning says what to do.
+    stop the others; its warning says what to do. With ``partial`` (a page of the PDF could not be read, so a legend may
+    be missing) the pages say so and are searched again by the retry, which only adds marks.
     """
-    plans = [(sheet, page) for sheet, page in _floor_plans(planned) if page.detected_at is None]
+    plans = [(sheet, page) for sheet, page in _floor_plans(planned)
+             if page.detected_at is None or (page.detection_coverage or {}).get(PARTIAL)]
     plans += _waiting_elsewhere(db, run.project_id, run.file_id)
     # With no wall types there is nothing to search for, and the pages must stay unsearched for when there are.
     if not plans or not catalog(db, plans[0][0]):
@@ -659,16 +694,25 @@ def _mark_all_floor_plans(run: AiRun, db: Session, planned: list[tuple[Sheet, Wa
                 warn(sheet, str(result))
                 continue
             try:
-                _apply_detections(run, db, sheet, page, *result)
+                detections, usage = result
+                if partial:
+                    usage = {**usage, "coverage": {**(usage.get("coverage") or {}), PARTIAL: True}}
+                _apply_detections(run, db, sheet, page, detections, usage)
             except llm.AIError as exc:  # for example more tags than the configured limit: this plan only
                 warn(sheet, str(exc))
+            except SoftTimeLimitExceeded:
+                raise
+            except Exception as exc:  # noqa: BLE001 - one plan that cannot be saved must not stop the others
+                log.exception("The tags of floor plan %s could not be saved", sheet.id)
+                warn(sheet, f"its marks could not be saved ({type(exc).__name__})")
 
 
 def _load_floor_plan(run: AiRun, db: Session) -> tuple[Sheet, WallPage]:
     sheet = db.get(Sheet, run.sheet_id)
     page = db.get(WallPage, run.sheet_id)
     source = latest_run(db, file_id=sheet.file_id) if sheet else None
-    if not source or source.status != "done":
+    # A run that failed on another page still searched this one: its walls can be worked on.
+    if not source or not (source.status == "done" or (source.status == "failed" and page and page.detected_at)):
         raise llm.AIError("Finish wall information analysis for this PDF before identifying walls.")
     if not page or (page.classification or {}).get("kind") != FLOOR_PLAN:
         raise llm.AIError("Wall annotations are available on classified floor plans only.")
@@ -962,19 +1006,27 @@ def _annotate(run: AiRun, db: Session, sheet: Sheet, image: Image.Image, walls: 
         })
     if pending and not configured("gemini"):
         raise llm.AIError("Configure GEMINI_API_KEY to continue with wall annotations.")
+    failure = None  # a batch that fails does not stop the others; the run reports it once they are done
     for batch in _batches(pending):
         if not _verified_scale(db, run, sheet):
             return False
-        answers, usage = _call(db, run, "gemini", provider.annotate_walls, image, [_provider_wall(w) for w in batch])
+        try:
+            answers, usage = _call(db, run, "gemini", provider.annotate_walls, image, [_provider_wall(w) for w in batch])
+        except llm.AIError as exc:
+            failure = failure or exc
+            continue
         if not _verified_scale(db, run, sheet):
             return False
         for wall in batch:
             if wall.id not in answers:
-                raise llm.AIError("Gemini omitted a wall annotation. Resume to retry the incomplete batch.")
+                failure = failure or llm.AIError("Gemini omitted a wall annotation. Resume to retry the incomplete batch.")
+                continue
             wall.annotation = {**answers[wall.id], "model": usage.get("model"), "processed_at": now().isoformat()}
         _stage(db, run, "gemini_annotation", progress={
             "completed": sum(w.annotation is not None for w in walls), "total": len(walls),
         })
+    if failure:
+        raise failure
     return True
 
 
@@ -1031,15 +1083,21 @@ def _verify(run: AiRun, db: Session, sheet: Sheet, image: Image.Image, walls: li
     _stage(db, run, "claude_verification", progress={"completed": len(walls) - len(pending), "total": len(walls)})
     if pending and not configured("claude"):
         raise llm.AIError("Configure ANTHROPIC_API_KEY to continue with wall verification.")
+    failure = None
     for offset, batch in enumerate(_batches(pending)):
         if not _verified_scale(db, run, sheet):
             return False
-        answers, usage = _review_batch(run, db, sheet, image, batch)
+        try:
+            answers, usage = _review_batch(run, db, sheet, image, batch)
+        except llm.AIError as exc:
+            failure = failure or exc
+            continue
         if not _verified_scale(db, run, sheet):
             return False
         for wall in batch:
             if wall.id not in answers:
-                raise llm.AIError("Claude omitted a wall verification. Resume to retry the incomplete batch.")
+                failure = failure or llm.AIError("Claude omitted a wall verification. Resume to retry the incomplete batch.")
+                continue
             result = dict(answers[wall.id])
             effective = wall.review_type or wall.wall_type
             issues = [*(result.get("issues") or []), *_own_issues(wall)]
@@ -1052,6 +1110,8 @@ def _verify(run: AiRun, db: Session, sheet: Sheet, image: Image.Image, walls: li
         _stage(db, run, "claude_verification", progress={
             "completed": len(walls) - len(pending) + offset * BATCH_SIZE + len(batch), "total": len(walls),
         })
+    if failure:
+        raise failure
     return True
 
 
