@@ -12,7 +12,7 @@ from app.services.ai import qto_assistant
 from app.services.ai import section_heights as sh
 from app.services.ai.assistant_traced import height_block
 from tests.test_floor_heights import storey
-from tests.test_section_heights import World, line, never, wall_section
+from tests.test_section_heights import World, blank_image, line, never, stub, wall_section
 
 QUESTION_3 = "What is the height of the third floor plan?"
 
@@ -98,7 +98,8 @@ def test_a_wall_types_legend_height_and_saved_section_height_are_shown_with_thei
 def test_a_wall_type_with_no_height_gets_the_measure_action_for_an_editor_and_no_number(world):
     legend(world, ("C4", "CONCRETE WALL"))
     answer = block(world, "what is the height of wall C4", ["C4"], editor=True, sheet_id=world.plan.id)
-    assert answer["measure_action"] == {"tag": "C4", "sheet_id": world.plan.id, "item_ids": []}
+    assert answer["measure_action"] == {"tag": "C4", "sheet_id": world.plan.id, "item_ids": [], "runs": [],
+                                        "reason": "No height is printed for this wall type."}
     assert not [o for o in answer["height_options"] if o["source"] in ("legend", "section")]
 
 
@@ -142,3 +143,31 @@ def test_the_chatbot_answer_keeps_the_split_even_when_the_model_gives_no_heights
     assert {o["height_ft"] for o in result["height_options"] if o["source"] == "traced"} == {8.0, 10.0}
     # The traced split is the estimator's choice, not a printed or sectioned height: an editor may still measure it.
     assert result["measure_action"]["tag"] == "A3" and result["measure_action"]["item_ids"] == ["i-A32"]
+
+
+# ---------- a measurement on request ----------
+
+def test_asking_to_measure_offers_the_button_without_a_model_call_and_saves_nothing(world, monkeypatch):
+    traced(world, "A3", [share(0.5, 10.0), share(0.5, 8.0)])
+    monkeypatch.setattr(qto_assistant, "analyze", never)
+    monkeypatch.setattr(sh, "default_ask", never)
+    monkeypatch.setattr(retrieval, "project_context_status", lambda *a, **k: {"available": True})
+    monkeypatch.setattr(retrieval, "known_tags", lambda db, project_id: ["A3"])
+    user = SimpleNamespace(id="u", org_id="org", role="owner")
+    history = [{"role": "user", "content": "what height is wall A3"}]
+    result = qto_assistant.answer(world.db, world.context, "project", user, "measure it", None, history)
+    action = result["measure_action"]
+    assert action["tag"] == "A3" and action["reason"] == "You asked for a measurement."
+    assert action["runs"][0]["split"] and action["runs"][0]["height"].startswith("50% at 10'")
+    assert "system's own measurement" in result["answer"]
+    assert world.db.get(TakeoffItem, "i-A32").evidence["parts"][0]["height_ft"] == 10.0
+
+
+def test_a_requested_measurement_runs_once_even_beside_a_printed_height(world):
+    wall_section(world, extra=[line("9'-0\" CLG. HT.", 1600, 850)])
+    answer = {"shows_wall": True, "top": "deck", "floor_y": 600, "top_y": 178.125, "scale": "", "confidence": 0.7,
+              "reason": "wall meets the steel"}
+    calls = []
+    result = world.find(ask=stub(answer, calls), load_image=blank_image, force_measure=True)
+    assert len(calls) == 1 and result["measure_tried"]
+    assert any(source["method"] == "measured" for variant in result["variants"] for source in variant["sources"])

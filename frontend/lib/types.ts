@@ -364,6 +364,18 @@ export interface AssistantMeasureAction {
   tag: string;
   sheet_id: string | null;
   item_ids: string[];
+  /** Why a measurement is offered (several heights, a short wall, none printed, or asked for). */
+  reason?: string;
+  /** The traced walls a chosen height could be saved to. A run with parts would lose them. */
+  runs?: AssistantMeasureRun[];
+}
+
+export interface AssistantMeasureRun {
+  id: string;
+  sheet: string;
+  length_ft: number | null;
+  height: string;
+  split: boolean;
 }
 
 export interface AssistantHistoryTurn {

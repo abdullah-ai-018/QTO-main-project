@@ -130,7 +130,9 @@ def find_section_heights(sheet_id: str, body: SectionHeightsIn, db: Session = De
                          user: User = Depends(require_editor)):
     """Heights of one wall type as the sections show them: printed and computed ones from the saved page text, and a
     measured one (one cheap Gemini call on an image crop) only when a page shows the wall without printing its
-    top. Saved per sheet and tag, and returned from the save unless refresh is true or the saved pages changed."""
+    top. Saved per sheet and tag, and returned from the save unless refresh is true or the saved pages changed.
+    `measure: true` is the estimator asking for a measurement even though a height is printed (several heights, a short
+    wall): still one call, and the answer says which height is the system's own."""
     from app.services.ai import qto_assistant
     from app.services.ai import section_heights as sh
 
@@ -140,12 +142,14 @@ def find_section_heights(sheet_id: str, body: SectionHeightsIn, db: Session = De
         with _context_session() as context:
             stamp = sh.context_stamp(context, db, sheet.project_id)
             row = _cached_section_heights(db, sheet.id, tag)
-            if (row and not body.refresh and (row.extractor_version, row.page_count) == stamp
+            asked_again = body.measure and not (row and row.result.get("measure_tried"))
+            if (row and not body.refresh and not asked_again and (row.extractor_version, row.page_count) == stamp
                     and row.result.get("version") == sh.LOGIC_VERSION):
                 return SectionHeightsOut(**{**row.result, "cached": True})
             over_budget = qto_assistant._budget_used(db, user)
             result = sh.find_section_heights(db, context, sheet.project_id, sheet, tag,
-                                             ask=None if over_budget else sh.default_ask)
+                                             ask=None if over_budget else sh.default_ask,
+                                             force_measure=body.measure)
             if over_budget:
                 result["warnings"].append("The company's daily AI budget is used up, so nothing was measured.")
     except (ContextUnavailable, SQLAlchemyError) as exc:

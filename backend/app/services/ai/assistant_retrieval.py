@@ -401,6 +401,45 @@ def _search(context: Session, plan_ids: list[str], terms: list[str]) -> dict[str
     return pages
 
 
+# Words that sit on almost every sheet or only frame the question: finding one of them does not mean the documents
+# have what was asked.
+GENERIC_WORDS = frozenset(
+    "the and for with what which where when how many much this that these those are was were has have does did can you "
+    "your tell about give show please from into than then their its all any there here use used using need needed "
+    "shown say says mention mentioned print printed find found list wall walls project drawing drawings sheet sheets "
+    "page pages plan plans pdf document documents type types note notes kya hai hain batao btao mujhe".split())
+
+
+def _specific_words(terms: list[str]) -> list[str]:
+    """The single words that carry the question, from its terms and phrases, with a plural "s" taken off so that the
+    substring search finds both forms."""
+    words: list[str] = []
+    for term in terms:
+        for word in re.findall(r"[a-z0-9][a-z0-9\-./]*", _fold(term)):
+            word = word.strip(".-/")
+            if len(word) < 3 or word in GENERIC_WORDS:
+                continue
+            if len(word) > 4 and word.endswith("s") and not word.endswith("ss"):
+                word = word[:-1]
+            if word not in words:
+                words.append(word)
+    return words[:MAX_TERMS]
+
+
+def _widen_search(context: Session, plan_ids: list[str], found: dict[str, dict], words: list[str]) -> bool:
+    """When no term matched anything that carries the question (a phrase printed in other words, a plural), search the
+    text and table rows of every saved page word by word, adding the pages to `found`. False: none of the words is
+    printed anywhere."""
+    if any(word in term for page in found.values() for term in page["terms"] for word in words):
+        return True
+    wider = _search(context, plan_ids, words)
+    for page_id, page in wider.items():
+        entry = found.setdefault(page_id, {"page": page["page"], "terms": set(), "hits": {}})
+        entry["terms"] |= page["terms"]
+        entry["hits"].update(page["hits"])
+    return bool(wider)
+
+
 NEAR_INCHES = 1.0   # printed text within this distance of a match usually labels the same thing
 NEAR_PER_HIT = 6
 
@@ -1184,8 +1223,16 @@ def gather_evidence(db: Session, context: Session | None, project_id: str, *, sh
             if len(cleaned) >= 2 and _fold(cleaned) not in {_fold(t) for t in search_terms}:
                 search_terms.append(cleaned)
         found = _search(context, [plan.id for plan in plans], search_terms[:MAX_TERMS]) if search_terms else {}
-        order = _page_scores(found, search_terms, current_page.id if current_page else None)
+        words = _specific_words(search_terms)
+        printed = not words or _widen_search(context, [plan.id for plan in plans], found, words)
+        order = _page_scores(found, [*search_terms, *words], current_page.id if current_page else None)
         meaning = _meaning_hits(context, [plan.id for plan in plans], question)
+        if not (printed or meaning or wanted or heights or want_outline):
+            note = (f"I searched the text and tables of all {_ready_pages(context, plans)} saved pages and found none "
+                    f"of these words: {', '.join(words)}.")
+            fixed = [{"kind": "not_found", "text": note, "sheet_id": None, "file_id": None, "page_number": None,
+                      "sheet_number": "", "title": "", "box": None}, *fixed]
+            remaining -= len(note)
         if meaning:
             best = {page_id: max(hit["score"] for hit in hits) for page_id, hits in meaning.items()}
             order = sorted(((score + 10 * best.get(page_id, 0.0), page_id) for score, page_id in order),

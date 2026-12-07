@@ -368,11 +368,24 @@ class HeightOption(BaseModel):
     more_sources: list[dict] = Field(default_factory=list)
 
 
+class MeasureRun(BaseModel):
+    """One traced wall a chosen height could be saved to."""
+
+    id: str
+    sheet: str = ""
+    length_ft: float | None = None
+    height: str = ""  # what it uses now
+    split: bool = False  # it has parts, which one height would replace
+
+
 class MeasureAction(BaseModel):
-    """Offered to an editor when a wall type has no legend or section height: one section measurement for this tag."""
+    """Offered to an editor (no printed height, several heights, a short wall, or on request): one section measurement
+    for this tag. Nothing is measured or saved until the estimator presses it."""
     tag: str
     sheet_id: str | None = None
     item_ids: list[str] = Field(default_factory=list)  # the traced runs of this wall type a chosen height is saved to
+    reason: str = ""  # why a measurement is offered
+    runs: list[MeasureRun] = Field(default_factory=list)
 
 
 class AssistantChatOut(BaseModel):
@@ -408,6 +421,7 @@ class OcrRetryOut(BaseModel):
 class SectionHeightsIn(BaseModel):
     tag: str = Field(min_length=1, max_length=30)
     refresh: bool = False
+    measure: bool = False  # the estimator asks for a measurement even when a height is printed
 
 
 class SectionHeightSource(BaseModel):

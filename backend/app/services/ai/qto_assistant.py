@@ -85,6 +85,10 @@ _SUMMARY_WORDS = re.compile(r"\b(summary|summari[sz]e|overview|whole pdf|entire 
                             r"what is in (?:this|the) pdf)\b", re.I)
 _TRACED_QUESTION = re.compile(r"trac(?:e|ed|ing)|takeoff|board|length|how long|how many walls|sq ft|area", re.I)
 _HEIGHT_QUESTION = re.compile(r"\b(?:heights?|tall|high|ceilings?|clg)\b", re.I)
+# "measure it", "can you measure wall A3", "naap do": the user asks the system to measure a wall's height. A length or
+# area is counted from tracing, not measured here.
+_MEASURE_ASK = re.compile(r"(?<![a-z])(?:(?:re-?)?measure(?![a-z])|naa?p(?:o|\s+do|\s+lo))", re.I)
+_NOT_A_HEIGHT = re.compile(r"(?<![a-z])(?:lengths?|area|how long|sq\.? ?ft|thick\w*|width)(?![a-z])", re.I)
 _STOPWORDS = {
     "the", "and", "for", "with", "what", "which", "where", "when", "how", "many", "much", "this", "that", "these",
     "those", "are", "was", "were", "has", "have", "does", "did", "can", "you", "your", "tell", "about", "give",
@@ -395,6 +399,42 @@ def _heights(db, context, project_id: str, user, question: str, tags: list[str],
     return block["split_text"]
 
 
+def _asked_tags(question: str, turns: list[dict], known: list[str]) -> list[str]:
+    """The wall types named in the message, else the ones of the latest earlier turn that named any ("measure it")."""
+    for text in [question, *(turn["content"] for turn in reversed(turns) if turn["role"] == "user"),
+                 *(turn["content"] for turn in reversed(turns) if turn["role"] == "assistant")]:
+        tags = _fallback_analysis(text, known)["tags"]
+        if tags:
+            return tags
+    return []
+
+
+def _measure_reply(db, context, project_id: str, user, question: str, tags: list[str], sheet_id: str | None,
+                   extras: dict) -> dict:
+    """The answer to "measure it": the heights already known and the same measure button, with no model call. The
+    measurement runs only when the user presses it, and nothing is saved until the estimator chooses a height."""
+    if not tags:
+        return _reply("**Which wall type should I measure?**\nName it, for example \"measure wall A3\". I measure the "
+                      "height of one wall type at a time from the section that shows it.", "answered",
+                      suggestions=_suggestions(db, context, project_id, sheet_id, question))
+    from app.services.ai import assistant_traced
+
+    editor = getattr(user, "role", None) != "viewer"
+    block = assistant_traced.height_block(db, context, project_id, question, tags[:1], sheet_id=sheet_id, editor=editor,
+                                          asked=True)
+    extras.update(height_options=block["height_options"], measure_action=block["measure_action"])
+    tag = tags[0]
+    known = [f"- {option['label']}" + (f" (sheet {option['sheet']})" if option.get("sheet") else "")
+             for option in block["height_options"] if option.get("tag") == tag]
+    text = [f"**I can measure the height of wall type {tag} from the section that shows it.**" if editor else
+            f"**A measurement of wall type {tag} needs an account that can edit this project.**"]
+    text.append("Heights already known:\n" + "\n".join(known[:8]) if known else "No height is saved for it yet.")
+    if editor:
+        text.append("Press \"Measure from the section with AI\" below. The result is the system's own measurement, so "
+                    "check it on the drawing; nothing is saved to your walls until you choose it.")
+    return _reply("\n".join(text), "answered", suggestions=_suggestions(db, context, project_id, sheet_id, question))
+
+
 def _answer(db, context, project_id: str, user, message: str, sheet_id: str | None, history, extras: dict) -> dict:
     limit = int(_setting("assistant_max_question_chars", 600))
     question = re.sub(r"\s+", " ", str(message or "")).strip()[:limit]
@@ -405,12 +445,15 @@ def _answer(db, context, project_id: str, user, message: str, sheet_id: str | No
     retrieval = _retrieval()
     if not _ready(retrieval.project_context_status(db, project_id, context=context)):
         return _reply(guard.NOT_READY, "not_ready")
-    if _budget_used(db, user):
-        return _reply(BUDGET_USED, "unavailable")
 
     turns = prepare_history(history)
     sheet = _sheet_label(db, sheet_id, project_id)
     known = list(retrieval.known_tags(db, project_id) or [])
+    if _MEASURE_ASK.search(question) and not _NOT_A_HEIGHT.search(question):
+        return _measure_reply(db, context, project_id, user, question, _asked_tags(question, turns, known),
+                              sheet.get("sheet_id"), extras)
+    if _budget_used(db, user):
+        return _reply(BUDGET_USED, "unavailable")
     plan = analyze(question, turns, known, sheet)
     if plan["intent"] == "greeting":
         return _reply(guard.GREETING, "answered", suggestions=_suggestions(db, context, project_id, sheet_id))
@@ -464,6 +507,11 @@ def _answer(db, context, project_id: str, user, message: str, sheet_id: str | No
             return _reply(f"Here is the outline of the project, as the app has read it:\n\n{text}", "answered",
                           [_citation(outline, text.splitlines()[0])],
                           _suggestions(db, context, project_id, sheet_id, question))
+    missing = next((item for item in evidence if item.get("kind") == "not_found"), None)
+    if verified is None and missing:  # nothing in the saved documents names it: say that, not "not sure"
+        return _reply(f"**I could not find this in your project documents.**\n{missing['text']} If you expect it to be "
+                      "there, please check the drawings yourself.", "no_answer",
+                      suggestions=_suggestions(db, context, project_id, sheet_id, question))
     legend = _legend_note(plan["tags"], evidence)
     if verified is None:
         return _reply("\n\n".join(part for part in (guard.not_sure(evidence), legend) if part), "no_answer",
