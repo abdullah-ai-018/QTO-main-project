@@ -2,51 +2,45 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { logout } from "@/lib/api";
+import { dueText, STATUS } from "@/lib/format";
 import type { Project, User } from "@/lib/types";
 import DashIcon from "./Icons";
 
-export type View = "overview" | "all" | "open" | "due" | "won" | "lost";
+export const FILTERS = [
+  { id: "open", label: "Open" },
+  { id: "all", label: "All" },
+  { id: "closed", label: "Closed" },
+  { id: "due", label: "Due soon" },
+  { id: "won", label: "Won" },
+  { id: "lost", label: "Lost" },
+];
 
 interface Props {
   user: User | null;
-  projects: Project[];
-  view: View;
-  counts: Record<View, number>;
-  processing: number;
-  canCreate: boolean;
+  /** The projects of the chosen filter and search, in order. null while they load. */
+  projects: Project[] | null;
+  counts: Record<string, number>;
+  filter: string;
+  onFilter: (id: string) => void;
   query: string;
   onQuery: (q: string) => void;
-  onView: (view: View) => void;
+  processing: number;
+  canCreate: boolean;
   onNew: () => void;
   /** On a narrow screen the panel slides in over the page. */
   open: boolean;
   onClose: () => void;
 }
 
-const MAIN: { id: View; label: string; icon: string }[] = [
-  { id: "overview", label: "Overview", icon: "overview" },
-  { id: "all", label: "Projects", icon: "projects" },
-];
-const SAVED: { id: View; label: string; icon: string }[] = [
-  { id: "open", label: "Open bids", icon: "open" },
-  { id: "due", label: "Due soon", icon: "clock" },
-  { id: "won", label: "Won", icon: "trophy" },
-  { id: "lost", label: "Lost", icon: "lost" },
-];
-const DOTS = ["#fce011", "#7dd3fc", "#c4b5fd", "#6ee7b7"];
 const FOLDED_KEY = "cl-sidebar-folded";
 
 /**
- * The floating glass panel. It folds into a slim icon rail and opens again, a highlight glides to the view in use, and
- * the recent projects fold away. The helmet's glow sits behind the glass.
+ * The floating glass panel: the one place the projects are listed. Search and filters sit above the list; it folds into
+ * a slim rail of folders and opens again.
  */
 export default function Sidebar(props: Props) {
-  const { user, projects, view, counts, processing, canCreate, query, onQuery, onView, onNew, open, onClose } = props;
+  const { user, projects, counts, filter, onFilter, query, onQuery, processing, canCreate, onNew, open, onClose } = props;
   const [folded, setFolded] = useState(false);
-  const [tree, setTree] = useState(true);
-  const [pill, setPill] = useState<{ top: number; height: number } | null>(null);
-  const nav = useRef<HTMLElement>(null);
   const search = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -56,12 +50,6 @@ export default function Sidebar(props: Props) {
     setFolded(next);
     try { localStorage.setItem(FOLDED_KEY, next ? "1" : "0"); } catch { /* private window */ }
   };
-
-  // The highlight is one element that moves to the chosen row, so it glides instead of jumping.
-  useEffect(() => {
-    const row = nav.current?.querySelector<HTMLElement>(`[data-view="${view}"]`);
-    if (row) setPill({ top: row.offsetTop, height: row.offsetHeight });
-  }, [view, folded, canCreate]);
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -75,20 +63,12 @@ export default function Sidebar(props: Props) {
     return () => window.removeEventListener("keydown", key);
   }, []);
 
-  const item = (entry: { id: View; label: string; icon: string }) => (
-    <button key={entry.id} type="button" data-view={entry.id} className={`dx-item ${view === entry.id ? "on" : ""}`}
-      title={entry.label} onClick={() => { onView(entry.id); onClose(); }}>
-      <DashIcon name={entry.icon} />
-      <span className="dx-label">{entry.label}</span>
-      {entry.id !== "overview" && <span className="dx-count">{counts[entry.id]}</span>}
-    </button>
-  );
   const name = user?.name || user?.email?.split("@")[0] || "";
 
   return (
     <>
       <div className={`dx-scrim ${open ? "on" : ""}`} onClick={onClose} aria-hidden="true" />
-      <aside className={`dx-side dx-glass ${folded ? "folded" : ""} ${open ? "open" : ""}`} aria-label="Navigation">
+      <aside className={`dx-side dx-glass ${folded ? "folded" : ""} ${open ? "open" : ""}`} aria-label="Projects">
         <div className="dx-brand">
           <img className="dx-mark" src="/assistant-logo-cl.png" alt="Contractors List" />
           <span className="dx-label dx-brandname">CONTRACTORS<b>LIST</b><small>AI-vetted construction O.S</small></span>
@@ -98,39 +78,48 @@ export default function Sidebar(props: Props) {
           </button>
         </div>
 
-        <label className="dx-search" title="Search projects (Ctrl K)">
+        <label className="dx-search" title="Search projects (Ctrl K)" onClick={() => folded && fold(false)}>
           <DashIcon name="search" size={15} />
-          <input ref={search} className="dx-label" value={query} placeholder="Search projects" aria-label="Search projects"
-            onChange={(e) => onQuery(e.target.value)} />
+          <input ref={search} className="dx-label" value={query} placeholder="Search name, client, address"
+            aria-label="Search projects" onChange={(e) => onQuery(e.target.value)} />
           <kbd className="dx-label">Ctrl K</kbd>
         </label>
 
-        <nav ref={nav} className="dx-nav">
-          {pill && <span className="dx-pill" style={{ transform: `translateY(${pill.top}px)`, height: pill.height }} />}
-          <p className="dx-group dx-label">Main</p>
-          {MAIN.map(item)}
-          {canCreate && (
-            <button type="button" className="dx-item" title="New project" onClick={() => { onNew(); onClose(); }}>
-              <DashIcon name="plus" />
-              <span className="dx-label">New project</span>
-            </button>
-          )}
-          <p className="dx-group dx-label">Saved views</p>
-          {SAVED.map(item)}
-
-          <button type="button" className="dx-group dx-label dx-treehead" onClick={() => setTree((t) => !t)} aria-expanded={tree}>
-            Recent projects <span className={`dx-caret ${tree ? "on" : ""}`}><DashIcon name="down" size={13} /></span>
+        {canCreate && (
+          <button type="button" className="dx-new" onClick={() => { onNew(); onClose(); }} title="New project">
+            <DashIcon name="plus" size={16} /><span className="dx-label">New project</span>
           </button>
-          <div className={`dx-tree ${tree ? "on" : ""}`}>
-            <div>
-              {projects.slice(0, 4).map((p, i) => (
-                <Link key={p.id} href={`/projects/${p.id}`} className="dx-leaf" title={p.name} tabIndex={tree ? 0 : -1}>
-                  <i style={{ background: DOTS[i % DOTS.length] }} />
-                  <span className="dx-label">{p.name}</span>
-                </Link>
-              ))}
-            </div>
-          </div>
+        )}
+
+        <div className="dx-chips" role="group" aria-label="Filter">
+          {FILTERS.map((f) => (
+            <button key={f.id} type="button" className={filter === f.id ? "on" : ""} aria-pressed={filter === f.id}
+              onClick={() => onFilter(f.id)}>
+              {f.label} <em>{counts[f.id] ?? 0}</em>
+            </button>
+          ))}
+        </div>
+
+        <nav className="dx-list" aria-label="Project list">
+          {projects === null && <p className="dx-none">Loading projects…</p>}
+          {projects?.map((p, i) => {
+            const due = dueText(p.bid_due_date);
+            const live = due && !["won", "lost", "submitted"].includes(p.status);
+            return (
+              <Link key={p.id} href={`/projects/${p.id}`} className="dx-row-p" title={p.name}
+                style={{ animationDelay: `${Math.min(i, 14) * 30}ms` }}>
+                <i><DashIcon name="projects" size={17} /></i>
+                <span className="dx-label">
+                  <b>{p.name}</b>
+                  <small>
+                    {p.sheet_count} {p.sheet_count === 1 ? "sheet" : "sheets"} · {STATUS[p.status]?.label || p.status}
+                    {live && <em> · {due.text.toLowerCase()}</em>}
+                  </small>
+                </span>
+              </Link>
+            );
+          })}
+          {projects?.length === 0 && <p className="dx-none dx-label">No projects match.</p>}
         </nav>
 
         <div className="dx-sync dx-label">
@@ -141,9 +130,6 @@ export default function Sidebar(props: Props) {
         <div className="dx-user">
           <span className="dx-avatar">{(name || "?").slice(0, 1).toUpperCase()}</span>
           <span className="dx-label dx-who"><b>{name}</b><small>{user?.email}</small></span>
-          <button type="button" className="dx-out" onClick={logout} title="Log out" aria-label="Log out">
-            <DashIcon name="logout" size={16} />
-          </button>
         </div>
       </aside>
     </>

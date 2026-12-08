@@ -10,7 +10,7 @@ import "./cl-theme.css";
 const jakarta = Plus_Jakarta_Sans({ subsets: ["latin"], weight: ["400", "500", "600", "700", "800"], variable: "--font-archivo", display: "swap" });
 
 export const metadata: Metadata = {
-  title: "Contractors List",
+  title: "Contractors List | AI Quantity Takeoff",
   description: "AI-vetted construction O.S: measure drywall from plan PDFs and get the board, framing and finishing quantities",
 };
 

@@ -4,8 +4,9 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import Icon from "@/components/layout/Icon";
 import ThemeToggle from "@/components/layout/ThemeToggle";
-import { api, logout } from "@/lib/api";
+import { api } from "@/lib/api";
 import type { User } from "@/lib/types";
+import "./shell-night.css";
 
 /** Brand mark: the Protake sign, white (it sits on the blue rail). */
 export function Logo({ size = 26 }: { size?: number; light?: boolean }) {
@@ -20,17 +21,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   }, []);
   const initials = (user?.name || user?.email || "?").split(/[\s@.]/).filter(Boolean).slice(0, 2).map((s) => s[0]).join("").toUpperCase();
   return (
-    <div className="shell">
+    <div className="shell night">
       <header className="topbar">
         <Link href="/projects" className="topbar-brand" title="Projects" aria-label="Contractors List, all projects">
-          <img src="/contractorslist-word.png" alt="Contractors List" height={30} />
+          <img className="brand-mark" src="/assistant-logo-cl.png" alt="" />
+          <span className="brand-name">CONTRACTORS<b>LIST</b><small>AI-vetted construction O.S</small></span>
         </Link>
         <span className="spacer" />
         <ThemeToggle />
         {user && <span className="avatar" title={`${user.name || ""} ${user.email}`.trim()}>{initials}</span>}
-        <button title="Log out" aria-label="Log out" onClick={logout}>
-          <Icon name="logout" size={17} />
-        </button>
       </header>
       <div className="main">{children}</div>
     </div>

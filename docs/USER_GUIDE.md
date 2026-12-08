@@ -63,8 +63,12 @@ badge. Click a page to open it in the plan viewer.
 to close it. Clicking a plan in the gallery opens it in a new tab and keeps the others open, so you can move between
 several plans at any time. The tabs are kept while you stay in this browser tab.
 
-- **Download** has two choices: **Annotated PDF** (the plans with every traced wall marked) and **Excel sheet** (all
-  the data: walls, areas, materials, totals).
+- **Download** has two choices: **Annotated PDF** (the plans with every traced wall marked, our logo in a corner of
+  every page) and **Excel sheet** (all the data, laid out as the estimator's hand-in to QA).
+- **The Excel template:** *Cover* (job, totals, plans with their scales, sign-off and QA result), *Summary* (by wall
+  type), *Walls*, *By sheet*, *Boards*, *Items*, *QA check* and *Project*. QA picks OK / Check / Revise beside each
+  line and writes a comment. *QA check* already answers what the system can see: unverified scales, walls with no
+  length or height, board material not chosen, wall types with no tag.
 
 **Light and dark theme:** the sun / moon button in the top bar (and on the login page) switches between blue and
 white, and black, dark yellow and white. The choice is remembered. When the app opens, a short loading screen shows

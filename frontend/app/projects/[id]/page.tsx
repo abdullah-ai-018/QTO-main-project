@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ConditionsTable from "@/components/project/ConditionsTable";
+import DashIcon from "@/components/dashboard/Icons";
 import Icon from "@/components/layout/Icon";
+import SiteScene from "@/components/dashboard/SiteScene";
 import SummaryTable from "@/components/project/SummaryTable";
 import AppShell from "@/components/layout/AppShell";
 import ProcessingPopup, { GatedLink, ProcessingGateLine } from "@/components/project/ProcessingPopup";
@@ -19,9 +21,19 @@ import type { PlanFile, Project, Sheet } from "@/lib/types";
 type Tab = "sheets" | "conditions" | "summary" | "team";
 type SheetFilter = "all" | "plans" | "ceilings" | "other";
 
+/** A page's picture, fetched when it is about to be seen: a long set opens at once instead of loading every page first. */
 function Thumb({ sheet }: { sheet: Sheet }) {
-  const url = useAuthedImage(`/sheets/${sheet.id}/thumbnail`);
-  return url ? <img className="thumb" src={url} alt={`${sheet.number} thumbnail`} /> : <div className="thumb" />;
+  const [near, setNear] = useState(false);
+  const holder = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = holder.current;
+    if (!el || near) return;
+    const watch = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) setNear(true); }, { rootMargin: "400px" });
+    watch.observe(el);
+    return () => watch.disconnect();
+  }, [near]);
+  const url = useAuthedImage(near ? `/sheets/${sheet.id}/thumbnail` : null);
+  return url ? <img className="thumb" src={url} alt={`${sheet.number} thumbnail`} /> : <div ref={holder} className="thumb" />;
 }
 
 function scaleBadge(s: Sheet) {
@@ -54,6 +66,10 @@ export default function ProjectPage() {
   const replacing = useRef<PlanFile | null>(null);
   const [wantUpload, setWantUpload] = useState(false);
   const [uploadedHere, setUploadedHere] = useState(false); // this person started the upload, so they wait behind the popup
+  // The dashboard's new-project card uploads first and then opens the project here: the popup shows, as for an upload.
+  useEffect(() => { if (new URLSearchParams(window.location.search).get("uploaded") === "1") setUploadedHere(true); }, []);
+  // The plan viewer links straight to the wall types.
+  useEffect(() => { if (new URLSearchParams(window.location.search).get("tab") === "conditions") setTab("conditions"); }, []);
 
   const loadSheets = useCallback(async () => {
     const [f, s] = await Promise.all([
@@ -183,11 +199,17 @@ export default function ProjectPage() {
   return (
     <AppShell>
       <ProcessingPopup projectId={id} uploading={uploading} modal={uploadedHere}>
-      <main className="page pj-page pj-proj">
+      <main className={`page pj-page pj-proj ${over ? "over" : ""}`}
+        onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setOver(true); } }}
+        onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(false); }}
+        onDrop={(e) => { e.preventDefault(); setOver(false); upload(e.dataTransfer.files); }}>
+        {/* The same drawing board as the projects list, behind this page only. The plan viewer has its own page. */}
+        <div className="pj-scene" aria-hidden="true"><SiteScene /></div>
         <div className="crumbs"><Link href="/projects">← Projects</Link></div>
         {project && (
-          <div className="pj-ph">
-            <div style={{ minWidth: 0 }}>
+          <div className="pj-title">
+            <span className="pj-folder" aria-hidden="true"><DashIcon name="projects" size={22} /></span>
+            <div>
               <h1>{project.name}</h1>
               <div className="pj-meta">
                 {project.client && <span>{project.client}</span>}
@@ -200,16 +222,19 @@ export default function ProjectPage() {
                 {!project.client && !project.address && !project.bid_due_date && <span>No client or bid date yet</span>}
               </div>
             </div>
-            <span className="spacer" />
-            <label className="row small muted" style={{ gap: 8 }}>
-              Status
-              <select value={project.status} onChange={(e) => setStatus(e.target.value)}>
+            <div className="pj-acts">
+              <button className={`primary ${wantUpload ? "wanted" : ""}`} disabled={uploading} title="Vector PDFs only. You can also drop a PDF anywhere on this page."
+                onClick={() => fileInput.current?.click()}>
+                <Icon name="upload" size={15} /> {uploading ? "Uploading…" : "Add PDF"}
+              </button>
+              <select value={project.status} onChange={(e) => setStatus(e.target.value)} aria-label="Project status">
                 {Object.entries(STATUS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
               </select>
-            </label>
-            <button className="ghost danger" onClick={removeProject}><Icon name="trash" size={15} /> Delete</button>
+              <button className="ghost danger" onClick={removeProject}><Icon name="trash" size={15} /> Delete</button>
+            </div>
           </div>
         )}
+        <input ref={fileInput} type="file" accept="application/pdf,.pdf" multiple hidden onChange={(e) => upload(e.target.files)} />
 
         <div className="tabs" role="tablist">
           {([["sheets", "Sheets"], ["conditions", "Wall types & conditions"], ["summary", "Quantities & export"], ["team", "People"]] as [Tab, string][]).map(([t, label]) => (
@@ -223,22 +248,6 @@ export default function ProjectPage() {
 
         {tab === "sheets" && (
           <>
-            <div
-              className={`dropzone ${over || wantUpload ? "over" : ""}`}
-              style={{ marginBottom: 12 }}
-              onDragOver={(e) => { e.preventDefault(); setOver(true); }}
-              onDragLeave={() => setOver(false)}
-              onDrop={(e) => { e.preventDefault(); setOver(false); upload(e.dataTransfer.files); }}
-            >
-              <Icon name="upload" size={18} className="muted" />
-              <div style={{ flex: 1 }}>
-                <div style={{ fontWeight: 600 }}>{uploading ? "Uploading..." : "Drop plan PDFs here"}</div>
-                <div className="xs muted">Each PDF page becomes a sheet. Verify the scale on each floor plan before annotating.</div>
-              </div>
-              <input ref={fileInput} type="file" accept="application/pdf,.pdf" multiple hidden onChange={(e) => upload(e.target.files)} />
-              <button className="primary" disabled={uploading} onClick={() => fileInput.current?.click()}>Choose files</button>
-            </div>
-
             {workflowError && <p className="small error" role="alert">{workflowError}</p>}
             <WallDocuments projectId={id} files={files} workflows={workflows} onRefresh={loadWorkflow} onDelete={removeFile}
               onReplace={(f) => { replacing.current = f; replaceInput.current?.click(); }} />
@@ -250,6 +259,8 @@ export default function ProjectPage() {
                 <div className="empty">
                   <h3>No sheets yet</h3>
                   <p>Upload the architectural set to start measuring.</p>
+                  <button className="primary" disabled={uploading} onClick={() => fileInput.current?.click()}>Upload PDF</button>
+                  <p className="xs pj-vector" style={{ marginTop: 8 }}>Vector PDFs only</p>
                 </div>
               )
             ) : (
@@ -269,10 +280,11 @@ export default function ProjectPage() {
                 </div>
                 <ProcessingGateLine />
                 <div className="grid pj-sheets">
-                  {shown.map((s) => {
+                  {shown.map((s, index) => {
                     const sheetType = pageKinds.get(s.id) || s.sheet_type;
                     return (
-                      <GatedLink key={s.id} href={`/projects/${id}/sheets/${s.id}`} className="sheet-card">
+                      <GatedLink key={s.id} href={`/projects/${id}/sheets/${s.id}`} className="sheet-card"
+                        delay={Math.min(index, 20) * 35}>
                         <Thumb sheet={s} />
                         <div className="meta">
                           <div className="num-title">

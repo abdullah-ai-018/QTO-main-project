@@ -546,3 +546,11 @@ export interface WallBuildReply {
   classification: Classification;
   takeoff: Omit<WallTakeoff, "palette" | "tags">;
 }
+
+/** One floor plan's quantities (GET /projects/{id}/summary/by-sheet). */
+export interface SheetSummary {
+  sheet_id: string;
+  number: string;
+  title: string;
+  rows: (SummaryRow & { tag: string })[];
+}

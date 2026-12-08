@@ -11,7 +11,7 @@ from app.core.deps import get_project
 from app.models import AiRun, Classification, PlanFile, Sheet, TakeoffItem, User
 from app.services.takeoff.export import build_workbook, feet_inches, item_quantity, takeoff_report
 from app.services.takeoff.markup_pdf import build_markup_pdf
-from app.services.takeoff.materials import UNITS, summarize
+from app.services.takeoff.materials import UNITS, summarize, summarize_by_sheet
 
 router = APIRouter(tags=["reports"])
 
@@ -42,6 +42,14 @@ def project_summary(project_id: str, db: Session = Depends(get_db), user: User =
     return summarize(classes, items, p.settings or {}, ppf, _heights(db, p.id))
 
 
+@router.get("/projects/{project_id}/summary/by-sheet")
+def summary_by_sheet(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """The same quantities split by floor plan, for the viewer's folder tree and its quantity list."""
+    p = get_project(db, project_id, user)
+    classes, items, _ = _load(db, p.id)
+    return {"sheets": summarize_by_sheet(classes, items, p.settings or {}, _live_sheets(db, p.id), _heights(db, p.id))}
+
+
 @router.get("/projects/{project_id}/export.xlsx")
 def export_xlsx(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     p = get_project(db, project_id, user)
@@ -57,7 +65,14 @@ def export_xlsx(project_id: str, db: Session = Depends(get_db), user: User = Dep
         s, c = sheets[it.sheet_id], cmap.get(it.classification_id)
         rows.append([s.number, s.title, c.name if c else "", it.kind, item_quantity(it, ids), UNITS[it.kind]])
 
-    data = build_workbook(p, report, rows, {c.id: c.tag or "" for c in classes})
+    plans = [{"sheet": s.number or "", "title": s.title or "", "scale": s.scale_text or ("Custom" if s.pixels_per_foot else "Not set"),
+              "verified": bool(s.scale_verified and s.pixels_per_foot),
+              "walls": sum(w["sheet_id"] == s.id for w in report["walls"]),
+              "items": sum(i.sheet_id == s.id for i in items)}
+             for s in ordered if any(i.sheet_id == s.id for i in items)]
+    data = build_workbook(p, report, rows, {c.id: c.tag or "" for c in classes},
+                          notes={c.id: c.notes or "" for c in classes}, plans=plans,
+                          prepared_by=getattr(user, "name", "") or user.email)
     return Response(
         data,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

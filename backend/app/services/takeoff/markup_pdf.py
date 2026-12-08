@@ -14,7 +14,7 @@ each face, board, studs and track, then the totals per sheet and for the project
 
 import fitz
 
-from app.services.takeoff.export import ROUNDING_NOTE, SCOPE_NOTE
+from app.services.takeoff.export import LOGO, ROUNDING_NOTE, SCOPE_NOTE
 from app.services.takeoff.materials import UNITS, item_parts, second_face
 
 ROW_H = 17          # one line of the type table
@@ -160,6 +160,7 @@ def build_markup_pdf(project_name: str, sheets: list, paths: dict[str, str], ite
                 prev = totals.get(c.id, 0.0)
                 totals[c.id] = None if prev is None or it.quantity is None else prev + it.quantity
             _legend(page, project_name, s, totals, classes, heights)
+            _logo(page)
         if not len(out):
             raise ValueError("Nothing has been measured yet")
         if report and report["walls"]:
@@ -169,6 +170,25 @@ def build_markup_pdf(project_name: str, sheets: list, paths: dict[str, str], ite
         for d in docs.values():
             d.close()
         out.close()
+
+
+def _logo(page: fitz.Page, top_right: bool = False) -> None:
+    """Our logo, small, in one corner of every page: bottom left on a plan (clear of the type table and the title
+    block), top right on a schedule page. It sits on a white chip so it reads over linework."""
+    if not LOGO.exists():
+        return
+    seen = page.rect  # as the reader sees the page
+    width = min(max(seen.width * 0.07, 96), 190)
+    picture = fitz.Pixmap(str(LOGO))
+    height = width * picture.height / picture.width
+    gap = max(min(seen.width, seen.height) * 0.008, 6)
+    if top_right:
+        box = fitz.Rect(seen.width - gap * 3 - width, gap, seen.width - gap * 3, gap + height)
+    else:
+        box = fitz.Rect(gap, seen.height - gap - height, gap + width, seen.height - gap)
+    place = box * page.derotation_matrix
+    page.draw_rect(place, color=None, fill=(1, 1, 1), width=0, fill_opacity=0.92)
+    page.insert_image(place, pixmap=picture, rotate=page.rotation)
 
 
 def _draw_wall(page: fitz.Page, it, col, pt, sheet) -> None:
@@ -299,6 +319,7 @@ class _Writer:
     def _new_page(self) -> None:
         self.page = self.out.new_page(width=PAGE_W, height=PAGE_H)
         self.page.insert_text((MARGIN, MARGIN + 4), _ascii(self.title), fontsize=11, fontname="hebo")
+        _logo(self.page, top_right=True)
         self.y = MARGIN + 18
 
     def _cells(self, values, font: str, fill=None) -> None:

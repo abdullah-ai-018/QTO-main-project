@@ -239,7 +239,7 @@ export default function ProcessingPopup({ projectId, uploading = false, modal = 
 }
 
 /** A link to a floor plan. Before the processing is done, a click opens the popup instead. */
-export function GatedLink({ href, className, children }: { href: string; className?: string; children: ReactNode }) {
+export function GatedLink({ href, className, delay, children }: { href: string; className?: string; delay?: number; children: ReactNode }) {
   const view = useProcessing();
   const open = view ? view.done : true;
   return (
@@ -247,7 +247,7 @@ export function GatedLink({ href, className, children }: { href: string; classNa
       href={href}
       className={className}
       aria-disabled={open ? undefined : true}
-      style={open ? undefined : { opacity: 0.6 }}
+      style={{ animationDelay: delay === undefined ? undefined : `${delay}ms`, ...(open ? null : { opacity: 0.6 }) }}
       onClick={(e) => {
         if (!open) {
           e.preventDefault();

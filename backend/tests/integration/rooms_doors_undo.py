@@ -102,7 +102,8 @@ s, summ = call("GET", f"/projects/{proj.id}/summary", token=tok)
 row = next(r for r in summ["rows"] if r["classification_id"] == door_c["id"])
 check(row["quantity"] == 12, "summary counts 12 doors")
 
-# Wall takeoff lines end at each door gap. The summary must account for each opening once.
+# Wall takeoff lines end at each door gap. The estimator's rule: doors and windows are not cut out of the board, and no
+# header board is added above them, so the wall area is taken whole and each opening is counted once (as a count).
 wall_c = next(c for c in classes if c["kind"] == "linear")
 for w in vec["walls"]:
     s, _ = call("POST", f"/sheets/{plan.id}/items", {"points": w["points"], "classification_id": wall_c["id"]}, tok)
@@ -110,10 +111,10 @@ for w in vec["walls"]:
 s, _ = call("PATCH", f"/classifications/{door_c['id']}", {"deduct_from_id": wall_c["id"]}, tok)
 s, summ = call("GET", f"/projects/{proj.id}/summary", token=tok)
 wrow = next(r for r in summ["rows"] if r["classification_id"] == wall_c["id"])
-check(wrow["openings_in_wall_gaps"] == 12 and wrow["openings_deducted_sqft"] == 0,
-      f"doors in detected wall gaps not deducted twice ({wrow['openings_in_wall_gaps']} in gaps)")
-check(abs(wrow["headers_added_sqft"] - 12 * 3 * (wall_c["height_ft"] - 7) * wall_c["sides"] * wall_c["layers"]) < 0.01,
-      f"board above the 12 doors added ({wrow['headers_added_sqft']} sf)")
+check(wrow["openings_deducted_sqft"] == 0 and wrow["openings_in_wall_gaps"] == 0,
+      f"doors not cut from the board ({wrow['openings_deducted_sqft']} sf deducted)")
+check(wrow["headers_added_sqft"] == 0, f"no header board added above doors ({wrow['headers_added_sqft']} sf)")
+check(row["quantity"] == 12, "the 12 doors are still counted")
 
 # ---------------- cutouts
 room = items[0]

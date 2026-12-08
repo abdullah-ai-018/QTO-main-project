@@ -24,7 +24,7 @@ from app.core.config import settings
 from app.core.db import SessionLocal
 from app.models import PlanFile, Sheet, WallPage, uid
 from app.services.context.store import PAGE_FINAL, PAGE_OK
-from app.services.documents.ocr import title_block_info
+from app.services.documents.ocr import split_glued_title, title_block_info
 
 log = logging.getLogger(__name__)
 THUMB_PX = 400
@@ -588,7 +588,7 @@ def guess_sheet_info(page: "fitz.Page | PageRead", context: SheetContext | None 
                  if len(b["text"]) > 4 and re.search(r"[A-Za-z]{3}", b["text"])]
         # Prefer text that reads like a drawing title over the (often larger) project name.
         title = next((t for t in texts if TITLE_WORDS.search(t)), texts[0] if texts else "")
-    return number[:50], title[:255]
+    return number[:50], split_glued_title(title)[:255]
 
 
 def is_scanned(page: "fitz.Page | PageRead", text: str | None = None) -> bool:

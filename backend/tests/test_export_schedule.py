@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.db import Base
 from app.models import Classification, Organization, PlanFile, Project, Sheet, TakeoffItem
 from app.routers import reports
+from app.services.takeoff.export import HEADER_ROW
 
 USER = NS(id="u", org_id="org", role="estimator", email="e@x.test")
 
@@ -68,7 +69,7 @@ def db(tmp_path):
 
 
 def _rows(ws) -> dict[str, dict]:
-    values = [list(row) for row in ws.iter_rows(values_only=True)]
+    values = [list(row) for row in ws.iter_rows(min_row=HEADER_ROW, values_only=True)]
     return {row[0]: dict(zip(values[0], row)) for row in values[1:] if row and row[0]}
 
 
@@ -107,6 +108,30 @@ def test_excel_lists_every_wall_once_and_totals_agree(db):
     boards = _rows(book["Boards"])
     assert boards["TOTAL (walls)"]["Board SF"] == 1036
     assert boards['1/2" cement board']["Board SF"] == 108
+
+
+def test_excel_is_the_qa_template(db):
+    book = load_workbook(io.BytesIO(reports.export_xlsx("p", db, USER).body))
+    assert book.sheetnames == ["Cover", "Summary", "Walls", "By sheet", "Boards", "Items", "QA check", "Project"]
+    assert book["Cover"]._images  # our logo
+    cover = [cell for row in book["Cover"].iter_rows(values_only=True) for cell in row if cell]
+    for expected in ("Drywall takeoff - QA submission", "Demo job", "e@x.test", "Plans taken off", "A-101", "NO",
+                     "Estimator", "QA reviewer", "QA result"):
+        assert expected in cover, expected
+    for name in ("Summary", "Walls", "By sheet", "Boards", "QA check"):
+        header = [cell.value for cell in book[name][HEADER_ROW]]
+        assert header[-2:] == ["QA status", "QA comment"], name
+        assert book[name].data_validations.dataValidation, name
+    checks = {row["Check"]: row["System result"] for row in _rows(book["QA check"]).values() if row.get("Check")}
+    assert checks["Scale verified on every plan taken off"] == "2 to check: A-101, A-102"
+    assert checks["Every wall has a length (scale set)"] == "1 to check: W5"
+    assert checks["Every wall type used has a legend tag"] == "Pass"
+    assert checks["Wall tags match the legend / wall schedule"] == "By QA"
+
+
+def test_every_pdf_page_carries_the_logo(db):
+    with fitz.open(stream=reports.export_markup_pdf("p", False, db, USER).body, filetype="pdf") as doc:
+        assert all(page.get_images() for page in doc)
 
 
 def test_pdf_numbers_the_walls_and_prints_the_schedule(db):

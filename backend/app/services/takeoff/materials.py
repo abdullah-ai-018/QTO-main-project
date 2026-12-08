@@ -447,3 +447,22 @@ def summarize(classifications: list[Classification], items: list[TakeoffItem], s
 
     totals = {k: round(v, 2) if isinstance(v, float) else v for k, v in totals.items()}
     return {"rows": rows, "totals": totals, "settings": {**DEFAULT_PROJECT_SETTINGS, **settings}}
+
+
+def summarize_by_sheet(classifications: list[Classification], items: list[TakeoffItem], settings: dict,
+                       sheets: list, height_by_sheet: dict[str, float | None] | None = None) -> list[dict]:
+    """The quantities of every floor plan that has takeoff on it, in plan order: for each, one row per wall type
+    (or area, or count) that has something on that plan, counted the same way as the project summary."""
+    by_sheet: dict[str, list[TakeoffItem]] = {}
+    for it in items:
+        by_sheet.setdefault(it.sheet_id, []).append(it)
+    tags = {c.id: getattr(c, "tag", "") or "" for c in classifications}
+    out = []
+    for sheet in sheets:
+        if sheet.id not in by_sheet:
+            continue
+        rows = summarize(classifications, by_sheet[sheet.id], settings, None, height_by_sheet)["rows"]
+        rows = [{**row, "tag": tags[row["classification_id"]]} for row in rows if row["item_count"]]
+        if rows:
+            out.append({"sheet_id": sheet.id, "number": sheet.number, "title": sheet.title, "rows": rows})
+    return out

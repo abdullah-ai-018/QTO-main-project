@@ -126,6 +126,9 @@ services:
 
   frontend:
     build: ./frontend
+    # Built, then served, so every page opens at once. After changing frontend code: docker compose restart frontend
+    # For live reload while working on the frontend, run it with the image's own command instead (npm run dev).
+    command: sh -c "npm run build && npm start"
     environment:
       NEXT_PUBLIC_API_URL: http://localhost:8000
       WATCHPACK_POLLING: "true"

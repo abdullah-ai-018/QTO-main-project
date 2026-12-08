@@ -1,0 +1,71 @@
+/* The dashboard's colours: dark glass on black with the Contractors List yellow. Loaded after dashboard.css and
+   upload.css, which hold the layout. */
+.dx { --ink: #f6f6f7; --soft: #c8c8d0; --faint: #93939f; --line: rgba(255, 255, 255, .11); background: #09090b; color-scheme: dark; }
+.dx .dx-bg { background: radial-gradient(620px 460px at 62% 46%, rgba(252, 224, 17, .13), transparent 70%), radial-gradient(520px 520px at 8% 92%, rgba(252, 224, 17, .07), transparent 70%), #09090b; }
+
+/* glass */
+.dx .dx-glass, .dx .dx-side.dx-glass { border: 1px solid rgba(255, 255, 255, .12);
+  background: linear-gradient(150deg, rgba(255, 255, 255, .095), rgba(255, 255, 255, .03) 45%, rgba(255, 255, 255, .02) 70%, rgba(255, 255, 255, .06));
+  box-shadow: 0 30px 60px -30px rgba(0, 0, 0, .9), inset 0 1px 0 rgba(255, 255, 255, .14);
+  backdrop-filter: blur(14px) saturate(150%); -webkit-backdrop-filter: blur(14px) saturate(150%); }
+.dx .dx-glass::before { background: radial-gradient(380px circle at var(--mx, 50%) var(--my, 0%), rgba(252, 224, 17, .13), transparent 55%); }
+
+/* side panel */
+.dx .dx-mark { padding: 3px; border-radius: 11px; background: #fff; }
+.dx .dx-fold { border-color: var(--line); background: rgba(255, 255, 255, .07); }
+.dx .dx-fold:hover { background: var(--y); color: #09090b; }
+.dx .dx-search { background: rgba(255, 255, 255, .05); }
+.dx .dx-search:focus-within { border-color: var(--y); }
+.dx .dx-search input::placeholder { color: var(--faint); }
+.dx .dx-search kbd { background: rgba(255, 255, 255, .09); }
+.dx .dx-new { color: #09090b; box-shadow: 0 10px 28px -12px rgba(252, 224, 17, .7); }
+.dx .dx-chips button { border-color: var(--line); background: rgba(255, 255, 255, .04); }
+.dx .dx-chips button:hover { background: rgba(255, 255, 255, .1); }
+.dx .dx-chips button.on { border-color: rgba(252, 224, 17, .6); background: rgba(252, 224, 17, .14); color: var(--y); }
+.dx .dx-row-p i { color: var(--faint); transition: color .2s; }
+.dx .dx-row-p:hover { background: rgba(255, 255, 255, .07); }
+.dx .dx-row-p:hover i { color: var(--y); }
+.dx .dx-row-p small em { color: var(--y); }
+.dx .dx-sync { background: rgba(255, 255, 255, .04); }
+.dx .dx-out:hover { background: rgba(255, 255, 255, .09); }
+
+/* the upload card in the middle */
+.dx button.dx-add::after { border-color: rgba(255, 255, 255, .17); }
+.dx button.dx-add:hover, .dx button.dx-add.over { box-shadow: 0 40px 70px -30px rgba(0, 0, 0, .95), 0 0 60px -20px rgba(252, 224, 17, .35), inset 0 1px 0 rgba(255, 255, 255, .16); }
+.dx button.dx-add:hover::after, .dx button.dx-add.over::after { border-color: var(--y); }
+.dx .dx-add-plus { box-shadow: 0 14px 34px -8px rgba(252, 224, 17, .65), 0 0 0 5px rgba(255, 255, 255, .1); }
+
+/* the new project card and its upload */
+.dx .dx-modal { background: rgba(5, 5, 7, .6); }
+.dx .dx-sheet, .dx .dx-sheet.dx-glass { background: linear-gradient(160deg, rgba(40, 40, 46, .9), rgba(20, 20, 24, .86)); }
+.dx .dx-sheet input { background: rgba(255, 255, 255, .06); color-scheme: dark; }
+.dx .dx-sheet input:focus { border-color: var(--y); }
+.dx .dx-sheet input::placeholder { color: #71717c; }
+.dx .dx-x { background: rgba(255, 255, 255, .09); }
+.dx .dx-btn.quiet { background: rgba(255, 255, 255, .07); border-color: var(--line); }
+.dx .dx-error { border-color: rgba(248, 113, 113, .4); background: rgba(127, 29, 29, .35); color: #fecaca; }
+/* the pill is white and yellow, so what is written on it stays dark */
+.dx .up { --ink: #101014; }
+.dx .up .up-pct { color: var(--y); }
+.dx .dx-proc { border-color: var(--line); background: rgba(255, 255, 255, .035); }
+.dx .dx-proc i { border-color: rgba(255, 255, 255, .18); background: transparent; }
+.dx .dx-proc li.running i { border-color: rgba(252, 224, 17, .22); border-top-color: var(--y); }
+.dx .dx-proc li.done i { border-color: var(--y); background: var(--y); }
+.dx .dx-proc li.done i::after { border-color: #09090b; }
+.dx .dx-proc li.failed i { border-color: #dc2626; background: #dc2626; }
+.dx .dx-proc li.failed small { color: #fca5a5; }
+
+@media (max-width: 760px) {
+  .dx .dx-side.dx-glass { background: rgba(18, 18, 21, .97); }
+  .dx .dx-menu { border-color: var(--line); background: rgba(255, 255, 255, .08); }
+}
+
+/* a tall card still scrolls, without a grey bar beside its close button */
+.dx .dx-sheet { scrollbar-width: none; }
+.dx .dx-sheet::-webkit-scrollbar { display: none; }
+
+/* The buttons stay where they are: the checklist has a fixed room of its own and scrolls inside it, so nothing moves
+   under the pointer as steps arrive, and "Open project" is on screen however short the window is. */
+.dx .dx-sheet { display: flex; flex-direction: column; }
+.dx .dx-sheet > * { flex: none; }
+.dx .dx-sheet > .dx-proc { flex: 0 1 340px; min-height: 100px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .16) transparent; }

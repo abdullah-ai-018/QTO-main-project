@@ -21,6 +21,8 @@ DOOR_GAP_FT = 6.5  # widest opening closed off (a pair of 3'-0" doors)
 MIN_ROOM_SQFT = 12
 ANGLE_TOL = 2.0
 NAME_WORD = re.compile(r"^(?:[A-Za-z][A-Za-z&/.-]{1,}|\d{3,4}[A-Z]?)$")
+# OCR often joins a room name and its number ("OFFICE101"): read it as the two words it is.
+GLUED_ROOM = re.compile(r"^([A-Za-z]{3,})(\d{3,4}[A-Z]?)$")
 NOISE = {"S.F.", "SF", "SQ", "FT", "UP", "DN", "TYP", "TYP.", "AFF", "CFM", "EQ", "EQ.", "CLR", "MIN", "MAX", "ADA", "HWH", "UAP"}
 
 
@@ -183,6 +185,8 @@ def _name(pts: list[list[float]], words: list[tuple[float, float, str]]) -> str:
         return ""
     inside.sort(key=lambda w: (round(w[0] / 8), w[1]))
     # Keep words and room numbers; drop dimensions (3'-0"), areas (S.F.), symbols and stray digits.
-    keep = [t for _, _, t in inside if NAME_WORD.match(t) and t.upper() not in NOISE]
+    spaced = [GLUED_ROOM.sub(r" ", t) for _, _, t in inside]
+    keep = [t for t in spaced if NAME_WORD.match(t) or " " in t and all(NAME_WORD.match(p) for p in t.split())]
+    keep = [t for t in keep if t.upper() not in NOISE]
     keep = list(dict.fromkeys(keep))  # each word once
     return " ".join(keep[:5])[:60]

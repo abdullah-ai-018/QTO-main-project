@@ -39,7 +39,8 @@ whose materials the server counts. A chatbot answers from the saved evidence onl
 | `services/ai/tag_locator.py` | Finds each catalog tag callout on a floor plan: PDF text layer, then cached OCR, then Jev on the image |
 | `services/ai/qto_assistant.py`, `assistant_retrieval.py`, `assistant_traced.py`, `assistant_guard.py` | The chatbot: analysis of the question, evidence, verified answers |
 | `services/ai/vision_providers.py`, `llm.py`, `pricing.py` | Provider clients (retrying), shared errors, cost estimates |
-| `services/takeoff/` | `materials.py` (board, studs, track, screws, tape, mud; legend per side), `wall_runs.py` (traced walls and their takeoff), `markup_pdf.py` (annotated PDF), `export.py`, `geometry.py` |
+| `services/takeoff/` | `materials.py` (board, studs, track, screws, tape, mud; legend per side), `wall_runs.py` (traced walls and their takeoff), `markup_pdf.py` (annotated PDF), `export.py` (the QA Excel template), `geometry.py` |
+| `assets/` | Pictures the backend prints on exports (the logo) |
 | `services/detection/` | Vector wall geometry (`tag_walls.py`, `floor_walls.py`), tag symbol filter (`tag_symbols.py`), raster and room detection |
 | `worker.py` | Celery tasks: process a file, run an AI job (queue `celery`); index a file's text and embed it (queue `indexing`, its own `indexer` worker) |
 

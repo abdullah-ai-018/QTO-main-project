@@ -1,0 +1,94 @@
+/* The pages inside the app frame (a project and its tabs, sheet compare): black, white and the Contractors List yellow,
+   the same as the dashboard. Everything is scoped under .shell.night; the plan viewer is not touched, and drawings stay
+   on white so their lines can be read. */
+.shell.night {
+  color-scheme: dark;
+  --vellum: #09090b; --surface: #141418; --sunken: #1d1d22; --rule: rgba(255, 255, 255, .1); --rule-strong: rgba(255, 255, 255, .18);
+  --ink: #f6f6f7; --graphite: #b4b4be; --faint: #85858f;
+  --cyan: #fce011; --cyan-hover: #ffd60a; --cyan-wash: rgba(252, 224, 17, .12); --mark: #fce011; --mark-wash: rgba(252, 224, 17, .14);
+  --danger: #f87171; --danger-wash: rgba(248, 113, 113, .13); --ok: #4ade80; --ok-wash: rgba(74, 222, 128, .13);
+  --warn: #fce011; --warn-wash: rgba(252, 224, 17, .13); --ai: #c4b5fd; --ai-wash: rgba(196, 181, 253, .14);
+  --cl-ink-2: #f6f6f7; --cl-muted: #b4b4be; --cl-line: rgba(255, 255, 255, .1);
+  --shadow-pop: 0 18px 40px -18px rgba(0, 0, 0, .9);
+  min-height: 100vh; background: #09090b; color: var(--ink);
+}
+body:has(.shell.night) { background: #09090b; }
+.shell.night::before { opacity: .13; }
+.shell.night::after { background: radial-gradient(circle, #fce011 0%, transparent 62%); opacity: .06; }
+
+.shell.night .topbar { background: rgba(9, 9, 11, .78) !important; color: var(--ink) !important; border-bottom: 1px solid var(--rule); }
+.shell.night .topbar button { color: var(--ink); }
+.shell.night .topbar button:hover { background: rgba(255, 255, 255, .09); }
+.shell.night .topbar .avatar { background: #fce011; color: #09090b; }
+/* the same logo as the dashboard's side panel; a click goes back to the dashboard */
+.shell.night .topbar { height: 60px; padding: 0 20px; }
+.shell.night .topbar-brand { color: var(--ink); text-decoration: none; padding: 4px; }
+.shell.night .topbar-brand .brand-mark { width: 36px; height: auto !important; padding: 3px; border-radius: 11px; background: #fff; transition: transform .2s; }
+.shell.night .topbar-brand:hover .brand-mark { transform: scale(1.08); }
+.brand-name { font-size: 12.5px; font-weight: 500; letter-spacing: .02em; line-height: 1.2; white-space: nowrap; }
+.brand-name b { font-weight: 800; }
+.brand-name small { display: block; font-size: 9.5px; color: var(--faint); letter-spacing: .03em; }
+
+.shell.night .panel, .shell.night .search, .shell.night .seg, .shell.night .empty, .shell.night .card, .shell.night .tp, .shell.night .po,
+.shell.night .po-card, .shell.night .tp-card { background: var(--surface); border-color: var(--rule); box-shadow: none; }
+.shell.night .po-card { box-shadow: var(--shadow-pop); }
+.shell.night input, .shell.night select, .shell.night textarea { background: rgba(255, 255, 255, .05); color: var(--ink); border-color: var(--rule); }
+.shell.night input:focus, .shell.night select:focus, .shell.night textarea:focus { border-color: #fce011; box-shadow: 0 0 0 3px rgba(252, 224, 17, .18); }
+.shell.night option { background: #141418; }
+.shell.night input.bare { background: transparent; border-color: transparent; }
+.shell.night .search input { background: transparent; border: 0; box-shadow: none; }
+.shell.night .ghost { color: var(--ink); background: rgba(255, 255, 255, .05); border-color: var(--rule); }
+.shell.night .ghost:hover:not(:disabled) { background: rgba(255, 255, 255, .1); }
+.shell.night .ghost.danger { color: var(--danger); }
+.shell.night button.primary, .shell.night .primary { color: #09090b; }
+.shell.night .seg button { color: var(--graphite); }
+.shell.night .seg button.active, .shell.night .seg .active { background: #fce011 !important; color: #09090b !important; }
+.shell.night .list th, .shell.night .edit-table th, .shell.night .tk-total { background: var(--sunken); }
+.shell.night .list tr.link:hover td, .shell.night .edit-table tbody tr:hover td, .shell.night .qty-table tbody tr:hover td { background: var(--sunken); }
+.shell.night .notice-ok { background: var(--ok-wash); color: var(--ok); border-color: rgba(74, 222, 128, .3); }
+.shell.night .po-banner { background: rgba(252, 224, 17, .12); color: var(--ink); }
+.shell.night .po-backdrop { background: rgba(5, 5, 7, .65); backdrop-filter: blur(10px); }
+
+/* ---------------------------------------------------------------- the project page */
+.shell.night .pj-page { --pj: #fce011; --pj-hover: #ffd60a; --pj-wash: rgba(252, 224, 17, .12); --pj-line: rgba(255, 255, 255, .1); }
+.shell.night .pj-proj { max-width: 1240px; padding-top: 22px; }
+.shell.night .pj-proj .crumbs a { color: var(--graphite); }
+.shell.night .pj-proj .crumbs a:hover { color: #fce011; }
+.pj-title { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 6px 0 18px; }
+.pj-title > .pj-folder { display: grid; place-items: center; width: 46px; height: 46px; flex: none; border-radius: 14px; border: 1px solid var(--rule); background: rgba(255, 255, 255, .05); color: #fce011; }
+.pj-title > div:not(.pj-acts) { flex: 1; min-width: 200px; }
+.shell.night .pj-title h1 { font-size: 30px; font-weight: 800; line-height: 1.15; letter-spacing: -.02em; color: var(--ink); overflow-wrap: anywhere; }
+.pj-title .pj-meta { color: var(--graphite); font-size: 12.5px; }
+.pj-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.shell.night .pj-acts button, .shell.night .pj-acts select { height: 36px; border-radius: 999px; padding-inline: 14px; font-size: 13px; }
+.shell.night .pj-acts button { display: inline-flex; align-items: center; gap: 7px; }
+.shell.night .pj-acts button.wanted { animation: pj-wanted 1.2s ease-in-out infinite; }
+@keyframes pj-wanted { 50% { box-shadow: 0 0 0 8px rgba(252, 224, 17, .18); } }
+
+.shell.night .pj-proj .tabs { gap: 6px; border: 0; margin-bottom: 18px; }
+.shell.night .pj-proj .tabs button { height: 36px; padding: 0 16px; border: 1px solid var(--rule); border-radius: 999px; background: rgba(255, 255, 255, .03); color: var(--graphite); font-weight: 700; }
+.shell.night .pj-proj .tabs button.active { background: #fce011; border-color: #fce011; color: #09090b; }
+.shell.night .pj-proj .tabs button.active .count { color: #09090b; }
+
+/* each PDF: its name, and one clear row that opens the page classification and wall types */
+.shell.night .pj-proj .panel { border-radius: 16px; overflow: hidden; }
+.shell.night .pj-proj details > summary { cursor: pointer; font-weight: 700; padding: 4px 0; }
+.shell.night .pj-proj details > summary:hover { color: #fce011; }
+.shell.night .pj-proj details > summary::marker { color: #fce011; }
+
+/* the pages */
+.shell.night .pj-proj .pj-sheets { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px; }
+.shell.night .pj-proj .sheet-card { border-radius: 16px; background: var(--surface); border-color: var(--rule); color: var(--ink); }
+.shell.night .pj-proj .sheet-card::before { display: none; }
+.shell.night .pj-proj .sheet-card:hover { border-color: #fce011; box-shadow: 0 18px 36px -18px rgba(252, 224, 17, .45); background: var(--surface); }
+.shell.night .pj-proj .thumb { background: #fff; border-bottom: 0; }
+.shell.night .pj-proj .sheet-card .meta { padding: 10px 12px 12px; gap: 3px; }
+.shell.night .pj-proj .sheet-card strong { color: var(--ink); font-size: 13px; }
+.shell.night .pj-proj.over { outline: 2px dashed #fce011; outline-offset: -12px; border-radius: 20px; }
+.pj-vector { color: var(--faint); font-weight: 700; }
+
+@media (max-width: 700px) {
+  .shell.night .pj-title h1 { font-size: 23px; }
+  .pj-acts { width: 100%; }
+  .shell.night .pj-proj .pj-sheets { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+}

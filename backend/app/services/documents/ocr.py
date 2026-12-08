@@ -463,6 +463,29 @@ def as_points(words: list[dict] | None) -> list[tuple[float, float, str]]:
     return out
 
 
+# Words a sheet title is made of. OCR often reads a title's spaces as nothing ("FIRSTFLOORPLAN"); a glued word is split
+# only when every piece is one of these, so an ordinary long word is never cut.
+TITLE_PIECES = ("FIRST", "SECOND", "THIRD", "FOURTH", "FIFTH", "SIXTH", "SEVENTH", "EIGHTH", "CELLAR", "ROOF", "FLOOR",
+                "PLAN", "LEVEL", "CEILING", "REFLECTED", "ELEVATION", "SECTION", "DETAIL", "SCHEDULE", "ENLARGED",
+                "LIGHTING", "SITE", "ZONING", "BULKHEAD", "MECHANICAL", "ELECTRICAL", "PLUMBING", "NORTH", "SOUTH",
+                "EAST", "WEST", "PARTITION", "WALL", "TYPES", "FINISH", "DOOR", "WINDOW", "ENTRY", "LOBBY")
+
+
+def split_glued_title(text: str) -> str:
+    """'FIRSTFLOORPLAN' -> 'FIRST FLOOR PLAN'. Only all-capital text made of known title words is split."""
+    if len(text) < 8 or not text.isalpha() or not text.isupper():
+        return text
+    pieces: list[str] = []
+    rest = text
+    while rest:
+        found = next((p for p in sorted(TITLE_PIECES, key=len, reverse=True) if rest.startswith(p)), None)
+        if found is None:
+            return text
+        pieces.append(found)
+        rest = rest[len(found):]
+    return " ".join(pieces) if len(pieces) > 1 else text
+
+
 def title_block_info(words: list[dict], width: int, height: int) -> tuple[str, str, str]:
     """(sheet number, title, all title-block text) from OCR words in the bottom-right corner."""
     from app.services.documents.pdf_processing import SHEET_NUMBER, TITLE_WORDS
@@ -472,4 +495,5 @@ def title_block_info(words: list[dict], width: int, height: int) -> tuple[str, s
     number = next((w["text"].replace(" ", "") for w in corner if SHEET_NUMBER.match(w["text"].replace(" ", ""))), "")
     texts = [w["text"] for w in corner if len(w["text"]) > 4 and not SHEET_NUMBER.match(w["text"].replace(" ", ""))]
     title = next((t for t in texts if TITLE_WORDS.search(t)), texts[0] if texts else "")
+    title = split_glued_title(title)
     return number[:50], title[:255], " ".join(w["text"] for w in words)

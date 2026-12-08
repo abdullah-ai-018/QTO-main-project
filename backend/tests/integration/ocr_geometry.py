@@ -107,8 +107,13 @@ for _ in range(240):
         break
     time.sleep(1)
 check(st["status"] == "ready", f"processed with OCR in {time.time() - t0:.0f}s ({st.get('error')})")
-_, sheets = call("GET", f"/projects/{proj.id}/sheets", token=tok)
-scan = next(x for x in sheets if x["file_id"] == f["id"])
+# The title block is read by OCR after the upload is ready: wait until the sheet has its number (or the time runs out).
+for _ in range(120):
+    _, sheets = call("GET", f"/projects/{proj.id}/sheets", token=tok)
+    scan = next(x for x in sheets if x["file_id"] == f["id"])
+    if scan["number"] != "Page 1":
+        break
+    time.sleep(2)
 check(scan["number"] == "A-101", f"sheet number read by OCR: {scan['number']!r}")
 check("FLOOR PLAN" in scan["title"].upper(), f"title read by OCR: {scan['title']!r}")
 print("     scale from OCR:", scan["scale_text"], scan["pixels_per_foot"])

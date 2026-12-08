@@ -1,0 +1,105 @@
+/* The plan viewer in the app's colours: black, white and the Contractors List yellow. Only colours and shapes change;
+   every tool, menu and panel stays where it was. The drawing itself stays on white so its lines can be read. */
+:root[data-theme] .viewer-shell {
+  color-scheme: dark;
+  --vellum: #09090b; --surface: #141418; --sunken: #1d1d22; --table: #0c0c0f; --rule: rgba(255, 255, 255, .1); --rule-strong: rgba(255, 255, 255, .18);
+  --ink: #f6f6f7; --graphite: #b4b4be; --faint: #85858f;
+  --cyan: #fce011; --cyan-hover: #ffd60a; --cyan-wash: rgba(252, 224, 17, .13); --mark: #fce011; --mark-wash: rgba(252, 224, 17, .14);
+  --danger: #f87171; --danger-wash: #3a1818; --ok: #4ade80; --ok-wash: rgba(74, 222, 128, .13);
+  --warn: #fce011; --warn-wash: rgba(252, 224, 17, .13); --ai: #c4b5fd; --ai-wash: rgba(196, 181, 253, .14);
+  --cl-ink-2: #f6f6f7; --cl-muted: #b4b4be; --cl-line: rgba(255, 255, 255, .1); --surface-2: rgba(252, 224, 17, .08);
+  --shadow-pop: 0 18px 44px -16px rgba(0, 0, 0, .85); --vb: #09090b;
+  background: #09090b; color: var(--ink);
+}
+html:root[data-theme] .viewer-shell input, html:root[data-theme] .viewer-shell select, html:root[data-theme] .viewer-shell textarea { background: #1b1b20; color: var(--ink); border-color: var(--rule-strong); }
+html:root[data-theme] .viewer-shell input:focus, html:root[data-theme] .viewer-shell select:focus, html:root[data-theme] .viewer-shell textarea:focus { border-color: #fce011; box-shadow: 0 0 0 3px rgba(252, 224, 17, .18); }
+html:root[data-theme] .viewer-shell input.bare { background: transparent; border-color: transparent; }
+:root[data-theme] .viewer-shell option { background: #1b1b20; }
+:root[data-theme] .viewer-shell button { color: var(--ink); }
+:root[data-theme] .viewer-shell button.primary, :root[data-theme] .viewer-shell button.primary:hover:not(:disabled) { background: #fce011; border-color: #fce011; color: #09090b; }
+:root[data-theme] .viewer-shell button.danger { color: var(--danger); }
+:root[data-theme] .viewer-shell .ghost { background: rgba(255, 255, 255, .06); border-color: var(--rule); color: var(--ink); }
+
+/* top bar: the logo, the menus, search, undo */
+:root[data-theme] .viewer-shell .viewer-toolbar { background: #09090b; border-bottom: 1px solid var(--rule); }
+:root[data-theme] .viewer-shell .vt-brand { gap: 9px; color: var(--ink); text-decoration: none; }
+:root[data-theme] .viewer-shell .vt-brand .brand-mark { width: 34px; height: auto; padding: 3px; border-radius: 10px; background: #fff; transition: transform .2s; }
+:root[data-theme] .viewer-shell .vt-brand:hover .brand-mark { transform: scale(1.08); }
+:root[data-theme] .viewer-shell .brand-name { font-size: 12px; font-weight: 500; letter-spacing: .02em; line-height: 1.2; white-space: nowrap; }
+:root[data-theme] .viewer-shell .brand-name b { font-weight: 800; }
+:root[data-theme] .viewer-shell .brand-name small { display: block; font-size: 9px; color: var(--faint); }
+:root[data-theme] .viewer-shell .vt-tabs { align-items: center; }
+:root[data-theme] .viewer-shell .vt-tab { height: 30px; border-radius: 999px; padding: 0 12px; color: var(--graphite); }
+:root[data-theme] .viewer-shell .vt-tab:hover { background: rgba(255, 255, 255, .08); color: var(--ink); }
+:root[data-theme] .viewer-shell .vt-tab[aria-selected="true"] { background: #fce011; color: #09090b; font-weight: 800; }
+:root[data-theme] .viewer-shell .vt-search { height: 32px; border-radius: 999px; padding: 0 12px; background: rgba(255, 255, 255, .06); border: 1px solid var(--rule); }
+html:root[data-theme] .viewer-shell .vt-search input { background: transparent; border: 0; box-shadow: none; }
+:root[data-theme] .viewer-shell .vt-search input::placeholder { color: var(--faint); }
+:root[data-theme] .viewer-shell .vt-undo { border-radius: 999px; background: rgba(255, 255, 255, .07); }
+
+/* ribbon, plan tabs, tool rail */
+:root[data-theme] .viewer-shell .ribbon { background: var(--surface); scrollbar-color: rgba(255, 255, 255, .2) transparent; }
+:root[data-theme] .viewer-shell .rib-btn:hover:not(:disabled) { background: rgba(255, 255, 255, .07); border-color: var(--rule); }
+:root[data-theme] .viewer-shell .rib-btn.on, :root[data-theme] .viewer-shell .tool.on, :root[data-theme] .viewer-shell .toolrail .rail-btn.on { background: #fce011; border-color: #fce011; color: #09090b; }
+:root[data-theme] .viewer-shell .sheet-tabs { background: #0d0d10; }
+:root[data-theme] .viewer-shell .sheet-tab { background: var(--surface); }
+:root[data-theme] .viewer-shell .sheet-tab.on { background: var(--mark-wash); border-color: #fce011; }
+:root[data-theme] .viewer-shell .toolrail { background: var(--surface); scrollbar-color: rgba(255, 255, 255, .2) transparent; }
+:root[data-theme] .viewer-shell .toolrail .rail-btn:hover:not(:disabled):not(.on) { background: rgba(255, 255, 255, .08); }
+:root[data-theme] .viewer-shell .toolrail .rail-btn::after { background: #fce011; color: #09090b; font-weight: 700; }
+
+/* the drawing's surround, notices over it */
+:root[data-theme] .viewer-shell .viewer-body { background: var(--table); }
+:root[data-theme] .viewer-shell .canvas-wrap { background: radial-gradient(rgba(255, 255, 255, .055) 1px, transparent 1px) 0 0 / 22px 22px, #0c0c0f; }
+:root[data-theme] .viewer-shell .banner { background: #1d1a08; border-color: #fce011; color: var(--ink); }
+:root[data-theme] .viewer-shell .hud, :root[data-theme] .viewer-shell .toast-info { background: rgba(20, 20, 24, .94); border: 1px solid var(--rule-strong); color: var(--ink); }
+:root[data-theme] .viewer-shell .toast-error { background: var(--danger-wash); }
+:root[data-theme] .viewer-shell .zoompct { background: var(--surface); }
+:root[data-theme] .viewer-shell .plan-loading .po-spinner { border-color: rgba(252, 224, 17, .2); border-top-color: #fce011; }
+
+/* gallery of plans */
+:root[data-theme] .viewer-shell .gallery { background: var(--surface); box-shadow: 8px 0 24px rgba(0, 0, 0, .55); }
+:root[data-theme] .viewer-shell .gallery-head { color: var(--ink); }
+:root[data-theme] .viewer-shell .gallery-grid a { background: var(--sunken); color: var(--ink); }
+:root[data-theme] .viewer-shell .gallery-grid a:hover { background: var(--sunken); border-color: #fce011; }
+:root[data-theme] .viewer-shell .gallery-grid a.on { border-color: #fce011; box-shadow: 0 0 0 1px #fce011; }
+:root[data-theme] .viewer-shell .gallery-grid .lbl { color: var(--ink); }
+:root[data-theme] .viewer-shell .gallery-grid img, :root[data-theme] .viewer-shell .gallery-grid .ph { background: #fff; }
+
+/* right panel: heights and walls */
+:root[data-theme] .viewer-shell .side, :root[data-theme] .viewer-shell .side-head { background: var(--surface); }
+:root[data-theme] .viewer-shell .side-head, :root[data-theme] .viewer-shell .side h3 { color: var(--ink); }
+:root[data-theme] .viewer-shell .side-min:hover { background: var(--mark-wash); color: #fce011; }
+:root[data-theme] .viewer-shell .side-open { background: #fce011; color: #09090b; }
+:root[data-theme] .viewer-shell .tk-folder-head, :root[data-theme] .viewer-shell .tk-total { background: var(--sunken); }
+:root[data-theme] .viewer-shell .tk-folder-ic { color: #fce011; }
+:root[data-theme] .viewer-shell .tk-folder-name, :root[data-theme] .viewer-shell .tk-total b, :root[data-theme] .viewer-shell .tk-pick { color: var(--ink); }
+:root[data-theme] .viewer-shell .tk-pill { background: transparent; color: #fce011; border-color: rgba(252, 224, 17, .4); }
+:root[data-theme] .viewer-shell .tk-rows { border-left-color: var(--rule); }
+:root[data-theme] .viewer-shell .tk-run.on { background: var(--mark-wash); }
+:root[data-theme] .viewer-shell .tk-ib:not(.tk-del):hover { background: var(--mark-wash); color: #fce011; }
+:root[data-theme] .viewer-shell .tk-same, :root[data-theme] .viewer-shell .tp-sides { color: #86efac; }
+:root[data-theme] .viewer-shell .statusbar { background: #09090b; }
+
+/* popups, dialogs, chips and the right-click menu */
+:root[data-theme] .viewer-shell .tp, :root[data-theme] .viewer-shell .po-card, :root[data-theme] .viewer-shell .modal { background: #17171b; border: 1px solid var(--rule-strong); color: var(--ink); box-shadow: var(--shadow-pop); }
+:root[data-theme] .viewer-shell .po-backdrop { background: rgba(5, 5, 7, .66); backdrop-filter: blur(8px); }
+:root[data-theme] .viewer-shell .tp-hchip.on, :root[data-theme] .viewer-shell .tp-hchip.on .xs, :root[data-theme] .viewer-shell .tp-hchip.on .sh-badge, :root[data-theme] .viewer-shell .bp-chips button.on { color: #09090b; }
+:root[data-theme] .viewer-shell .tp-auto, :root[data-theme] .viewer-shell .notice-ok { background: var(--ok-wash); color: #86efac; border-color: rgba(74, 222, 128, .3); }
+:root[data-theme] .viewer-shell .tp-auto kbd { background: transparent; border-color: rgba(74, 222, 128, .4); }
+:root[data-theme] .viewer-shell .list th, :root[data-theme] .viewer-shell .edit-table th { background: var(--sunken); }
+:root[data-theme] .viewer-shell .list tr.link:hover td, :root[data-theme] .viewer-shell .edit-table tbody tr:hover td, :root[data-theme] .viewer-shell .qty-table tbody tr:hover td { background: var(--sunken); }
+:root[data-theme] .viewer-shell .cm { background: #17171b; border-color: var(--rule-strong); }
+:root[data-theme] .viewer-shell .cm hr { border-top-color: var(--rule); }
+:root[data-theme] .viewer-shell .cm button { color: var(--ink); }
+:root[data-theme] .viewer-shell .cm .cm-ic { color: #fce011; }
+:root[data-theme] .viewer-shell .cm button:hover:not(:disabled), :root[data-theme] .viewer-shell .cm button:focus-visible { background: var(--mark-wash); color: var(--ink); }
+:root[data-theme] .viewer-shell .cm button.danger, :root[data-theme] .viewer-shell .cm button.danger .cm-ic { color: var(--danger); }
+:root[data-theme] .viewer-shell .cm button.danger:hover:not(:disabled) { background: var(--danger-wash); color: var(--danger); }
+
+@media screen and (max-width: 760px) { :root[data-theme] .viewer-shell .brand-name { display: none; } }
+@media print { :root[data-theme] .viewer-shell, :root[data-theme] .viewer-shell .canvas-wrap { background: #fff; } }
+
+/* taller on a wide screen only: on a phone the bar wraps and the menus take a second row */
+@media (min-width: 901px) { :root[data-theme] .viewer-shell .viewer-toolbar { height: 54px; } }
+:root[data-theme] .viewer-shell input[type="radio"], :root[data-theme] .viewer-shell input[type="checkbox"], :root[data-theme] .viewer-shell input[type="range"] { accent-color: #fce011; }

@@ -14,15 +14,6 @@ function forgetOldToken() {
   }
 }
 
-export async function logout() {
-  forgetOldToken();
-  try {
-    await api("/auth/logout", { method: "POST" });
-  } finally {
-    window.location.href = "/login";
-  }
-}
-
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -39,10 +30,15 @@ async function request(path: string, opts: Opts = {}): Promise<Response> {
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(opts.body);
   }
-  const res = await fetch(API_URL + path, {
+  const send = () => fetch(API_URL + path, {
     method: opts.method || (body ? "POST" : "GET"), headers, body, credentials: "include",
   });
-  if (res.status === 401 && !path.startsWith("/auth/")) window.location.href = "/login";
+  let res = await send();
+  if (res.status === 401 && !path.startsWith("/auth/")) {
+    // The open-access session lapsed: open it again and repeat the request once. The login page is never shown.
+    const opened = await fetch(API_URL + "/auth/open", { method: "POST", credentials: "include" });
+    if (opened.ok) res = await send();
+  }
   if (!res.ok) {
     let msg = res.statusText;
     try {
@@ -105,7 +101,7 @@ export function useAuthedImage(path: string | null, onError?: () => void): strin
   return url;
 }
 
-/** Sends the user to /login unless the session cookie is valid. Returns true once checked. */
+/** Opens the app as the open-access account (no login page). Returns true once the session is there. */
 export function useRequireAuth(): boolean {
   const [ok, setOk] = useState(false);
   useEffect(() => {
@@ -114,9 +110,32 @@ export function useRequireAuth(): boolean {
     // login page is shown as before.
     api("/auth/me")
       .then(() => setOk(true))
-      .catch(() => api("/auth/open", { method: "POST" })
-        .then(() => setOk(true))
-        .catch(() => { window.location.href = "/login"; }));
+      .catch(() => api("/auth/open", { method: "POST" }).then(() => setOk(true)).catch(() => setOk(false)));
   }, []);
   return ok;
+}
+
+/** A file upload that reports how much has been sent (fetch cannot), signed in like every other call. */
+export function uploadWithProgress<T>(path: string, form: FormData, onProgress: (percent: number) => void): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", API_URL + path);
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress((e.loaded / e.total) * 100); };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress(100);
+        resolve(JSON.parse(xhr.responseText) as T);
+        return;
+      }
+      let message = xhr.statusText;
+      try {
+        const detail = JSON.parse(xhr.responseText).detail;
+        message = typeof detail === "string" ? detail : detail?.[0]?.msg || message;
+      } catch { /* keep the status text */ }
+      reject(new ApiError(xhr.status, message));
+    };
+    xhr.onerror = () => reject(new ApiError(0, "The upload was interrupted. Check your connection and try again."));
+    xhr.send(form);
+  });
 }

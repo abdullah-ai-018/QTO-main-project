@@ -91,7 +91,12 @@ check(sh["title"] == "FLOOR PLAN LEVEL 1", "sheet title detected")
 check(abs(sh["pixels_per_foot"] - sh["dpi"] / 8) < 0.01, "scale 1/8\" detected")
 check(sheets[1]["pixels_per_foot"] is None, "sheet without scale left unscaled")
 
-s, img = call("GET", f"/sheets/{sh['id']}/image", token=tok, raw=True)
+# The image opens once the PDF's processing (page classification, walls) is finished: wait for that gate, not a guess.
+for _ in range(120):
+    s, img = call("GET", f"/sheets/{sh['id']}/image", token=tok, raw=True)
+    if s != 409:
+        break
+    time.sleep(2)
 check(s == 200 and img[:4] == b"\x89PNG", "sheet image served")
 
 ppf = sh["pixels_per_foot"]
@@ -121,7 +126,7 @@ check(abs(wq - 20) < 0.01, "changing scale recalculates quantities")
 
 s, x = call("GET", f"/projects/{pid}/export.xlsx", token=tok, raw=True)
 wb = load_workbook(io.BytesIO(x))
-check(s == 200 and wb.sheetnames == ["Summary", "Items", "Project"], "excel export")
+check(s == 200 and {"Cover", "Summary", "Items", "Project", "QA check"} <= set(wb.sheetnames), "excel export (QA template)")
 print("   excel summary rows:", wb["Summary"].max_row - 1)
 
 s, x = call("GET", f"/projects/{pid}/export.csv", token=tok, raw=True)
@@ -131,7 +136,7 @@ check(s == 200 and head[:4] == ["Condition", "Kind", "Quantity", "Unit"] and len
 check(body and float(body[0][head.index("Board SF")]) == 400, "csv carries the wall's board SF (after re-scale)")
 s, x = call("GET", f"/projects/{pid}/export.pdf", token=tok, raw=True)
 pdf = fitz.open(stream=x, filetype="pdf")
-check(s == 200 and len(pdf) == 1 and wall["name"][:40] in pdf[0].get_text(), "marked-up PDF: the measured sheet with its legend")
+check(s == 200 and len(pdf) == 2 and wall["name"][:40] in pdf[0].get_text(), "marked-up PDF: the measured sheet with its legend, then the wall schedule")
 
 # An oversized upload is refused from its Content-Length, before the body is read (Task 4).
 import http.client  # noqa: E402

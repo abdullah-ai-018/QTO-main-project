@@ -2,7 +2,7 @@
 import math
 from types import SimpleNamespace
 
-from app.services.takeoff.materials import summarize
+from app.services.takeoff.materials import summarize, summarize_by_sheet
 
 
 def wall_type(**kw):
@@ -78,3 +78,14 @@ def test_a_traced_wall_of_a_type_with_a_thicknessless_board_gets_that_board_on_b
                          build=None, sides=2, layers=1, include_framing=True, stud_spacing_in=16)
     sides = build_of(SimpleNamespace(evidence=None), a3)["sides"]
     assert [side["material"] for side in sides] == ["Type X abuse/mold/moisture-resistant GWB"] * 2
+
+
+def test_quantities_split_by_floor_plan_add_up_to_the_project():
+    types = [wall_type()]
+    items = [item("w", 20, sheet="s1"), item("w", 30, sheet="s2"), item("w", 10, sheet="s2")]
+    sheets = [SimpleNamespace(id=sid, number=sid.upper(), title="Plan") for sid in ("s1", "s2", "s3")]
+    floors = summarize_by_sheet(types, items, {}, sheets)
+    assert [f["sheet_id"] for f in floors] == ["s1", "s2"]  # a plan with nothing on it is left out
+    assert [f["rows"][0]["quantity"] for f in floors] == [20, 40]
+    assert sum(f["rows"][0]["quantity"] for f in floors) == row(summarize(types, items, {}), "w")["quantity"]
+

@@ -1,20 +1,46 @@
 """The takeoff as the estimator hands it in: the Excel workbook, and the rows the marked-up PDF prints.
 
+The workbook is the template the estimator sends to QA: a cover with the sign-off block, the quantities with a QA status
+and comment beside each line, and a QA checklist already filled in with what the system can check by itself.
+
 Every quantity comes from materials.summarize (the same numbers the screen shows). `takeoff_report` only asks it again
 for one wall at a time and for one floor at a time, so the wall list and the floor totals cannot disagree with the
 project totals.
 """
 
 import io
+from datetime import date
+from pathlib import Path
 
 from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.drawing.image import Image
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.datavalidation import DataValidation
 
 from app.services.takeoff.materials import build_of, item_height_is_set, item_parts, second_face, summarize
 
-HEADER_FILL = PatternFill("solid", fgColor="1F2937")
+LOGO = Path(__file__).resolve().parents[2] / "assets" / "contractorslist-logo.png"
+
+HEADER_ROW = 5   # rows 1-3 hold the logo and title, row 4 is a gap
+HEADER_FILL = PatternFill("solid", fgColor="111113")
 HEADER_FONT = Font(bold=True, color="FFFFFF")
+YELLOW_FILL = PatternFill("solid", fgColor="FCE011")
+TOTAL_FILL = PatternFill("solid", fgColor="FFF7B8")
+QA_FILL = PatternFill("solid", fgColor="FFFDE8")   # the cells QA types into
+THIN = Side(style="thin", color="D4D4D8")
+BOX = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
+QA_STATUS = ("OK", "Check", "Revise")
+QA_RESULT = ("Approved", "Approved with comments", "Revise and resubmit")
+QA_HEADERS = ["QA status", "QA comment"]
+MANUAL_CHECKS = (
+    "Every floor plan of the set is taken off",
+    "Wall tags match the legend / wall schedule",
+    "Three wall lengths spot-checked against the printed dimensions",
+    "Wall heights checked against sections and ceiling plans",
+    "Doors, windows and openings reviewed",
+    "Waste factor and board size agreed",
+)
 
 TOTAL_KEYS = ("board_sqft", "board_sheets", "studs", "track_lf", "screws", "tape_lf", "mud_buckets")
 MIXED_FACES = ("The second face has another wall type than the first face, so the totals count it as a second wall. "
@@ -149,49 +175,202 @@ def takeoff_report(classes: list, items: list, settings: dict, ppf: dict, floor_
 # ---------------------------------------------------------------- Excel
 
 
-def _sheet(ws, headers: list[str], rows: list[list]):
-    ws.append(headers)
-    for cell in ws[1]:
-        cell.fill, cell.font = HEADER_FILL, HEADER_FONT
-    for r in rows:
-        ws.append(r)
-    for i, h in enumerate(headers, start=1):
-        width = max([len(str(h))] + [len(str(r[i - 1])) for r in rows if i - 1 < len(r)])
-        ws.column_dimensions[get_column_letter(i)].width = min(max(10, width + 2), 45)
-    ws.freeze_panes = "A2"
+def _title(ws, title: str, subtitle: str) -> None:
+    """The band every tab starts with: our logo, what the tab is, and which job it belongs to. Call it after the column
+    widths are set: the title starts in the first column clear of the logo."""
+    if LOGO.exists():
+        logo = Image(str(LOGO))
+        logo.width, logo.height = 168, round(168 * logo.height / logo.width)
+        ws.add_image(logo, "A1")
+    for row in (1, 2, 3):
+        ws.row_dimensions[row].height = 18
+    column, taken = 1, 0
+    while taken < 185:  # pixels: the logo and a gap
+        taken += (ws.column_dimensions[get_column_letter(column)].width or 9) * 7
+        column += 1
+    ws.cell(1, column, title).font = Font(bold=True, size=14)
+    ws.cell(2, column, subtitle).font = Font(size=10, color="52525B")
 
 
-def _bold_last(ws) -> None:
-    for cell in ws[ws.max_row]:
-        cell.font = Font(bold=True)
+def _page_setup(ws, landscape: bool = True) -> None:
+    ws.page_setup.orientation = "landscape" if landscape else "portrait"
+    ws.page_setup.paperSize = ws.PAPERSIZE_LETTER
+    ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.print_options.horizontalCentered = True
+    ws.page_margins.left = ws.page_margins.right = 0.3
+    ws.oddFooter.left.text = "Contractors List"
+    ws.oddFooter.right.text = "Page &P of &N"
+    ws.sheet_view.showGridLines = False
+
+
+def _head(ws, row: int, headers: list[str]) -> None:
+    for column, text in enumerate(headers, start=1):
+        cell = ws.cell(row, column, text)
+        cell.fill, cell.font, cell.border = HEADER_FILL, HEADER_FONT, BOX
+        cell.alignment = Alignment(wrap_text=True, vertical="center")
+
+
+def _body(ws, row: int, values: list, wrap: bool = True) -> None:
+    for column, value in enumerate(values, start=1):
+        cell = ws.cell(row, column, value)
+        cell.border = BOX
+        cell.alignment = Alignment(wrap_text=wrap, vertical="top")
+
+
+def _dropdown(ws, cells: list[str], choices: tuple) -> None:
+    if not cells:
+        return
+    rule = DataValidation(type="list", formula1='"' + ",".join(choices) + '"', allow_blank=True)
+    ws.add_data_validation(rule)
+    for ref in cells:
+        rule.add(ref)
+        ws[ref].fill = QA_FILL
+
+
+def _table(ws, title: str, subtitle: str, headers: list[str], rows: list[list], total: bool = False,
+           qa: bool = False) -> None:
+    """A titled, printable table with its header on HEADER_ROW. `total` marks the last row as the total; `qa` adds the
+    QA status and comment columns beside every line."""
+    if qa:
+        headers = [*headers, *QA_HEADERS]
+        rows = [[*row, "", ""] for row in rows]
+    _head(ws, HEADER_ROW, headers)
+    for number, values in enumerate(rows, start=HEADER_ROW + 1):
+        _body(ws, number, values)
+    if total and rows:
+        for cell in ws[HEADER_ROW + len(rows)]:
+            cell.font, cell.fill = Font(bold=True), TOTAL_FILL
+    if qa:
+        status = get_column_letter(len(headers) - 1)
+        lines = len(rows) - (1 if total else 0)
+        _dropdown(ws, [f"{status}{HEADER_ROW + n}" for n in range(1, lines + 1)], QA_STATUS)
+    for column, header in enumerate(headers, start=1):
+        longest = max([len(str(header))] + [len(str(row[column - 1])) for row in rows if column - 1 < len(row)])
+        width = 34 if header == "QA comment" else min(max(10, longest + 2), 42)
+        ws.column_dimensions[get_column_letter(column)].width = width
+    _title(ws, title, subtitle)
+    ws.freeze_panes = f"A{HEADER_ROW + 1}"
+    ws.print_title_rows = f"{HEADER_ROW}:{HEADER_ROW}"
+    _page_setup(ws)
 
 
 def _note(ws, text: str) -> None:
     ws.append([])
     ws.append([text])
     ws.cell(ws.max_row, 1).alignment = Alignment(wrap_text=False)
+    ws.cell(ws.max_row, 1).font = Font(italic=True, size=9, color="52525B")
 
 
-def build_workbook(project, report: dict, item_rows: list[list], tags: dict[str, str] | None = None) -> bytes:
-    """`report` is takeoff_report(); `tags` maps a condition id to its wall tag."""
+def _band(ws, row: int, text: str, columns: int = 6) -> int:
+    for column in range(1, columns + 1):
+        ws.cell(row, column).fill = YELLOW_FILL
+    ws.cell(row, 1, text).font = Font(bold=True)
+    return row + 1
+
+
+def _cover(ws, project, report: dict, plans: list[dict], prepared_by: str) -> None:
+    """What QA reads first: the job, the totals, the plans taken off with their scales, and who signs."""
+    for letter, width in zip("ABCDEF", (28, 44, 20, 18, 10, 10)):
+        ws.column_dimensions[letter].width = width
+    _title(ws, "Drywall takeoff - QA submission", project.name)
+
+    row = _band(ws, 5, "Project")
+    for label, value in (("Project", project.name), ("Client", project.client), ("Address", project.address),
+                         ("Bid due", str(project.bid_due_date or "")), ("Date prepared", date.today().isoformat()),
+                         ("Prepared by", prepared_by), ("Revision", "")):
+        _body(ws, row, [label, value])
+        ws.cell(row, 1).font = Font(bold=True)
+        row += 1
+
+    totals = report["totals"]
+    row = _band(ws, row + 1, "Takeoff totals")
+    for label, key in (("Walls", "walls"), ("Wall length (LF)", "length_ft"), ("Wall area (SF)", "wall_sqft"),
+                       ("Board (SF)", "board_sqft"), ("Board sheets", "board_sheets"), ("Studs", "studs"),
+                       ("Track (LF)", "track_lf"), ("Screws", "screws"), ("Tape (LF)", "tape_lf"),
+                       ("Mud (buckets)", "mud_buckets")):
+        _body(ws, row, [label, totals[key]])
+        ws.cell(row, 2).alignment = Alignment(horizontal="left")
+        row += 1
+
+    row = _band(ws, row + 1, "Plans taken off")
+    _head(ws, row, ["Sheet", "Title", "Scale", "Scale verified", "Walls", "Items"])
+    for plan in plans:
+        row += 1
+        _body(ws, row, [plan["sheet"], plan["title"], plan["scale"], "Yes" if plan["verified"] else "NO",
+                        plan["walls"], plan["items"]])
+
+    row = _band(ws, row + 2, "Sign-off")
+    _head(ws, row, ["Role", "Name", "Signature", "Date"])
+    for role, name in (("Estimator", prepared_by), ("QA reviewer", "")):
+        row += 1
+        _body(ws, row, [role, name, "", ""])
+        ws.row_dimensions[row].height = 24
+    row += 2
+    ws.cell(row, 1, "QA result").font = Font(bold=True)
+    ws.cell(row, 2).border = BOX
+    _dropdown(ws, [f"B{row}"], QA_RESULT)
+    _page_setup(ws, landscape=False)
+
+
+def _checks(report: dict, plans: list[dict], conditions: list[dict]) -> list[list]:
+    """The QA checklist: what the system can answer itself, then what a person has to look at."""
+    walls = report["walls"]
+
+    def answer(bad: list[str]) -> str:
+        if not walls:
+            return "No walls traced"
+        if not bad:
+            return "Pass"
+        listed = ", ".join(bad[:8]) + (f" and {len(bad) - 8} more" if len(bad) > 8 else "")
+        return f"{len(bad)} to check: {listed}"
+
+    unverified = [plan["sheet"] or plan["title"] for plan in plans if not plan["verified"]]
+    automatic = [
+        ("Scale verified on every plan taken off", answer(unverified)),
+        ("Every wall has a length (scale set)", answer([w["id"] for w in walls if w["length_ft"] is None])),
+        ("Every wall has a chosen height",
+         answer([w["id"] for w in walls if "not set" in w["height"] or "no height chosen" in w["height"]])),
+        ("Board material chosen on every boarded face",
+         answer([w["id"] for w in walls if "material not chosen" in w["side_a"] + w["side_b"]])),
+        ("Both faces of a double-traced wall have the same type",
+         answer([w["id"] for w in walls if MIXED_FACES in w["note"]])),
+        ("Every wall type used has a legend tag",
+         answer([c["name"] for c in conditions if c["kind"] == "linear" and not c["tag"]])),
+    ]
+    return [[number, check, result] for number, (check, result) in
+            enumerate([*automatic, *((check, "By QA") for check in MANUAL_CHECKS)], start=1)]
+
+
+def build_workbook(project, report: dict, item_rows: list[list], tags: dict[str, str] | None = None,
+                   notes: dict[str, str] | None = None, plans: list[dict] | None = None,
+                   prepared_by: str = "") -> bytes:
+    """`report` is takeoff_report(); `tags` and `notes` map a condition id to its wall tag and legend description;
+    `plans` is one dict per sheet with takeoff: sheet, title, scale, verified, walls, items."""
     wb = Workbook()
     summary, totals = report["summary"], report["totals"]
+    tags, notes, plans = tags or {}, notes or {}, plans or []
+    job = "  |  ".join(part for part in (project.name, project.client, date.today().isoformat()) if part)
 
-    ws = wb.active
-    ws.title = "Summary"
+    cover = wb.active
+    cover.title = "Cover"
+    _cover(cover, project, report, plans, prepared_by)
+
+    used = [r for r in summary["rows"] if r["item_count"] or r["opening_qty"]]
     rows = [[
         r["name"], r["kind"], r["quantity"], r["unit"], r["wall_sqft"],
         r["board_sqft"], r["board_size"], r["board_sheets"], r["studs"], r["track_lf"], r["screws"],
         r["tape_lf"], r["mud_buckets"], "Missing scale" if r["missing_scale"] else "",
-        (tags or {}).get(r["classification_id"], ""), " / ".join(feet_inches(h) for h in r["heights_ft"]),
-    ] for r in summary["rows"]]
+        tags.get(r["classification_id"], ""), " / ".join(feet_inches(h) for h in r["heights_ft"]),
+        notes.get(r["classification_id"], ""),
+    ] for r in used]
     t = summary["totals"]
     rows.append(["TOTAL", "", "", "", "", t["board_sqft"], "", t["board_sheets"], t["studs"],
-                 t["track_lf"], t["screws"], t["tape_lf"], t["mud_buckets"], "", "", ""])
-    _sheet(ws, ["Condition", "Type", "Quantity", "Unit", "Wall SF", "Board SF",
-                "Board size", "Board sheets", "Studs", "Track LF", "Screws", "Tape LF", "Mud buckets",
-                "Warning", "Tag", "Heights"], rows)
-    _bold_last(ws)
+                 t["track_lf"], t["screws"], t["tape_lf"], t["mud_buckets"], "", "", "", ""])
+    _table(wb.create_sheet("Summary"), "Quantities by wall type", job,
+           ["Condition", "Type", "Quantity", "Unit", "Wall SF", "Board SF", "Board size", "Board sheets", "Studs",
+            "Track LF", "Screws", "Tape LF", "Mud buckets", "Warning", "Tag", "Heights", "Legend description"],
+           rows, total=True, qa=True)
 
     walls = wb.create_sheet("Walls")
     rows = [[w["id"], w["sheet"], w["title"], w["tag"], w["type"],
@@ -200,9 +379,9 @@ def build_workbook(project, report: dict, item_rows: list[list], tags: dict[str,
     rows.append(["TOTAL", "", "", "", f"{totals['walls']} walls", totals["length_ft"], "", totals["wall_sqft"], "", "",
                  round(sum(w["board_sqft"] for w in report["walls"]), 2), sum(w["studs"] for w in report["walls"]),
                  round(sum(w["track_lf"] for w in report["walls"]), 2), ""])
-    _sheet(walls, ["Wall", "Sheet", "Sheet title", "Tag", "Condition", "Length LF", "Height", "Wall SF",
-                   "Side A", "Side B", "Board SF", "Studs", "Track LF", "Note"], rows)
-    _bold_last(walls)
+    _table(walls, "Wall schedule", job,
+           ["Wall", "Sheet", "Sheet title", "Tag", "Condition", "Length LF", "Height", "Wall SF",
+            "Side A", "Side B", "Board SF", "Studs", "Track LF", "Note"], rows, total=True, qa=True)
     _note(walls, SCOPE_NOTE)
 
     floors = wb.create_sheet("By sheet")
@@ -210,22 +389,31 @@ def build_workbook(project, report: dict, item_rows: list[list], tags: dict[str,
             for f in report["floors"]]
     rows.append(["PROJECT TOTAL", "", totals["walls"], totals["length_ft"], totals["wall_sqft"],
                  *[totals[key] for key in TOTAL_KEYS]])
-    _sheet(floors, ["Sheet", "Sheet title", "Walls", "Length LF", "Wall SF", "Board SF", "Board sheets", "Studs",
-                    "Track LF", "Screws", "Tape LF", "Mud buckets"], rows)
-    _bold_last(floors)
+    _table(floors, "Totals by floor plan", job,
+           ["Sheet", "Sheet title", "Walls", "Length LF", "Wall SF", "Board SF", "Board sheets", "Studs",
+            "Track LF", "Screws", "Tape LF", "Mud buckets"], rows, total=True, qa=True)
     _note(floors, ROUNDING_NOTE)
 
-    boards = wb.create_sheet("Boards")
     rows = [[b["material"], b["sqft"]] for b in report["boards"]]
     rows.append(["TOTAL (walls)", round(sum(b["sqft"] for b in report["boards"]), 2)])
-    _sheet(boards, ["Board", "Board SF"], rows)
-    _bold_last(boards)
+    _table(wb.create_sheet("Boards"), "Board by material", job, ["Board", "Board SF"], rows, total=True, qa=True)
 
-    _sheet(wb.create_sheet("Items"),
+    _table(wb.create_sheet("Items"), "Every traced item", job,
            ["Sheet", "Sheet title", "Condition", "Type", "Quantity", "Unit"], item_rows)
 
-    info = wb.create_sheet("Project")
-    _sheet(info, ["Field", "Value"], [
+    conditions = [{"name": r["name"], "kind": r["kind"], "tag": tags.get(r["classification_id"], "")} for r in used]
+    check = wb.create_sheet("QA check")
+    _table(check, "QA checklist", job, ["#", "Check", "System result"], _checks(report, plans, conditions), qa=True)
+    check.column_dimensions["B"].width = 58
+    check.column_dimensions["C"].width = 40
+    row = _band(check, check.max_row + 2, "Assumptions and exclusions", columns=5)
+    for text in (SCOPE_NOTE, ROUNDING_NOTE, "", "", ""):
+        check.merge_cells(start_row=row, start_column=2, end_row=row, end_column=5)
+        _body(check, row, ["-", text])
+        check.row_dimensions[row].height = 28
+        row += 1
+
+    _table(wb.create_sheet("Project"), "Project and takeoff settings", job, ["Field", "Value"], [
         ["Project", project.name], ["Client", project.client], ["Address", project.address],
         ["Bid due", str(project.bid_due_date or "")],
         *[[k, v] for k, v in summary["settings"].items()],

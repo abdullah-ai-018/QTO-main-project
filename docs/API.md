@@ -87,6 +87,7 @@ Interactive documentation with request and response shapes is served by the back
 | GET | `/projects/{project_id}/export.pdf` | The plan pages that have takeoff on them, with every item drawn in its condition's color. |
 | GET | `/projects/{project_id}/export.xlsx` | Excel sheet with all the takeoff data |
 | GET | `/projects/{project_id}/summary` | Quantities and materials of the whole project |
+| GET | `/projects/{project_id}/summary/by-sheet` | The same quantities split by floor plan (the viewer's folder tree and quantity list) |
 
 ## Rooms
 
