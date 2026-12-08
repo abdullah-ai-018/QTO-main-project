@@ -185,7 +185,7 @@ def _name(pts: list[list[float]], words: list[tuple[float, float, str]]) -> str:
         return ""
     inside.sort(key=lambda w: (round(w[0] / 8), w[1]))
     # Keep words and room numbers; drop dimensions (3'-0"), areas (S.F.), symbols and stray digits.
-    spaced = [GLUED_ROOM.sub(r" ", t) for _, _, t in inside]
+    spaced = [GLUED_ROOM.sub(r"\1 \2", t) for _, _, t in inside]
     keep = [t for t in spaced if NAME_WORD.match(t) or " " in t and all(NAME_WORD.match(p) for p in t.split())]
     keep = [t for t in keep if t.upper() not in NOISE]
     keep = list(dict.fromkeys(keep))  # each word once
