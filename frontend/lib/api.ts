@@ -110,7 +110,13 @@ export function useRequireAuth(): boolean {
   const [ok, setOk] = useState(false);
   useEffect(() => {
     forgetOldToken();
-    api("/auth/me").then(() => setOk(true)).catch(() => { window.location.href = "/login"; });
+    // No login page: the app opens as the open-access account when the server has one (see /auth/open); otherwise the
+    // login page is shown as before.
+    api("/auth/me")
+      .then(() => setOk(true))
+      .catch(() => api("/auth/open", { method: "POST" })
+        .then(() => setOk(true))
+        .catch(() => { window.location.href = "/login"; }));
   }, []);
   return ok;
 }

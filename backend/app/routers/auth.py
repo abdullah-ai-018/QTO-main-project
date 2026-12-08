@@ -47,6 +47,19 @@ def login(body: LoginIn, response: Response, db: Session = Depends(get_db)):
     return TokenOut(token=token, user=UserOut.model_validate(user))
 
 
+@router.post("/open", response_model=TokenOut)
+def open_access(response: Response, db: Session = Depends(get_db)):
+    """Opens the app as the open-access account (settings.open_access_email). Refused when that is not set."""
+    if not settings.open_access_email:
+        raise HTTPException(404, "Not found")
+    user = db.query(User).filter(User.email == settings.open_access_email.lower()).first()
+    if user is None:
+        raise HTTPException(404, "Not found")
+    token = create_token(user.id)
+    set_session(response, token)
+    return TokenOut(token=token, user=UserOut.model_validate(user))
+
+
 @router.post("/logout", status_code=204)
 def logout(response: Response):
     clear_session(response)

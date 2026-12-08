@@ -1,0 +1,82 @@
+/* Contractors List look: black, glassy panels, and yellow as the one accent (the helmet colour).
+   Light theme stays available from the theme switch; these rules are written for the dark theme. */
+
+/* ---------------------------------------------------------------- the screen and the frame */
+html[data-theme="dark"] body,
+html[data-theme="dark"] .shell,
+html[data-theme="dark"] .main {
+  background: radial-gradient(1200px 700px at 85% -10%, rgba(245, 196, 0, .10), transparent 60%),
+              radial-gradient(900px 600px at -10% 110%, rgba(245, 196, 0, .06), transparent 60%),
+              #050505;
+  color: #f2f2f2;
+}
+html[data-theme="dark"] .topbar {
+  background: rgba(10, 10, 10, .55); backdrop-filter: blur(18px) saturate(140%); -webkit-backdrop-filter: blur(18px) saturate(140%);
+  border-bottom: 1px solid rgba(255, 255, 255, .08); box-shadow: 0 8px 30px rgba(0, 0, 0, .35);
+}
+html[data-theme="dark"] .topbar button,
+html[data-theme="dark"] .topbar .avatar { color: #f2f2f2; }
+html[data-theme="dark"] .topbar .avatar { background: #f5c400; color: #0a0a0a; font-weight: 700; }
+
+/* ---------------------------------------------------------------- glass panels */
+html[data-theme="dark"] .panel,
+html[data-theme="dark"] .pj-card,
+html[data-theme="dark"] .pj-stat,
+html[data-theme="dark"] .empty,
+html[data-theme="dark"] .search,
+html[data-theme="dark"] .seg,
+html[data-theme="dark"] .card,
+html[data-theme="dark"] .tp,
+html[data-theme="dark"] .po {
+  background: linear-gradient(160deg, rgba(255, 255, 255, .075), rgba(255, 255, 255, .02));
+  border: 1px solid rgba(255, 255, 255, .09);
+  box-shadow: 0 10px 40px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .06);
+  backdrop-filter: blur(16px) saturate(130%); -webkit-backdrop-filter: blur(16px) saturate(130%);
+  border-radius: 16px;
+}
+html[data-theme="dark"] .pj-card:hover { border-color: rgba(245, 196, 0, .45); transform: translateY(-2px);
+  box-shadow: 0 16px 50px rgba(0, 0, 0, .55), 0 0 0 1px rgba(245, 196, 0, .18); }
+html[data-theme="dark"] .pj-name, html[data-theme="dark"] h1, html[data-theme="dark"] h2, html[data-theme="dark"] h3 { color: #fff; }
+html[data-theme="dark"] .pj-sub, html[data-theme="dark"] .muted, html[data-theme="dark"] .pj-go { color: rgba(255, 255, 255, .62); }
+html[data-theme="dark"] .pj-go { color: #f5c400; }
+html[data-theme="dark"] .pj-stat b { color: #f5c400; }
+html[data-theme="dark"] .pj-icon { background: rgba(245, 196, 0, .14); color: #f5c400; }
+
+/* ---------------------------------------------------------------- buttons and fields */
+html[data-theme="dark"] .primary,
+html[data-theme="dark"] button.primary {
+  background: #f5c400; color: #0a0a0a; border: 0; font-weight: 700; border-radius: 12px;
+  box-shadow: 0 8px 26px rgba(245, 196, 0, .25); }
+html[data-theme="dark"] .primary:hover { background: #ffd21a; }
+html[data-theme="dark"] .ghost { color: #f2f2f2; border-color: rgba(255, 255, 255, .16); background: rgba(255, 255, 255, .04); border-radius: 12px; }
+html[data-theme="dark"] .field input,
+html[data-theme="dark"] .field select,
+html[data-theme="dark"] .field textarea,
+html[data-theme="dark"] input[type="text"],
+html[data-theme="dark"] input[type="date"],
+html[data-theme="dark"] input[type="email"] {
+  background: rgba(255, 255, 255, .05); color: #fff; border: 1px solid rgba(255, 255, 255, .12); border-radius: 12px; }
+html[data-theme="dark"] .field input:focus { border-color: #f5c400; box-shadow: 0 0 0 3px rgba(245, 196, 0, .18); outline: none; }
+html[data-theme="dark"] .seg button.active { background: #f5c400; color: #0a0a0a; border-radius: 10px; }
+
+/* ---------------------------------------------------------------- the opening animation (Contractors List) */
+.splash { background: radial-gradient(120% 90% at 50% 42%, #141414 0%, #050505 60%, #000 100%); --splash-ink: #fff; }
+.splash-glow { background: radial-gradient(circle, rgba(245, 196, 0, .22), transparent 62%); }
+.splash-ring circle { stroke: #f5c400; }
+.splash-pulse { border-color: rgba(245, 196, 0, .45); }
+.splash-stage { width: 460px; height: 260px; }
+.splash-logo { flex-direction: column; gap: 14px; animation: none; padding: 0; }
+.splash-logo .splash-cl-mark, .splash-logo .splash-cl-word { display: block; opacity: 0; transform: translateY(14px); }
+.splash-cl-mark { width: 86px; height: auto; animation: cl-rise .7s cubic-bezier(.2, .8, .2, 1) .25s forwards; }
+.splash-cl-word { width: 330px; height: auto; animation: cl-rise .8s cubic-bezier(.2, .8, .2, 1) 1.05s forwards; }
+@keyframes cl-rise { from { opacity: 0; transform: translateY(14px); filter: blur(6px); } to { opacity: 1; transform: none; filter: none; } }
+
+/* the "Add a project" tile at the head of the project grid */
+html[data-theme="dark"] .pj-add { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 6px;
+  min-height: 150px; border: 1.5px dashed rgba(245, 196, 0, .55); background: rgba(245, 196, 0, .04); cursor: pointer; text-align: left; color: inherit; }
+html[data-theme="dark"] .pj-add:hover { background: rgba(245, 196, 0, .10); border-color: #f5c400; }
+html[data-theme="dark"] .pj-add-plus { font-size: 34px; line-height: 1; color: #f5c400; font-weight: 300; }
+
+/* names on the project cards are white; the logo in the top bar is readable */
+html[data-theme="dark"] a .pj-name, html[data-theme="dark"] .pj-card .pj-name { color: #ffffff; }
+html[data-theme="dark"] .topbar-brand img { height: 30px !important; width: auto; }

@@ -53,6 +53,8 @@ export default function ProjectsPage() {
     if (!ready) return;
     Promise.all([api<User>("/auth/me"), api<Project[]>("/projects")]).then(([me, list]) => {
       setProjects(list);
+      // An empty workspace opens on the form: the first thing to do is add a project.
+      if (list.length === 0 && me.role !== "member") setShowForm(true);
       // A person added to one project lands straight in it.
       if (list.length === 1 && me.role === "member") router.replace(`/projects/${list[0].id}`);
     }).catch((e) => setError(e.message));
@@ -176,6 +178,11 @@ export default function ProjectsPage() {
           <div className="empty"><p style={{ margin: 0 }}>No projects match. Try another search or filter.</p></div>
         ) : (
           <div className="pj-grid">
+            <button type="button" className="pj-card pj-add" onClick={() => setShowForm(true)} aria-label="Add a project">
+              <span className="pj-add-plus" aria-hidden="true">+</span>
+              <h3 className="pj-name">Add a project</h3>
+              <p className="pj-sub">Create a project and upload its plan set.</p>
+            </button>
             {shown.map((p, index) => {
               const due = dueText(p.bid_due_date);
               const st = STATUS[p.status] || { label: p.status, cls: "" };

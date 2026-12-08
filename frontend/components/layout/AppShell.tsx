@@ -22,9 +22,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="shell">
       <header className="topbar">
-        <Link href="/projects" className="topbar-brand" title="Projects" aria-label="Protake, all projects">
-          <img src="/protake-mark.png" alt="" height={22} />
-          <img src="/protake-word.png" alt="Protake" height={7} />
+        <Link href="/projects" className="topbar-brand" title="Projects" aria-label="Contractors List, all projects">
+          <img src="/contractorslist-word-light.png" alt="Contractors List" height={30} />
         </Link>
         <span className="spacer" />
         <ThemeToggle />

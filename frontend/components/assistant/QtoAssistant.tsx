@@ -11,8 +11,8 @@ import {
 } from "@/lib/assistant";
 import type { AssistantCitation, AssistantMessage, AssistantStatus } from "@/lib/types";
 
-const LOGO_1X = "/qto-assistant-logo-96.png";
-const LOGO_2X = "/qto-assistant-logo.png";
+const LOGO_1X = "/assistant-logo-cl.png";
+const LOGO_2X = "/assistant-logo-cl.png";
 const LAUNCHER = 44; // the round button's size in px
 const PANEL_W = 372;
 const POS_KEY = "qto-assistant-position"; // remembered in this browser only; a missing or broken value means the default corner
@@ -68,8 +68,8 @@ function DocIcon() {
   );
 }
 
-const DARK_1X = "/qto-assistant-logo-dark-96.png";
-const DARK_2X = "/qto-assistant-logo-dark.png";
+const DARK_1X = "/assistant-logo-cl.png";
+const DARK_2X = "/assistant-logo-cl.png";
 
 /** The assistant's logo in the colours of the theme: blue and white, or black and yellow. Both are in the page and
  * the theme shows one, so switching the theme recolours it at once. */

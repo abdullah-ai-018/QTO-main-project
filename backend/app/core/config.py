@@ -11,6 +11,9 @@ class Settings(BaseSettings):
     context_database_url: str = ""
     redis_url: str = "redis://redis:6379/0"
     jwt_secret: str = ""  # required (see startup_problems): signs every login token
+    # Open access: when set to an account's e-mail, the app opens straight in as that account (no login page). Empty
+    # (the default) keeps the login page. Only for a machine that only its owner can reach.
+    open_access_email: str = ""
     jwt_expire_minutes: int = 60 * 24 * 7
     cors_origins: str = "http://localhost:3000"
     storage_dir: str = "/data/storage"

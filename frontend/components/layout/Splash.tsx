@@ -1,11 +1,7 @@
 /**
- * The loading screen when the app opens. A ring draws itself in the middle of the screen, the Protake mark rises into
- * it out of a blur, the ring breaks into a soft pulse, the mark steps aside and the name is written out beside it, a
- * light sweeps across, and the screen lifts away. Light theme: blue screen, white logo. Dark theme: black screen,
- * dark-yellow logo.
- *
- * Pure CSS (theme.css), so it plays before any script has loaded and never blocks the app. It plays once per browser
- * session: the head script marks the session, and later page loads skip it.
+ * The loading screen when the app opens: the Contractors List mark draws its ring, the helmet rises into it, the ring
+ * breaks into a soft pulse, and the name "CONTRACTORSLIST" with its line "AI-vetted construction O.S" is written out.
+ * Pure CSS (theme.css + cl-theme.css), so it plays before any script has loaded. It plays once per browser session.
  */
 export default function Splash() {
   return (
@@ -17,11 +13,10 @@ export default function Splash() {
         </svg>
         <span className="splash-pulse" />
         <div className="splash-logo">
-          <span className="splash-mark" />
-          <span className="splash-word" />
+          <img className="splash-cl-mark" src="/assistant-logo-cl.png" alt="" />
+          <img className="splash-cl-word" src="/contractorslist-tagline-light.png" alt="Contractors List" />
         </div>
       </div>
-      <p className="splash-line">Drywall takeoff</p>
     </div>
   );
 }
