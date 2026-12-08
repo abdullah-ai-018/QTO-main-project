@@ -33,6 +33,8 @@ def world():
             db.add(WallPage(sheet_id=f"s{i}", classification={"kind": "floor_plan"}))
         db.add(Classification(id="c", project_id="a", name="Wall", kind="linear"))
         db.add(TakeoffItem(id="t", sheet_id="s0", classification_id="c", kind="linear", points=[], quantity=12.5))
+        db.add(Classification(id="seg", project_id="a", name="Segment", kind="linear", layers=0))
+        db.add(TakeoffItem(id="g", sheet_id="s0", classification_id="seg", kind="linear", points=[], quantity=40.0))
         db.add(ProjectMember(project_id="b", user_id="m"))
         db.commit()
     app = FastAPI()

@@ -128,8 +128,8 @@ export default function ProjectsPage() {
   return (
     <div className="dx">
       <div className="dx-bg" aria-hidden="true">
-        <span className="dx-blob a" /><span className="dx-blob b" /><span className="dx-blob c" />
-        <img src="/assistant-logo-cl.png" alt="" />
+        <span className="dx-photo" />
+        <span className="dx-blob a" /><span className="dx-blob b" />
       </div>
 
       <Sidebar user={user} projects={all} view={view} counts={counts} processing={processing} canCreate={canCreate}
@@ -153,7 +153,7 @@ export default function ProjectsPage() {
 
         {error && <div className="dx-error" role="alert">{error}</div>}
 
-        <section className="dx-kpis" aria-label="Totals">
+        <section className="dx-kpis dx-glass" aria-label="Totals">
           {kpis.map((k, i) => (
             <div key={k.label} className="dx-kpi" style={{ animationDelay: `${i * 70}ms` }}>
               <small><DashIcon name={k.icon} size={13} />{k.label}</small>

@@ -8,13 +8,15 @@ from sqlalchemy.orm import Session
 
 from app.core.auth import get_current_user
 from app.core.db import get_db
-from app.models import AiRun, PlanFile, Project, ProjectMember, Sheet, TakeoffItem, User, WallInstance, WallPage
+from app.models import (AiRun, Classification, PlanFile, Project, ProjectMember, Sheet, TakeoffItem, User, WallInstance,
+                        WallPage)
 
 router = APIRouter(tags=["dashboard"])
 
 DAYS = 30          # length of the activity chart
 DUE_SOON_DAYS = 7  # an open bid due within this many days (or overdue) needs attention
 CLOSED = ("won", "lost", "submitted")
+SEGMENT_NAME = "Segment"  # the viewer's measured line that is not a wall (its condition has no board layers)
 
 
 def _day(moment: datetime | None) -> date | None:
@@ -73,11 +75,15 @@ def dashboard(db: Session = Depends(get_db), user: User = Depends(get_current_us
             rows[project_id]["marks"] += 1
             count_day(created, "marks")
 
-        items = (db.query(Sheet.project_id, TakeoffItem.kind, TakeoffItem.quantity, TakeoffItem.created_at)
+        # walls only: linear items, without the measured segments that are not walls
+        items = (db.query(Sheet.project_id, TakeoffItem.quantity, TakeoffItem.created_at, Classification.name,
+                          Classification.layers)
                  .join(Sheet, Sheet.id == TakeoffItem.sheet_id)
-                 .filter(Sheet.project_id.in_(ids), Sheet.archived_at.is_(None), TakeoffItem.deleted_at.is_(None)))
-        for project_id, kind, quantity, created in items:
-            if kind != "linear":
+                 .join(Classification, Classification.id == TakeoffItem.classification_id)
+                 .filter(Sheet.project_id.in_(ids), Sheet.archived_at.is_(None), TakeoffItem.deleted_at.is_(None),
+                         TakeoffItem.kind == "linear"))
+        for project_id, quantity, created, condition, layers in items:
+            if condition == SEGMENT_NAME and not layers:
                 continue
             rows[project_id]["walls"] += 1
             rows[project_id]["length_ft"] += quantity or 0.0
