@@ -435,6 +435,35 @@ def _measure_reply(db, context, project_id: str, user, question: str, tags: list
     return _reply("\n".join(text), "answered", suggestions=_suggestions(db, context, project_id, sheet_id, question))
 
 
+_CATALOG_QUESTION = re.compile(
+    r"(?:wall|partition)\s*types?.*(?:kitne|kitni|how\s+many|count|list|sab|saare|all|total|number)"
+    r"|(?:kitne|kitni|how\s+many|count|list|sab|saare|all|total|number).*(?:wall|partition)\s*types?", re.I)
+
+
+def _catalog_text(db, project_id: str, limit: int = 60) -> str:
+    """The project's wall types from the saved catalog: how many, and each tag with what the drawings say it is."""
+    from app.services.ai import wall_workflow as ww
+    from app.services.ai.wall_pipeline_providers import tag_key
+
+    rows = ww._sheet_rows(db, project_id=project_id).all()
+    entries: dict[str, dict] = {}
+    for entry in ww._type_rows(rows):
+        entries.setdefault(tag_key(entry["tag"]), entry)
+    if not entries:
+        return ("**No wall types are saved for this project yet.**\n"
+                "Where: the wall types are read from the legend and schedule pages.\n"
+                "Next: run the wall analysis on the PDF.")
+    out = [f"**{len(entries)} wall types are saved for this project.**",
+           "Where: the wall information pages (legends and partition schedules) of the PDFs."]
+    for key in sorted(entries, key=lambda k: (len(k), k))[:limit]:
+        entry = entries[key]
+        first = " ".join(str(entry.get("description") or "").split())[:140]
+        out.append(f"- {entry['tag']}: {first}" if first else f"- {entry['tag']}")
+    if len(entries) > limit:
+        out.append(f"...and {len(entries) - limit} more on the wall information pages.")
+    return "\n".join(out)
+
+
 def _answer(db, context, project_id: str, user, message: str, sheet_id: str | None, history, extras: dict) -> dict:
     limit = int(_setting("assistant_max_question_chars", 600))
     question = re.sub(r"\s+", " ", str(message or "")).strip()[:limit]
@@ -461,6 +490,10 @@ def _answer(db, context, project_id: str, user, message: str, sheet_id: str | No
         return _reply(guard.OTHER_TRADE, "other_trade", suggestions=_suggestions(db, context, project_id, sheet_id))
     if plan["intent"] == "out_of_scope":
         return _reply(guard.NO_ANSWER, "out_of_scope", suggestions=_suggestions(db, context, project_id, sheet_id))
+    if _CATALOG_QUESTION.search(plan["corrected_question"]) and not plan["tags"]:
+        # "How many wall types / list them": counted from the saved catalog itself, never guessed by the model.
+        return _reply(_catalog_text(db, project_id), "answered",
+                      suggestions=_suggestions(db, context, project_id, sheet_id, question))
     split = _heights(db, context, project_id, user, plan["corrected_question"], plan["tags"], sheet.get("sheet_id"), extras)
 
     evidence = retrieval.gather_evidence(
