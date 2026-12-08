@@ -341,6 +341,21 @@ def _legend_note(tags: list[str], evidence: list[dict]) -> str:
     return "\n".join(lines[:3])
 
 
+def _legend_citations(tags: list[str], evidence: list[dict]) -> list[dict]:
+    """The citation of each wall type's legend block, quoting its saved legend text (only when it is really there)."""
+    asked, out = {guard.normalize(tag) for tag in tags}, []
+    for item in evidence:
+        if item.get("kind") != "wall_definition" or guard.normalize(str(item.get("tag") or "")) not in asked:
+            continue
+        legend = str(item.get("legend") or "").strip()
+        quote = legend[:200] if len(legend) >= guard.MIN_QUOTE_CHARS else ""
+        if quote and guard.normalize(quote) in guard.normalize(item.get("text", "")):
+            out.append(_citation(item, quote))
+        if len(out) >= 3:
+            break
+    return out
+
+
 def _option_citations(retrieval, question: str, evidence: list[dict]) -> list[dict]:
     """One citation per evidence block that holds a listed height, quoting the printed line."""
     options = retrieval.height_options(question, evidence)
@@ -376,8 +391,11 @@ def answer(db, context, project_id: str, user, message: str, sheet_id: str | Non
         _SPEND.reset(token)
         _record_spend(db, project_id, user, spend)
     split = extras.pop("split_text", None)
-    if split and split not in result["answer"]:  # a saved split height is always in the answer, whatever the model wrote
-        result = {**result, "answer": f"{result['answer']}\n\n{split}"}
+    if split and split not in result["answer"]:  # a saved split is always in the answer, whatever the model wrote
+        if result.get("status") == "answered":
+            result = {**result, "answer": f"{result['answer']}\n\n{split}"}
+        else:  # the model gave no checked answer, but the split is the estimator's own saved height: that is the answer
+            result = {**result, "answer": split, "status": "answered"}
     return {**result, **extras}
 
 
@@ -441,7 +459,10 @@ _CATALOG_QUESTION = re.compile(
 
 
 def _catalog_text(db, project_id: str, limit: int = 60) -> str:
-    """The project's wall types from the saved catalog: how many, and each tag with what the drawings say it is."""
+    """The project's wall types: the ones the drawings' legends and schedules name (the saved catalog) and the wall
+    conditions the estimator set up in the app. Counted from what is saved, never guessed by the model."""
+    from app.models import Classification
+    from app.routers.dashboard import SEGMENT_NAME
     from app.services.ai import wall_workflow as ww
     from app.services.ai.wall_pipeline_providers import tag_key
 
@@ -449,18 +470,29 @@ def _catalog_text(db, project_id: str, limit: int = 60) -> str:
     entries: dict[str, dict] = {}
     for entry in ww._type_rows(rows):
         entries.setdefault(tag_key(entry["tag"]), entry)
-    if not entries:
+    conditions = [c for c in db.query(Classification).filter(
+        Classification.project_id == project_id, Classification.kind == "linear").order_by(
+        Classification.sort_order, Classification.created_at).all() if c.name != SEGMENT_NAME]
+    if not entries and not conditions:
         return ("**No wall types are saved for this project yet.**\n"
                 "Where: the wall types are read from the legend and schedule pages.\n"
                 "Next: run the wall analysis on the PDF.")
-    out = [f"**{len(entries)} wall types are saved for this project.**",
-           "Where: the wall information pages (legends and partition schedules) of the PDFs."]
-    for key in sorted(entries, key=lambda k: (len(k), k))[:limit]:
-        entry = entries[key]
-        first = " ".join(str(entry.get("description") or "").split())[:140]
-        out.append(f"- {entry['tag']}: {first}" if first else f"- {entry['tag']}")
-    if len(entries) > limit:
-        out.append(f"...and {len(entries) - limit} more on the wall information pages.")
+    out = []
+    if entries:
+        out += [f"**{len(entries)} wall types are read from the drawings of this project.**",
+                "Where: the wall information pages (legends and partition schedules) of the PDFs."]
+        for key in sorted(entries, key=lambda k: (len(k), k))[:limit]:
+            entry = entries[key]
+            first = " ".join(str(entry.get("description") or "").split())[:140]
+            out.append(f"- {entry['tag']}: {first}" if first else f"- {entry['tag']}")
+        if len(entries) > limit:
+            out.append(f"...and {len(entries) - limit} more on the wall information pages.")
+    if conditions:
+        out.append(f"**{len(conditions)} wall conditions are set up in this app** (the walls you trace use these):")
+        for c in conditions[:limit]:
+            label = f"{c.tag} - {c.name}" if c.tag and not c.name.startswith(c.tag) else c.name
+            notes = " ".join(str(c.notes or "").split())[:120]
+            out.append(f"- {label}" + (f": {notes}" if notes else ""))
     return "\n".join(out)
 
 
@@ -546,8 +578,13 @@ def _answer(db, context, project_id: str, user, message: str, sheet_id: str | No
                       "there, please check the drawings yourself.", "no_answer",
                       suggestions=_suggestions(db, context, project_id, sheet_id, question))
     legend = _legend_note(plan["tags"], evidence)
+    if verified is None and legend:
+        # The app saved the legend text of this wall type from the drawing: that is the answer, copied, with its source.
+        text = f"**Wall type {plan['tags'][0]} is defined on the drawings as follows.**\n{legend}"
+        return _reply(text, "answered", _legend_citations(plan["tags"], evidence),
+                      _suggestions(db, context, project_id, sheet_id, question))
     if verified is None:
-        return _reply("\n\n".join(part for part in (guard.not_sure(evidence), legend) if part), "no_answer",
+        return _reply(guard.not_sure(evidence), "no_answer",
                       suggestions=_suggestions(db, context, project_id, sheet_id, question))
     text, citations = verified
     measured = measured_note(db, project_id, plan["tags"])  # the app's own line: a measured height is always labelled

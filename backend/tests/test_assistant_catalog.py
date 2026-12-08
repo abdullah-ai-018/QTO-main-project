@@ -16,8 +16,24 @@ def test_an_empty_project_says_no_wall_types_are_saved(monkeypatch):
 
     monkeypatch.setattr(ww, "_sheet_rows", lambda db, **kw: _Rows([]))
     monkeypatch.setattr(ww, "_type_rows", lambda rows: [])
-    text = qa._catalog_text(None, "project")
+    text = qa._catalog_text(_NoConditions(), "project")
     assert text.startswith("**No wall types are saved for this project yet.**")
+
+
+class _NoConditions:
+    """A database session with no wall conditions in it."""
+
+    def query(self, *args):
+        return self
+
+    def filter(self, *args):
+        return self
+
+    def order_by(self, *args):
+        return self
+
+    def all(self):
+        return []
 
 
 class _Rows:
