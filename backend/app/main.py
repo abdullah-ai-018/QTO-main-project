@@ -10,7 +10,7 @@ from app.core.migrate import migrate
 
 logging.basicConfig(level=logging.INFO)  # no-op when a server has already set up the root logger
 log = logging.getLogger(__name__)
-from app.routers import ai, assistant, auth, classifications, document_context, files, items, markups, ocr, projects, reports, rooms_doors, sheets, team, training, wall_takeoff, walls
+from app.routers import ai, assistant, auth, classifications, dashboard, document_context, files, items, markups, ocr, projects, reports, rooms_doors, sheets, team, training, wall_takeoff, walls
 
 app = FastAPI(title="Protake API", version="0.1.0")
 MAX_BODY = (settings.max_upload_mb + 1) * 1024 * 1024  # largest PDF plus the multipart wrapping
@@ -37,7 +37,7 @@ app.add_middleware(
     expose_headers=["Content-Disposition"],
 )
 
-for r in (auth, projects, files, sheets, classifications, items, reports, ai, walls, rooms_doors, training, document_context, assistant, wall_takeoff, team, markups, ocr):
+for r in (auth, projects, files, sheets, classifications, items, reports, ai, walls, rooms_doors, training, document_context, assistant, wall_takeoff, team, markups, ocr, dashboard):
     app.include_router(r.router)
 
 

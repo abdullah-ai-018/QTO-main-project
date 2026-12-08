@@ -14,7 +14,10 @@ export default function Splash() {
         <span className="splash-pulse" />
         <div className="splash-logo">
           <img className="splash-cl-mark" src="/assistant-logo-cl.png" alt="" />
-          <img className="splash-cl-word" src="/contractorslist-tagline.png" alt="Contractors List" />
+          <span className="splash-cl-word">
+            <span>CONTRACTORS<b>LIST</b></span>
+            <small>AI-vetted construction O.S</small>
+          </span>
         </div>
       </div>
     </div>
