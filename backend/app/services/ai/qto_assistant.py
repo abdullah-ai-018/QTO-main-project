@@ -84,7 +84,12 @@ ANSWER_SYSTEM = (
 _SUMMARY_WORDS = re.compile(r"\b(summary|summari[sz]e|overview|whole pdf|entire pdf|all sheets|whole project|"
                             r"what is in (?:this|the) pdf)\b", re.I)
 _TRACED_QUESTION = re.compile(r"trac(?:e|ed|ing)|takeoff|board|length|how long|how many walls|sq ft|area", re.I)
-_HEIGHT_QUESTION = re.compile(r"\b(?:heights?|tall|high|ceilings?|clg)\b", re.I)
+# "ceiling" alone is not a height question ("ceiling area", "ceiling type"); "ceiling height" still matches "height".
+_HEIGHT_QUESTION = re.compile(r"\b(?:heights?|tall|high|clg)\b", re.I)
+# A question about one attribute of a wall type: the saved legend text does not answer it, so it is not copied as the answer.
+_ATTRIBUTE_QUESTION = re.compile(
+    r"\b(?:spacing|studs?|thick\w*|length|long|board|layers?|insulation|fire|rating|stc|gauge|screws?|tape|mud|track|"
+    r"how many|quantity|area|sq\.?\s?ft|cost|weight|o\.?c\.?)\b", re.I)
 # "measure it", "can you measure wall A3", "naap do": the user asks the system to measure a wall's height. A length or
 # area is counted from tracing, not measured here.
 _MEASURE_ASK = re.compile(r"(?<![a-z])(?:(?:re-?)?measure(?![a-z])|naa?p(?:o|\s+do|\s+lo))", re.I)
@@ -578,10 +583,16 @@ def _answer(db, context, project_id: str, user, message: str, sheet_id: str | No
                       "there, please check the drawings yourself.", "no_answer",
                       suggestions=_suggestions(db, context, project_id, sheet_id, question))
     legend = _legend_note(plan["tags"], evidence)
-    if verified is None and legend:
-        # The app saved the legend text of this wall type from the drawing: that is the answer, copied, with its source.
+    if verified is None and legend and not _ATTRIBUTE_QUESTION.search(plan["corrected_question"]):
+        # A question about what the wall type is: the app saved its legend text from the drawing, so that text is the answer.
         text = f"**Wall type {plan['tags'][0]} is defined on the drawings as follows.**\n{legend}"
         return _reply(text, "answered", _legend_citations(plan["tags"], evidence),
+                      _suggestions(db, context, project_id, sheet_id, question))
+    if verified is None and legend:
+        # One attribute asked (spacing, board, length): the legend text is only the source to check, not the answer.
+        text = ("**I could not confirm this one from the saved text.**\n"
+                f"The legend of wall type {plan['tags'][0]} is shown here so you can check it yourself:\n{legend}")
+        return _reply(text, "no_answer", _legend_citations(plan["tags"], evidence),
                       _suggestions(db, context, project_id, sheet_id, question))
     if verified is None:
         return _reply(guard.not_sure(evidence), "no_answer",
