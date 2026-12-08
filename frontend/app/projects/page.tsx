@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import Icon from "@/components/layout/Icon";
 import AppShell from "@/components/layout/AppShell";
+import { OverviewPanel, SheetsChart } from "@/components/dashboard/Overview";
 import { api, useRequireAuth } from "@/lib/api";
 import { dueText, STATUS } from "@/lib/format";
 import type { Project, User } from "@/lib/types";
@@ -87,7 +88,9 @@ export default function ProjectsPage() {
 
   return (
     <AppShell>
-      <main className="page pj-page">
+      <main className="page pj-page cl-dash">
+        <OverviewPanel projects={projects ?? undefined} onNew={() => setShowForm(true)} />
+        <div className="cl-main">
         <header className="pj-head">
           <svg className="pj-plan" viewBox="0 0 360 150" aria-hidden="true">
             <path pathLength={1} className="pj-draw" d="M20 130 V30 H170 V70 H250 V30 H340 V130 Z" />
@@ -103,11 +106,7 @@ export default function ProjectsPage() {
             <Icon name="plus" size={16} /> New project
           </button>
         </header>
-        <section className="pj-stats" aria-label="Overview">
-          <span className="pj-stat"><Count value={projects?.length} /> projects</span>
-          <span className="pj-stat"><Count value={projects ? projects.filter((p) => !["won", "lost"].includes(p.status)).length : undefined} /> open bids</span>
-          <span className="pj-stat"><Count value={projects ? projects.reduce((n, p) => n + p.sheet_count, 0) : undefined} /> plan sheets</span>
-        </section>
+
         
 
         {showForm && (
@@ -151,6 +150,8 @@ export default function ProjectsPage() {
         )}
 
         {error && <div className="error" role="alert">{error}</div>}
+
+        <SheetsChart projects={projects ?? undefined} />
 
         {projects && projects.length > 0 && (
           <div className="toolbar-row">
@@ -209,6 +210,7 @@ export default function ProjectsPage() {
             })}
           </div>
         )}
+        </div>
       </main>
     </AppShell>
   );

@@ -33,7 +33,7 @@ export function useTheme(): Theme {
 }
 
 /** A sun / moon switch that changes the whole app, from the login page to the plan viewer, and remembers it. */
-export default function ThemeToggle({ className = "" }: { className?: string }) {
+function ThemeToggleOld({ className = "" }: { className?: string }) {
   const dark = useTheme() === "dark";
   return (
     <button type="button" className={`theme-toggle ${className}`} onClick={flipTheme} aria-pressed={dark}
@@ -48,4 +48,9 @@ export default function ThemeToggle({ className = "" }: { className?: string }) 
       </svg>
     </button>
   );
+}
+
+/** The app has one look now (dark glass): there is no theme switch. */
+export default function ThemeToggle(_props: { className?: string }) {
+  return null;
 }

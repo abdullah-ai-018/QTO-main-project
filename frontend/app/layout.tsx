@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Archivo } from "next/font/google";
 import Splash from "@/components/layout/Splash";
+import GlassLight from "@/components/dashboard/GlassLight";
 import { THEME_BOOT } from "@/lib/theme";
 import "./globals.css";
 import "./theme.css";
@@ -22,6 +23,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       </head>
       <body>
         <Splash />
+        <GlassLight />
         {children}
       </body>
     </html>
