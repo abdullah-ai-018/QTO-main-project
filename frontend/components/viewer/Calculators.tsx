@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import Icon from "@/components/layout/Icon";
 import { CALCULATORS, GROUPS, RULES, readInput, type CalcDef } from "@/lib/calculators";
 import "./calculators.css";
@@ -8,8 +8,22 @@ import "./calculators.css";
 /** One open calculator: a window the estimator can move, with the formula, the numbers and the answer. */
 function CalcWindow({ def, index, front, onFront, onClose }: { def: CalcDef; index: number; front: boolean; onFront: () => void; onClose: () => void }) {
   const [vals, setVals] = useState<Record<string, string>>(() => Object.fromEntries(def.inputs.map((i) => [i.key, i.def === undefined ? "" : String(i.def)])));
-  const [pos, setPos] = useState({ x: 380 + (index % 6) * 30, y: 70 + (index % 6) * 30 });
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  const win = useRef<HTMLDivElement>(null);
   const drag = useRef<{ dx: number; dy: number } | null>(null);
+
+  // Opens in the middle of the screen (under the top bar), each one a little offset from the one before.
+  useLayoutEffect(() => {
+    const box = win.current;
+    if (!box) return;
+    const { offsetWidth: w, offsetHeight: h } = box;
+    const shift = (index % 5) * 26;
+    setPos({
+      x: Math.max(8, Math.round((window.innerWidth - w) / 2) + shift),
+      y: Math.max(64, Math.round((window.innerHeight - h) / 2) + shift),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const parsed = def.inputs.map((i) => [i, readInput(i, vals[i.key] ?? "")] as const);
   const bad = parsed.filter(([, v]) => v === null);
@@ -18,9 +32,9 @@ function CalcWindow({ def, index, front, onFront, onClose }: { def: CalcDef; ind
     [vals, def]);
 
   return (
-    <div className={`calc-win ${front ? "front" : ""}`} style={{ left: pos.x, top: pos.y }} role="dialog" aria-label={def.title} onMouseDown={onFront}>
+    <div ref={win} className={`calc-win ${front ? "front" : ""}`} style={pos ? { left: pos.x, top: pos.y } : { left: 0, top: 0, visibility: "hidden" }} role="dialog" aria-label={def.title} onMouseDown={onFront}>
       <header
-        onPointerDown={(e) => { if ((e.target as HTMLElement).closest("button")) return; drag.current = { dx: e.clientX - pos.x, dy: e.clientY - pos.y }; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); }}
+        onPointerDown={(e) => { if ((e.target as HTMLElement).closest("button")) return; if (!pos) return; drag.current = { dx: e.clientX - pos.x, dy: e.clientY - pos.y }; (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); }}
         onPointerMove={(e) => { if (drag.current) setPos({ x: Math.max(0, e.clientX - drag.current.dx), y: Math.max(0, e.clientY - drag.current.dy) }); }}
         onPointerUp={() => { drag.current = null; }}>
         <strong>{def.title}</strong>

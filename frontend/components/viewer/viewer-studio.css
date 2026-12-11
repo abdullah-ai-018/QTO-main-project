@@ -636,3 +636,22 @@ html:root[data-theme] .viewer-shell .qd-search input { flex: 1; min-width: 0; he
 :root[data-theme] .viewer-shell .bp-side input { width: 100%; min-width: 0; }
 :root[data-theme] .viewer-shell .bp-known { display: flex; align-items: center; gap: 8px; margin: 0; }
 :root[data-theme] .viewer-shell .bp-legend p { max-height: none; }
+
+/* ---------------------------------------------------------------- polish: nothing overlaps or runs off the screen */
+:root[data-theme] .viewer-shell .canvas-wrap .hud { bottom: 100px; }
+@media (max-width: 1600px) {
+  :root[data-theme] .viewer-shell .tb { padding: 0 8px; gap: 2px; }
+  :root[data-theme] .viewer-shell .tb-btn, :root[data-theme] .viewer-shell .tb-select, :root[data-theme] .viewer-shell .tb-ai { padding: 0 7px; gap: 5px; font-size: 12.5px; }
+  :root[data-theme] .viewer-shell .tb-sep { margin: 0 3px; }
+  :root[data-theme] .viewer-shell .tb-scale { width: 150px; margin-left: 4px; }
+}
+@media (max-width: 1380px) {
+  /* icon-only tools (the name is the tooltip) so the bar never runs past the screen */
+  :root[data-theme] .viewer-shell .tb-btn > span:not(.tb-spark), :root[data-theme] .viewer-shell .tb-ai > span { display: none; }
+  :root[data-theme] .viewer-shell .tb-btn { padding: 0 8px; }
+  :root[data-theme] .viewer-shell .tb-select > span { display: inline; }
+}
+@media (max-width: 1560px) {
+  /* snap, grid, ortho and object snap show only their icon (the name is the tooltip) so the scale box stays on screen */
+  :root[data-theme] .viewer-shell .tb-aid > span { display: none; }
+}

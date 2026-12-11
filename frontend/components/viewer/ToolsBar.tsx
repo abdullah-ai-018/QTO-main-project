@@ -81,7 +81,7 @@ export default function ToolsBar({ tool, onChoose, locked, ortho, onOrtho, snapP
     </button>
   ));
   const aid = (label: string, icon: IconName, on: boolean, run: () => void, hint: string) => (
-    <button type="button" className={`tb-btn ${on ? "aid-on" : ""}`} aria-pressed={on} onClick={run} title={hint}>
+    <button type="button" className={`tb-btn tb-aid ${on ? "aid-on" : ""}`} aria-pressed={on} onClick={run} title={hint}>
       <Icon name={icon} size={15} /><span>{label}</span>
     </button>
   );
