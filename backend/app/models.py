@@ -314,3 +314,63 @@ class SheetMarkup(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ProjectFact(Base):
+    """One thing known about a project (a floor height, a scale, a wall type's boards) with where it came from and who
+    confirmed it. The estimator's work is written here as it happens, so every feature, the assistant included, reads
+    the same facts. One current fact per (project, subject, key); earlier values stay in project_fact_events."""
+
+    __tablename__ = "project_facts"
+    __table_args__ = (UniqueConstraint("project_id", "subject_type", "subject_key", "key", name="uq_project_fact"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    subject_type: Mapped[str] = mapped_column(String(20))  # project | sheet | wall_type | wall_item
+    subject_key: Mapped[str] = mapped_column(String(100))  # sheet number, wall tag or item id (not a sheet id: survives re-upload)
+    key: Mapped[str] = mapped_column(String(60))  # height.floor | scale.sheet | wall_type.build | wall_item.height ...
+    value: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    source: Mapped[str] = mapped_column(String(20), default="estimator")  # estimator | pdf_text | legend_ai | section_measure
+    status: Mapped[str] = mapped_column(String(12), default="confirmed")  # proposed | confirmed | stale
+    confirmed_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    evidence: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class ProjectFactEvent(Base):
+    """Append-only history of the facts: what changed, from what, by whom."""
+
+    __tablename__ = "project_fact_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    fact_id: Mapped[str] = mapped_column(String(36), index=True)
+    subject_type: Mapped[str] = mapped_column(String(20))
+    subject_key: Mapped[str] = mapped_column(String(100))
+    key: Mapped[str] = mapped_column(String(60))
+    old: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    new: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class OpenQuestion(Base):
+    """Something the system could not decide and a person has to: asked once, answered with one click, and the answer
+    becomes a fact. The list is rebuilt from the project's real state, so a question closes by itself once answered."""
+
+    __tablename__ = "open_questions"
+    __table_args__ = (UniqueConstraint("project_id", "dedupe_key", name="uq_open_question"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(24))  # height_missing | scale_unverified | wall_input | rated_not_deck
+    subject_type: Mapped[str] = mapped_column(String(20))
+    subject_key: Mapped[str] = mapped_column(String(100))
+    sheet_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    prompt: Mapped[str] = mapped_column(String(400))
+    options: Mapped[list | None] = mapped_column(JSON, nullable=True)  # [{"label", "value"}] suggestions, never auto-applied
+    dedupe_key: Mapped[str] = mapped_column(String(160))
+    status: Mapped[str] = mapped_column(String(12), default="open")  # open | resolved | dismissed | closed
+    resolved_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

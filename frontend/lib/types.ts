@@ -553,3 +553,10 @@ export interface SheetSummary {
   title: string;
   rows: (SummaryRow & { tag: string })[];
 }
+
+/** A thing the system could not settle (a missing height, an unverified scale, a face with no material) and the answers it offers. */
+export type OpenQuestion = {
+  id: string; kind: "height_missing" | "scale_unverified" | "wall_input" | "rated_not_deck";
+  subject_type: string; subject_key: string; sheet_id: string | null; prompt: string;
+  options: { label: string; value: Record<string, unknown> }[]; status: string;
+};

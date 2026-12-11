@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import Icon, { type IconName } from "@/components/layout/Icon";
 import Calculators from "@/components/viewer/Calculators";
+import Questions from "@/components/viewer/Questions";
 import { formatQty } from "@/lib/geometry";
 import type { Classification, Kind, Sheet, TakeoffItem } from "@/lib/types";
 
@@ -52,6 +53,9 @@ export default function LeftPanel({ open, onOpen, tab, onTab, sheets, currentId,
   const [query, setQuery] = useState("");
   const [usedOnly, setUsedOnly] = useState(false);
   const [calc, setCalc] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const [waiting, setWaiting] = useState(0);
+  const projectId = sheets[0]?.project_id || "";
   const [shut, setShut] = useState<Set<string>>(new Set());
   useEffect(() => {
     if (!seed) return;
@@ -159,7 +163,11 @@ export default function LeftPanel({ open, onOpen, tab, onTab, sheets, currentId,
         <span className="lp-rail-gap" />
         <button type="button" className="lp-ico" onClick={onGallery} title="Gallery of all plans" aria-label="Gallery of all plans"><Icon name="fit" size={18} /></button>
         <button type="button" className={`lp-ico ${calc ? "on" : ""}`} onClick={() => setCalc((v) => !v)} aria-pressed={calc} title="Calculators and estimator rules" aria-label="Calculators"><Icon name="calc" size={18} /></button>
+        <button type="button" className={`lp-ico ${asking ? "on" : ""}`} style={{ position: "relative" }} onClick={() => { setAsking((v) => !v); setCalc(false); }} aria-pressed={asking} title="Open questions for this project" aria-label="Open questions">
+          <Icon name="bell" size={18} />{waiting > 0 && <span className="lp-badge">{waiting}</span>}
+        </button>
       </nav>
+      {projectId && <Questions projectId={projectId} open={asking} onClose={() => setAsking(false)} onOpenPlan={onOpenPlan} onCount={setWaiting} />}
       <Calculators open={calc} onClose={() => setCalc(false)} />
       {open && (
         <section className="lp-panel" aria-label={TABS.find((t) => t.id === tab)?.label}>

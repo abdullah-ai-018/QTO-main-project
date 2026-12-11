@@ -655,3 +655,14 @@ html:root[data-theme] .viewer-shell .qd-search input { flex: 1; min-width: 0; he
   /* snap, grid, ortho and object snap show only their icon (the name is the tooltip) so the scale box stays on screen */
   :root[data-theme] .viewer-shell .tb-aid > span { display: none; }
 }
+:root[data-theme] .viewer-shell .pb-clean.on { color: #111; background: #fce011; }
+:root[data-theme] .viewer-shell .pb-clean.on svg { color: #111; }
+
+/* The popup that shows while the clean view is being made: a small card at the top with a turning ring */
+.clean-pop { position: fixed; top: 74px; left: 50%; transform: translateX(-50%); z-index: 90; display: flex; align-items: center; gap: 12px;
+  padding: 10px 18px 10px 14px; border-radius: 999px; background: rgba(24, 24, 27, .94); color: #f4f4f5; font-size: 13px; font-weight: 600;
+  border: 1px solid rgba(252, 224, 17, .35); box-shadow: 0 10px 30px rgba(0, 0, 0, .4); animation: clean-pop-in .22s ease-out; }
+.clean-pop-ring { width: 20px; height: 20px; border-radius: 50%; border: 2.5px solid rgba(252, 224, 17, .25); border-top-color: #fce011;
+  animation: clean-spin .75s linear infinite; }
+@keyframes clean-spin { to { transform: rotate(360deg); } }
+@keyframes clean-pop-in { from { opacity: 0; transform: translate(-50%, -10px) scale(.95); } }

@@ -529,7 +529,25 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   }
 
   // The image of the plan is not asked for before the processing is done: opening a plan is the gate.
-  const imageUrl = useAuthedImage(sheet && !gated ? `/sheets/${sheet.id}/image` : null, () => setImageFailed(true));
+  const [cleanView, setCleanView] = useState(false);
+  const [cleanBox, setCleanBox] = useState<[number, number, number, number] | null>(null);
+  useEffect(() => {
+    if (!cleanView || !sheet || gated) { setCleanBox(null); return; }
+    let live = true;
+    api<{ box: [number, number, number, number] }>(`/sheets/${sheet.id}/clean-box`)
+      .then((r) => { if (live) { setCleanBox(r.box); setFitSignal((n) => n + 1); } })
+      .catch(() => { if (live) setCleanBox(null); });
+    return () => { live = false; };
+  }, [cleanView, sheet?.id, gated]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Make the clean picture quietly a moment after the plan opens (kept on the server), so the button answers at once.
+  useEffect(() => {
+    if (!sheet || gated) return;
+    const t = setTimeout(() => { api(`/sheets/${sheet.id}/clean-box`).catch(() => {}); }, 2500);
+    return () => clearTimeout(t);
+  }, [sheet?.id, gated]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A small popup with a turning circle shows from the click until the new picture is on screen.
+  const [cleanBusy, setCleanBusy] = useState<string | null>(null);
+  const imageUrl = useAuthedImage(sheet && !gated ? `/sheets/${sheet.id}/image${cleanView ? "?clean=true&v=2" : ""}` : null, () => setImageFailed(true));
   const fetchWorkflow = useCallback(async () => {
     setWorkflowLoadError("");
     try {
@@ -1277,13 +1295,34 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     </SplitHeightsContext.Provider>
   ) : null;
 
+  const firstImage = useRef(true);
+  useEffect(() => {
+    if (firstImage.current) { firstImage.current = false; return; }
+    if (!cleanBusy) return;
+    const t = setTimeout(() => setCleanBusy(null), 700); // the picture has arrived; leave a moment for it to be drawn
+    return () => clearTimeout(t);
+  }, [imageUrl]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (imageFailed) setCleanBusy(null); }, [imageFailed]);
+  useEffect(() => {
+    if (!cleanBusy) return;
+    const t = setTimeout(() => setCleanBusy(null), 60000); // never hold the screen for long
+    return () => clearTimeout(t);
+  }, [cleanBusy]);
+
   return (
     <div className="viewer-shell">
+      {cleanBusy && (
+        <div className="clean-pop" role="status" aria-live="polite">
+          <span className="clean-pop-ring" aria-hidden="true" />
+          <span>{cleanBusy}</span>
+        </div>
+      )}
       <ProcessingPopup projectId={projectId} modal onDone={setPlanReady}>
         <ViewerHeader projectId={projectId} tabs={menus} onSearch={findPlan} onHelp={() => setHelpOpen(true)} />
       </ProcessingPopup>
 
       <PlanBar projectId={projectId} sheet={sheet} activeId={sheetId} tabs={tabs} onClose={closeTab}
+        clean={cleanView} onClean={() => { setCleanBusy(cleanView ? "Bringing back the original…" : "Cleaning the plan…"); setCleanView((v) => !v); setFitSignal((n) => n + 1); }}
         onAddPlan={() => setGalleryOpen(true)}
         canUndo={undoStack.current.length > 0} canRedo={redoStack.current.length > 0}
         onUndo={() => step("undo")} onRedo={() => step("redo")}
@@ -1374,7 +1413,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         )}
         {sheet && planReady ? (
           <Viewer
-            imageUrl={imageUrl}
+            imageUrl={imageUrl} fitBox={cleanView ? cleanBox : null}
             imageFailed={imageFailed}
             width={sheet.width}
             height={sheet.height}

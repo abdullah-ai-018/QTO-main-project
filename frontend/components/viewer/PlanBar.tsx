@@ -16,7 +16,7 @@ type Menu = "project" | "save" | "export" | null;
  * auto-save, undo and redo, Share (copies this plan's link) and Export.
  */
 export default function PlanBar({ projectId, sheet, activeId, tabs, onClose, onAddPlan, canUndo, canRedo, onUndo, onRedo,
-  onShare, exports }: {
+  onShare, exports, clean, onClean }: {
   projectId: string;
   sheet: Sheet | null;
   activeId: string;
@@ -29,6 +29,9 @@ export default function PlanBar({ projectId, sheet, activeId, tabs, onClose, onA
   onRedo: () => void;
   onShare: () => void;
   exports: RibbonAction[];
+  /** Test: show the plan alone on white, without the title block and side notes. */
+  clean?: boolean;
+  onClean?: () => void;
 }) {
   const router = useRouter();
   const [project, setProject] = useState<Project | null>(null);
@@ -111,6 +114,13 @@ export default function PlanBar({ projectId, sheet, activeId, tabs, onClose, onA
             </div>
           )}
         </div>
+        {onClean && (
+          <button type="button" className={`pb-save pb-clean ${clean ? "on" : ""}`} onClick={onClean} aria-pressed={!!clean}
+            title="Show only the plan: the title block, side notes and paper tint are removed">
+            <Icon name="eye" size={15} />
+            <span>{clean ? "Original" : "Clean view"}</span>
+          </button>
+        )}
         <button type="button" className="pb-icon" disabled={!canUndo} onClick={onUndo} title={canUndo ? "Undo (Ctrl+Z)" : "Nothing to undo"} aria-label="Undo">
           <Icon name="undo" size={16} />
         </button>

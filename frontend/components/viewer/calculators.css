@@ -33,3 +33,12 @@
 .calc-out > div span { color: #a1a1aa; }
 .calc-out > div.strong { padding: 6px 8px; background: rgba(252,224,17,.1); border-radius: 6px; }
 .calc-out > div.strong b { color: #fce011; font-size: 14px; }
+.calc-note { margin: 0; padding: 6px 8px; color: #a1a1aa; font-size: 12px; line-height: 1.4; }
+.calc-card { display: grid; gap: 8px; padding: 10px; background: #0c0c10; border: 1px solid rgba(255,255,255,.1); border-radius: 8px; }
+.calc-card p { margin: 0; color: #e4e4e7; font-size: 12.5px; line-height: 1.45; }
+.calc-acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.calc-acts button { padding: 5px 10px; background: #fce011; color: #111; border: 0; border-radius: 6px; font-size: 12px; font-weight: 700; }
+.calc-acts button:disabled { opacity: .4; cursor: default; }
+.calc-acts button.calc-quiet { background: transparent; color: #a1a1aa; border: 1px solid rgba(255,255,255,.14); font-weight: 500; }
+.calc-acts input { width: 110px; height: 28px; padding: 0 8px; background: #14141a; border: 1px solid rgba(255,255,255,.14); border-radius: 6px; color: #fff; font-size: 12px; }
+.lp-ico .lp-badge { position: absolute; top: 2px; right: 2px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 7px; background: #ef4444; color: #fff; font-size: 9px; font-weight: 700; line-height: 14px; text-align: center; }

@@ -65,6 +65,8 @@ interface Props {
   /** The zoom of the sheet (1 = one image pixel per screen pixel), each time it changes. */
   onZoom?: (scale: number) => void;
   imageUrl: string | null;
+  /** Fit to this box (x0, y0, x1, y1 in image pixels) instead of the whole sheet: the plan alone in the clean view. */
+  fitBox?: [number, number, number, number] | null;
   /** The plan image could not be fetched. */
   imageFailed?: boolean;
   width: number;
@@ -203,9 +205,11 @@ export default function Viewer(props: Props) {
 
   const fit = useCallback(() => {
     if (!width || !height || !size.w) return;
-    const s = Math.min(size.w / width, size.h / height) * 0.96;
-    setView({ scale: s, x: (size.w - width * s) / 2, y: (size.h - height * s) / 2 });
-  }, [width, height, size.w, size.h]);
+    const [bx0, by0, bx1, by1] = props.fitBox || [0, 0, width, height];
+    const bw = Math.max(1, bx1 - bx0), bh = Math.max(1, by1 - by0);
+    const s = Math.min(size.w / bw, size.h / bh) * 0.96;
+    setView({ scale: s, x: (size.w - bw * s) / 2 - bx0 * s, y: (size.h - bh * s) / 2 - by0 * s });
+  }, [width, height, size.w, size.h, props.fitBox]);
 
   // Fit once when the image first appears, and whenever the parent asks.
   const fitted = useRef(false);
