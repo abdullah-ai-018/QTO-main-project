@@ -40,13 +40,9 @@ html:root[data-theme] .viewer-shell .vt-search input { background: transparent; 
 /* ribbon, plan tabs, tool rail */
 :root[data-theme] .viewer-shell .ribbon { background: var(--surface); scrollbar-color: rgba(255, 255, 255, .2) transparent; }
 :root[data-theme] .viewer-shell .rib-btn:hover:not(:disabled) { background: rgba(255, 255, 255, .07); border-color: var(--rule); }
-:root[data-theme] .viewer-shell .rib-btn.on, :root[data-theme] .viewer-shell .tool.on, :root[data-theme] .viewer-shell .toolrail .rail-btn.on { background: #fce011; border-color: #fce011; color: #09090b; }
 :root[data-theme] .viewer-shell .sheet-tabs { background: #0d0d10; }
 :root[data-theme] .viewer-shell .sheet-tab { background: var(--surface); }
 :root[data-theme] .viewer-shell .sheet-tab.on { background: var(--mark-wash); border-color: #fce011; }
-:root[data-theme] .viewer-shell .toolrail { background: var(--surface); scrollbar-color: rgba(255, 255, 255, .2) transparent; }
-:root[data-theme] .viewer-shell .toolrail .rail-btn:hover:not(:disabled):not(.on) { background: rgba(255, 255, 255, .08); }
-:root[data-theme] .viewer-shell .toolrail .rail-btn::after { background: #fce011; color: #09090b; font-weight: 700; }
 
 /* the drawing's surround, notices over it */
 :root[data-theme] .viewer-shell .viewer-body { background: var(--table); }

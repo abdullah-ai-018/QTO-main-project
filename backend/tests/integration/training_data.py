@@ -40,8 +40,8 @@ proj = db.query(Project).filter(Project.org_id == user.org_id).order_by(Project.
 plan = db.query(Sheet).filter(Sheet.project_id == proj.id).order_by(Sheet.sort_order).first()
 db.close()
 
-_, tok = call("POST", "/auth/login", {"email": "demo@example.com", "password": "demo12345"})
-tok = tok["token"]
+# There is no login: the server ignores the token, so it is empty.
+tok = ""
 _, classes = call("GET", f"/projects/{proj.id}/classifications", token=tok)
 wall = next(c for c in classes if c["kind"] == "linear")
 
@@ -98,10 +98,5 @@ check(mask.getpixel((round(mx), round(my))) == 255, "mask has a detected wall")
 frac = sum(1 for v in mask.getdata() if v) / (mask.size[0] * mask.size[1])
 check(0.001 < frac < 0.2, f"wall pixels {frac:.3%} of sheet")
 
-s, other = call("POST", "/auth/register", {"email": f"t{id(z)}@example.com", "password": "testpass123", "company": "Other"})
-s, _ = call("GET", f"/projects/{proj.id}/training/export.zip", token=other["token"])
-check(s == 404, "other company cannot export")
-s, _ = call("GET", f"/projects/{proj.id}/training/stats", token=other["token"])
-check(s == 404, "other company cannot read stats")
 
 print("ALL TRAINING TESTS PASSED")

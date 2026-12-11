@@ -1,18 +1,13 @@
 "use client";
 
-import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { DashboardData } from "@/components/dashboard/data";
 import DashIcon from "@/components/dashboard/Icons";
-import NewProject from "@/components/dashboard/NewProject";
-import Sidebar from "@/components/dashboard/Sidebar";
-import SiteScene from "@/components/dashboard/SiteScene";
-import { PdfCard } from "@/components/dashboard/UploadPill";
-import { api, useRequireAuth } from "@/lib/api";
-import type { Project, User } from "@/lib/types";
-import "@/components/dashboard/dashboard.css";
-import "@/components/dashboard/upload.css";
-import "@/components/dashboard/night.css";
+import HomeShell, { EmptyState } from "@/components/dashboard/HomeShell";
+import { api } from "@/lib/api";
+import { dueText, STATUS } from "@/lib/format";
+import type { Project } from "@/lib/types";
 
 const REFRESH_MS = 15000; // while a PDF is processing
 
@@ -33,45 +28,27 @@ function matches(p: Project, filter: string): boolean {
   return p.status === filter;
 }
 
+const FILTER_LABELS: [string, string][] = [["open", "Open"], ["all", "All"], ["closed", "Closed"], ["due", "Due soon"], ["won", "Won"], ["lost", "Lost"]];
+
 export default function ProjectsPage() {
-  const ready = useRequireAuth();
-  const router = useRouter();
-  const [user, setUser] = useState<User | null>(null);
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [stats, setStats] = useState<DashboardData | null>(null);
   const [error, setError] = useState("");
-  const [showForm, setShowForm] = useState(false);
-  const [dropped, setDropped] = useState<File[]>([]);
-  const [over, setOver] = useState(false);
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState("open");
-  const [drawer, setDrawer] = useState(false);
-  // The viewer's menu (New project) opens this page with the new-project form already open.
-  useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("new") === "1") setShowForm(true);
+
+  const load = useCallback(() => {
+    api<Project[]>("/projects").then(setProjects).catch((e) => setError(e.message));
+    api<DashboardData>("/dashboard").then(setStats).catch((e) => setError(e.message));
   }, []);
-
-  const loadProjects = useCallback(() => api<Project[]>("/projects").then((all) => { setProjects(all); return all; }), []);
-  const loadStats = useCallback(() => api<DashboardData>("/dashboard").then(setStats).catch((e) => setError(e.message)), []);
-
-  useEffect(() => {
-    if (!ready) return;
-    Promise.all([api<User>("/auth/me"), loadProjects()]).then(([me, all]) => {
-      setUser(me);
-      // An empty workspace opens on the form: the first thing to do is add a project.
-      if (all.length === 0 && me.role !== "member") setShowForm(true);
-      // A person added to one project lands straight in it.
-      if (all.length === 1 && me.role === "member") router.replace(`/projects/${all[0].id}`);
-    }).catch((e) => setError(e.message));
-    void loadStats();
-  }, [ready, router, loadProjects, loadStats]);
+  useEffect(() => { load(); }, [load]);
 
   const processing = stats ? stats.projects.reduce((n, p) => n + p.processing, 0) : 0;
   useEffect(() => {
     if (!processing) return;
-    const timer = window.setInterval(() => void loadStats(), REFRESH_MS);
+    const timer = window.setInterval(load, REFRESH_MS);
     return () => window.clearInterval(timer);
-  }, [processing, loadStats]);
+  }, [processing, load]);
 
   const all = useMemo(() => projects || [], [projects]);
   const shown = useMemo(() => {
@@ -91,49 +68,50 @@ export default function ProjectsPage() {
     won: all.filter((p) => p.status === "won").length,
     lost: all.filter((p) => p.status === "lost").length,
   };
-  const canCreate = !!user && user.role !== "member";
-  const openForm = (files: File[] = []) => { setDropped(files); setShowForm(true); };
 
   return (
-    <div className="dx">
-      <div className="dx-bg" aria-hidden="true">
-        <SiteScene />
-      </div>
-
-      <Sidebar user={user} projects={shown} counts={counts} filter={filter} onFilter={(id) => { setFilter(id); setQ(""); }}
-        query={q} onQuery={setQ} processing={processing} canCreate={canCreate} onNew={() => openForm()}
-        open={drawer} onClose={() => setDrawer(false)} />
-
-      <main className="dx-main">
-        <button type="button" className="dx-menu" onClick={() => setDrawer(true)} aria-label="Open projects">
-          <DashIcon name="menu" size={20} />
-        </button>
-
-        {error && <div className="dx-error" role="alert">{error}</div>}
-
-        {canCreate ? (
-          <button type="button" className={`dx-add dx-glass ${over ? "over" : ""}`} onClick={() => openForm()}
-            onDragOver={(e) => { e.preventDefault(); setOver(true); }}
-            onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(false); }}
-            onDrop={(e) => { e.preventDefault(); setOver(false); openForm(Array.from(e.dataTransfer.files)); }}>
-            <span className="dx-add-art" aria-hidden="true">
-              <PdfCard /><PdfCard /><PdfCard />
-              <span className="dx-add-plus"><DashIcon name="plus" size={30} /></span>
-            </span>
-            <span className="dx-add-title">{over ? "Release to start the project" : "Add project"}</span>
-            <span className="dx-add-sub">Click to begin, or drop a plan PDF here</span>
-            <span className="dx-vector">Vector PDFs only</span>
-          </button>
-        ) : user && (
-          <div className="dx-add dx-glass"><span className="dx-add-sub">Choose a project from the panel to open it.</span></div>
-        )}
-      </main>
-
-      {showForm && (
-        <NewProject initialFiles={dropped}
-          onClose={(created) => { setShowForm(false); setDropped([]); if (created) { void loadProjects(); void loadStats(); } }}
-          onOpen={(p, uploaded) => router.push(`/projects/${p.id}${uploaded ? "?uploaded=1" : ""}`)} />
+    <HomeShell active="projects" title="Projects" processing={processing} query={q} onQuery={setQ} onCreated={load}>
+      {({ canCreate, openForm }) => (
+        <>
+          {error && <div className="ph-error" role="alert">{error}</div>}
+          {projects !== null && all.length === 0 ? (
+            <EmptyState title="No projects yet" text="Create your first project and upload drawings to get started with AI Takeoff."
+              onNew={canCreate ? () => openForm() : undefined} hint="or drop a plan PDF anywhere on this page" />
+          ) : (
+            <>
+              <div className="ph-bar">
+                <div className="ph-chips" role="group" aria-label="Filter">
+                  {FILTER_LABELS.map(([id, label]) => (
+                    <button key={id} type="button" className={filter === id ? "on" : ""} aria-pressed={filter === id}
+                      onClick={() => { setFilter(id); setQ(""); }}>{label}<em>{counts[id] ?? 0}</em></button>
+                  ))}
+                </div>
+              </div>
+              {shown === null && <p className="ph-none">Loading projects…</p>}
+              {shown && shown.length === 0 && (
+                <EmptyState title="No projects here" text={q.trim() ? "Nothing matches your search." : "No project is in this group yet."}
+                  onNew={canCreate ? () => openForm() : undefined} />
+              )}
+              <div className="ph-list">
+                {shown?.map((p) => {
+                  const due = dueText(p.bid_due_date);
+                  const live = due && !["won", "lost", "submitted"].includes(p.status);
+                  return (
+                    <Link key={p.id} href={`/projects/${p.id}`} className="ph-card" title={p.name}>
+                      <i><DashIcon name="projects" size={18} /></i>
+                      <span>
+                        <b>{p.name}</b>
+                        <small>{[p.client, p.address].filter(Boolean).join(" · ") || "No client yet"}</small>
+                        <small>{p.sheet_count} {p.sheet_count === 1 ? "sheet" : "sheets"} · {STATUS[p.status]?.label || p.status}{live && <span className="due"> · {due.text.toLowerCase()}</span>}</small>
+                      </span>
+                    </Link>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </>
       )}
-    </div>
+    </HomeShell>
   );
 }

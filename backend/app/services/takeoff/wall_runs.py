@@ -184,6 +184,26 @@ def run_legend(entry: dict | None) -> dict | None:
             **{key: defaults[key] for key in ("layers", "sides", "include_framing", "is_drywall")}}
 
 
+def attach_decision(condition: Classification, entry: dict) -> None:
+    """A legend that names no side (or no thickness): an estimator's decision is asked of Gemini once and kept on the
+    wall type with its reason. The quantities use it when it is sure; otherwise the estimator is asked."""
+    from app.services.ai import wall_decision
+    from app.services.takeoff.materials import has_board
+
+    text = " ".join(str(condition.notes or "").split())
+    proof = dict(condition.drywall_proof or {})
+    if not text or not has_board(text) or legend_faces(text) is not None or proof.get("manual"):
+        return
+    if (proof.get("decision") or {}).get("for") == text:
+        return  # already decided for this very text
+    decision, _usage = wall_decision.decide(text, str(entry.get("notes") or entry.get("general_notes") or ""))
+    if decision:
+        proof["decision"] = {**decision, "for": text}
+        condition.drywall_proof = proof
+        if wall_decision.sure(decision):
+            condition.sides = len(decision["faces"])
+
+
 def ensure_condition(db: Session, project_id: str, entry: dict, color: str | None,
                      source: str = "ai") -> Classification:
     """The takeoff condition for a legend wall type: created once, with its colour remembered for the project."""
@@ -194,6 +214,7 @@ def ensure_condition(db: Session, project_id: str, entry: dict, color: str | Non
         if color and color.lower() != condition.color.lower():
             condition.color = color
         refresh_from_legend(condition, entry, description)
+        attach_decision(condition, entry)
         return condition
     defaults = condition_defaults(entry)
     condition = Classification(
@@ -205,6 +226,7 @@ def ensure_condition(db: Session, project_id: str, entry: dict, color: str | Non
         sort_order=db.query(Classification).filter(Classification.project_id == project_id).count(),
     )
     db.add(condition)
+    attach_decision(condition, entry)
     db.flush()
     return condition
 
@@ -261,7 +283,6 @@ def _calc(run: dict, condition, project_settings: dict) -> list[dict]:
     length, height = run["length_ft"], run["height_ft"]
     layers = [f"{d['side']}: {d['material'] or 'board'} × {d['layers']} {'layer' if d['layers'] == 1 else 'layers'}"
               for d in run["sides_detail"]]
-    sheet_area = (condition.board_width_ft or 4) * (condition.board_length_ft or 12)
     if run.get("parts"):
         rows = [{"item": f"Wall area, part {n}", "formula": f"part {n}: {p['length_ft']:g} ft x {p['height_ft']:g} ft = "
                  f"{p['length_ft'] * p['height_ft']:g} sq ft" + (f" ({p['height_label']})" if p.get("height_label") else "")}
@@ -273,8 +294,11 @@ def _calc(run: dict, condition, project_settings: dict) -> list[dict]:
     if run["board_applies"] and run["board_sqft"]:
         rows.append({"item": "Board", "formula": "; ".join(layers) + f" → {run['board_sqft']:g} sq ft (wall area × layers, "
                      "per face; openings are not cut out)"})
-        rows.append({"item": "Sheets", "formula": f"{run['board_sqft']:g} × (1 + {condition.waste_pct:g}% waste) ÷ "
-                     f"{sheet_area:g} sq ft per sheet ({run['board_size']} ft) = {run['board_sheets']} sheets, rounded up"})
+        from app.services.takeoff.materials import sheet_groups
+        groups = sheet_groups(condition, run["sides_detail"], project_settings)
+        rows.append({"item": "Sheets", "formula": "; ".join(
+            f"{g['sqft']:g} × (1 + {condition.waste_pct:g}% waste) ÷ {g['area']:g} sq ft per sheet ({g['size']} ft)" for g in groups)
+            + f" = {run['board_sheets']} sheets, rounded up"})
     if run["studs"]:
         rows.append({"item": "Studs", "formula": f"{length:g} ft × 12 ÷ {condition.stud_spacing_in:g} in spacing, "
                      f"rounded up, + 1 closing stud = {run['studs']}"})

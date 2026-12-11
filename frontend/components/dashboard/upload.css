@@ -63,6 +63,18 @@
 .dx-ready { margin-top: 12px !important; color: var(--soft); font-size: 12px; text-align: center; overflow-wrap: anywhere; }
 .dx-uploaded { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; justify-items: center; color: var(--soft); font-weight: 700; font-size: 12.5px; overflow-wrap: anywhere; }
 .dx-sheet .dx-error { margin-top: 12px; }
+
+/* "Drawings uploaded and organized": a tidy grid of file tiles (reusing the up-card look), each ticked done. */
+.dx-files-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 12px 10px; margin: 10px 0 0; max-height: 168px; overflow-y: auto; padding: 2px; }
+.dx-file-tile { display: grid; justify-items: center; gap: 5px; animation: up-in .35s both; }
+.dx-file-thumb { position: relative; display: grid; align-content: start; gap: 4px; width: 42px; height: 52px; padding: 9px 7px; border-radius: 7px; background: #fff; box-shadow: 0 10px 20px -8px rgba(15, 23, 42, .4); }
+.dx-file-thumb::after { content: ""; position: absolute; right: 0; top: 0; border-style: solid; border-width: 0 11px 11px 0; border-color: transparent #d8d8d2 transparent transparent; border-radius: 0 7px 0 0; }
+.dx-file-thumb i { height: 3px; border-radius: 2px; background: #dcdcd6; }
+.dx-file-thumb i:nth-child(1) { width: 65%; }
+.dx-file-thumb b { justify-self: start; margin-top: 3px; padding: 1px 4px; border-radius: 3px; background: #d42b2b; color: #fff; font-size: 7.5px; font-weight: 800; }
+.dx-file-thumb .dx-file-check { position: absolute; right: -6px; bottom: -6px; width: 17px; height: 17px; border-radius: 50%; background: var(--y); box-shadow: 0 0 0 2px #fff; animation: up-tick .4s cubic-bezier(.2, 1.6, .4, 1) both; }
+.dx-file-thumb .dx-file-check::after { content: ""; position: absolute; left: 5px; top: 3px; width: 5px; height: 9px; border: solid var(--ink); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.dx-file-tile small { max-width: 76px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--soft); font-size: 10.5px; font-weight: 600; text-align: center; }
 .dx-x:disabled { opacity: .4; cursor: default; }
 
 /* ---------------------------------------------------------------- the big "Add project" box */

@@ -6,19 +6,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ConditionsTable from "@/components/project/ConditionsTable";
 import DashIcon from "@/components/dashboard/Icons";
 import Icon from "@/components/layout/Icon";
-import SiteScene from "@/components/dashboard/SiteScene";
 import SummaryTable from "@/components/project/SummaryTable";
 import AppShell from "@/components/layout/AppShell";
 import ProcessingPopup, { GatedLink, ProcessingGateLine } from "@/components/project/ProcessingPopup";
-import TeamPanel from "@/components/project/TeamPanel";
-import TextSearch from "@/components/project/TextSearch";
 import TrainingData from "@/components/project/TrainingData";
 import WallDocuments, { type WallDocumentStatus } from "@/components/project/WallDocuments";
-import { api, useAuthedImage, useRequireAuth } from "@/lib/api";
+import { api, useAuthedImage } from "@/lib/api";
 import { dueText, sheetTypeLabel, STATUS } from "@/lib/format";
 import type { PlanFile, Project, Sheet } from "@/lib/types";
 
-type Tab = "sheets" | "conditions" | "summary" | "team";
+type Tab = "sheets" | "conditions" | "summary";
 type SheetFilter = "all" | "plans" | "ceilings" | "other";
 
 /** A page's picture, fetched when it is about to be seen: a long set opens at once instead of loading every page first. */
@@ -47,7 +44,6 @@ const kindOf = (sheetType: string | null): SheetFilter =>
   sheetType === "floor_plan" ? "plans" : sheetType === "reflected_ceiling_plan" ? "ceilings" : "other";
 
 export default function ProjectPage() {
-  const ready = useRequireAuth();
   const { id } = useParams<{ id: string }>();
   const [project, setProject] = useState<Project | null>(null);
   const [files, setFiles] = useState<PlanFile[]>([]);
@@ -68,8 +64,11 @@ export default function ProjectPage() {
   const [uploadedHere, setUploadedHere] = useState(false); // this person started the upload, so they wait behind the popup
   // The dashboard's new-project card uploads first and then opens the project here: the popup shows, as for an upload.
   useEffect(() => { if (new URLSearchParams(window.location.search).get("uploaded") === "1") setUploadedHere(true); }, []);
-  // The plan viewer links straight to the wall types.
-  useEffect(() => { if (new URLSearchParams(window.location.search).get("tab") === "conditions") setTab("conditions"); }, []);
+  // The plan viewer links straight to the wall types (?tab=conditions) and to the bill of quantities (?tab=summary).
+  useEffect(() => {
+    const asked = new URLSearchParams(window.location.search).get("tab");
+    if (asked === "conditions" || asked === "summary") setTab(asked);
+  }, []);
 
   const loadSheets = useCallback(async () => {
     const [f, s] = await Promise.all([
@@ -88,10 +87,9 @@ export default function ProjectPage() {
   }, [id]);
 
   useEffect(() => {
-    if (!ready) return;
     api<Project>(`/projects/${id}`).then(setProject).catch((e) => setError(e.message));
     loadSheets().catch((e) => setError(e.message));
-  }, [ready, id, loadSheets]);
+  }, [id, loadSheets]);
 
   // Poll while any file is still being processed.
   const busy = files.some((f) => f.status === "uploaded" || f.status === "processing");
@@ -103,9 +101,9 @@ export default function ProjectPage() {
 
   const fileStates = files.map((f) => `${f.id}:${f.status}`).join(",");
   useEffect(() => {
-    if (!ready || !fileStates) return;
+    if (!fileStates) return;
     loadWorkflow().catch((e: Error) => setWorkflowError(e.message));
-  }, [ready, fileStates, loadWorkflow]);
+  }, [fileStates, loadWorkflow]);
 
   const analyzing = workflows.some((workflow) => workflow.status === "queued" || workflow.status === "running");
   useEffect(() => {
@@ -203,8 +201,7 @@ export default function ProjectPage() {
         onDragOver={(e) => { if (e.dataTransfer.types.includes("Files")) { e.preventDefault(); setOver(true); } }}
         onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(false); }}
         onDrop={(e) => { e.preventDefault(); setOver(false); upload(e.dataTransfer.files); }}>
-        {/* The same drawing board as the projects list, behind this page only. The plan viewer has its own page. */}
-        <div className="pj-scene" aria-hidden="true"><SiteScene /></div>
+        <div className="pj-scene" aria-hidden="true" />
         <div className="crumbs"><Link href="/projects">← Projects</Link></div>
         {project && (
           <div className="pj-title">
@@ -237,7 +234,7 @@ export default function ProjectPage() {
         <input ref={fileInput} type="file" accept="application/pdf,.pdf" multiple hidden onChange={(e) => upload(e.target.files)} />
 
         <div className="tabs" role="tablist">
-          {([["sheets", "Sheets"], ["conditions", "Wall types & conditions"], ["summary", "Quantities & export"], ["team", "People"]] as [Tab, string][]).map(([t, label]) => (
+          {([["sheets", "Sheets"], ["conditions", "Wall types & conditions"], ["summary", "Quantities & export"]] as [Tab, string][]).map(([t, label]) => (
             <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>
               {label}{t === "sheets" && <span className="count">{sheets.length}</span>}
             </button>
@@ -252,7 +249,6 @@ export default function ProjectPage() {
             <WallDocuments projectId={id} files={files} workflows={workflows} onRefresh={loadWorkflow} onDelete={removeFile}
               onReplace={(f) => { replacing.current = f; replaceInput.current?.click(); }} />
             <input ref={replaceInput} type="file" accept="application/pdf,.pdf" hidden onChange={(e) => void replaceFile(e.target.files)} />
-            {sheets.length > 0 && <TextSearch projectId={id} />}
 
             {sheets.length === 0 ? (
               !files.length && (
@@ -312,7 +308,6 @@ export default function ProjectPage() {
           </>
         )}
 
-        {tab === "team" && <TeamPanel projectId={id} />}
         {tab === "conditions" && <ConditionsTable projectId={id} />}
         {tab === "summary" && project && (
           <>

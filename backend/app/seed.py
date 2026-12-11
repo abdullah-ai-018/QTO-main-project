@@ -1,7 +1,7 @@
 """Create a local demo account and a project with a sample floor plan.
 
 Run:  docker compose exec backend python -m app.seed
-Login: demo@example.com / demo12345   (local development only)
+The app has no login; it runs as demo@example.com
 """
 
 import math
@@ -9,16 +9,13 @@ import os
 
 import fitz
 
-from app.core.auth import hash_password
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.core.migrate import migrate
 from app.models import DEFAULT_PROJECT_SETTINGS, Classification, Organization, PlanFile, Project, User, uid
-from app.routers.projects import DEFAULT_CLASSIFICATIONS
 from app.services.documents.pdf_processing import process_file
 
-DEMO_EMAIL = "demo@example.com"
-DEMO_PASSWORD = "demo12345"
+DEMO_EMAIL = settings.app_user_email
 
 
 EXT_IN, INT_IN = 8, 6  # wall thickness in inches
@@ -163,7 +160,7 @@ def main():
         org = Organization(name="Demo Drywall Co")
         db.add(org)
         db.flush()
-        user = User(org_id=org.id, email=DEMO_EMAIL, name="Demo", password_hash=hash_password(DEMO_PASSWORD))
+        user = User(org_id=org.id, email=DEMO_EMAIL, name="Demo", password_hash="")
         db.add(user)
         db.commit()
 
@@ -171,8 +168,6 @@ def main():
                       address="123 Main St", settings=dict(DEFAULT_PROJECT_SETTINGS))
     db.add(project)
     db.flush()
-    for i, c in enumerate(DEFAULT_CLASSIFICATIONS):
-        db.add(Classification(project_id=project.id, sort_order=i, **c))
 
     fid = uid()
     folder = os.path.join(settings.storage_dir, "projects", project.id, "files")

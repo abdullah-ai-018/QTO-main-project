@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.auth import get_current_user
 from app.core.db import get_db
-from app.models import (AiRun, Classification, PlanFile, Project, ProjectMember, Sheet, TakeoffItem, User, WallInstance,
+from app.models import (AiRun, Classification, PlanFile, Project, Sheet, TakeoffItem, User, WallInstance,
                         WallPage)
 
 router = APIRouter(tags=["dashboard"])
@@ -27,11 +27,8 @@ def _day(moment: datetime | None) -> date | None:
 
 @router.get("/dashboard")
 def dashboard(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """Totals, the last 30 days of work, the counts of every project and what needs a look. A member sees only the
-    projects they were added to."""
+    """Totals, the last 30 days of work, the counts of every project and what needs a look."""
     query = db.query(Project).filter(Project.org_id == user.org_id)
-    if user.role == "member":
-        query = query.filter(Project.id.in_(db.query(ProjectMember.project_id).filter(ProjectMember.user_id == user.id)))
     projects = query.all()
     ids = [p.id for p in projects]
     today = datetime.now(timezone.utc).date()

@@ -139,34 +139,6 @@ kbd {
   background-size: 40px 40px; background-position: -1px -1px;
 }
 /* Photo from Unsplash (free licence), slowly zooming under a blue wash; lines draw themselves over it. */
-.auth-bg { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
-.auth-bg::before { content: ""; position: absolute; inset: -4%; background: url(/login-bg.jpg) center / cover no-repeat; animation: au-zoom 28s ease-in-out infinite alternate; }
-.auth-bg::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, rgba(12,32,52,.92) 0%, rgba(14,36,58,.72) 46%, rgba(14,36,58,.35) 100%); }
-.auth-lines { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; pointer-events: none; }
-.auth-lines path { fill: none; stroke: #4ade80; stroke-width: 1.5; stroke-dasharray: 6 8; opacity: .55; animation: au-flow 14s linear infinite; }
-.auth-lines .au-solid { stroke: #f2c230; stroke-dasharray: 1; stroke-dashoffset: 1; animation: au-draw 9s ease-in-out infinite; opacity: .8; }
-.auth-chip { position: absolute; z-index: 1; padding: 8px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; color: #fff; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.22); backdrop-filter: blur(8px); animation: au-float 6s ease-in-out infinite; }
-.auth-chip b { color: #4ade80; }
-@keyframes au-zoom { from { transform: scale(1); } to { transform: scale(1.12) translate(-1.5%, -1%); } }
-@keyframes au-flow { to { stroke-dashoffset: -280; } }
-@keyframes au-draw { 0% { stroke-dashoffset: 1; } 45%, 80% { stroke-dashoffset: 0; } 100% { stroke-dashoffset: 0; opacity: 0; } }
-@keyframes au-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-10px); } }
-@media (prefers-reduced-motion: reduce) { .auth-bg::before, .auth-lines path, .auth-chip { animation: none; } .auth-lines .au-solid { stroke-dashoffset: 0; } }
-.auth-brand { position: absolute; top: 28px; left: clamp(24px, 6vw, 96px); display: flex; align-items: center; gap: 10px; color: #fff; font-weight: 650; font-size: var(--t-lg); z-index: 1; }
-.auth-art { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 18px; min-height: 0; max-height: 100%; padding-top: 72px; }
-.auth-art .lede h2 { color: #fff; font-size: clamp(28px, 3.6vw, 46px); line-height: 1.08; letter-spacing: -0.02em; font-weight: 640; margin: 0 0 12px; max-width: 16ch; }
-.auth-art .lede h2 em { font-style: normal; color: #4ade80; }
-.auth-art .lede p { color: #b9cde0; font-size: var(--t-md); max-width: 46ch; margin: 0; }
-.auth-device { margin-top: 6px; width: min(100%, 560px); border-radius: 12px 12px 4px 4px; overflow: hidden; background: rgba(15,42,67,.82); backdrop-filter: blur(6px); box-shadow: 0 24px 60px rgba(0,0,0,.35); border: 1px solid rgba(255,255,255,.14); }
-.auth-device .bar { display: flex; gap: 6px; padding: 8px 12px; background: rgba(255,255,255,.08); }
-.auth-device .bar i { width: 8px; height: 8px; border-radius: 50%; background: rgba(255,255,255,.35); }
-.auth-device svg.plan { display: block; width: 100%; aspect-ratio: 628 / 490; max-height: 36vh; }
-.auth-form { position: relative; z-index: 1; display: flex; justify-content: center; }
-.auth-form form { width: 100%; max-width: 400px; display: flex; flex-direction: column; gap: 12px; padding: 28px; border-radius: 14px; background: var(--surface);
-  color: var(--text, #14202b); box-shadow: 0 30px 70px rgba(0,0,0,.35); animation: pm-rise .5s ease both; max-height: calc(100dvh - 32px); overflow: hidden; }
-.auth-form button.primary { height: 40px; font-size: var(--t-md); }
-.auth-form input { height: 38px; }
-@media (max-height: 720px) { .auth-form form { gap: 8px; padding: 20px 24px; } .auth-device { display: none; } .auth-art { padding-top: 60px; } }
 
 /* ---------- lists ---------- */
 .list { width: 100%; border-collapse: separate; border-spacing: 0; background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r-lg); overflow: hidden; }
@@ -316,8 +288,6 @@ tr.dim td { opacity: .5; }
 
 @media (max-width: 900px) {
   .auth { grid-template-columns: 1fr; padding: 0 16px; gap: 0; }
-  .auth-art, .auth-chip { display: none; }
-  .auth-brand { left: 16px; top: 20px; }
   .shell { grid-template-columns: 1fr; }
   .rail { position: static; height: 52px; flex-direction: row; padding: 0 12px; justify-content: flex-start; }
   .page { padding: 20px 16px 60px; }
@@ -483,7 +453,7 @@ button.qa-cite:hover { background: var(--qa-chip-hover); border-color: var(--qa-
 /* On a phone twelve swatches do not fit in a row: two rows of six. */
 @media (max-width: 520px) { .tp-palette { grid-template-columns: repeat(6, minmax(0, 1fr)); } .tp-palette .tp-swatch { aspect-ratio: auto; width: 100%; height: 30px; } }
 .tp-dot { position: absolute; right: 2px; bottom: 2px; width: 6px; height: 6px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.4); }
-.tp-tags { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; max-height: 190px; overflow-y: auto; }
+.tp-tags { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; max-height: 120px; overflow-y: auto; }
 .tp-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .tk-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
 .tk-row { padding-bottom: 10px; border-bottom: 1px dashed var(--rule); }
@@ -738,8 +708,6 @@ button.primary:active:not(:disabled) { transform: translateY(1px); }
 .qa-foot { font-size: 10.5px; }
 @media (max-width: 520px) { .qa-panel { width: auto; } }
 
-.auth-brand { gap: 12px; }
-.auth-brand img { display: block; width: auto; }
 
 /* ---- App top bar: the blue frame with the logo in the corner, like the plan viewer ---- */
 .topbar { position: sticky; top: 0; z-index: 50; display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 16px; background: #1e4d78; color: #fff; }
@@ -792,8 +760,6 @@ button.primary:active:not(:disabled) { transform: translateY(1px); }
 /* The logo sizes, in one place: the sign, then the name at a calm size beside it. */
 .vt-brand img:first-child, .topbar-brand img:first-child { height: 22px; }
 .vt-brand img + img, .topbar-brand img + img { height: 8px; opacity: .95; }
-.auth-brand img:first-child { height: 28px; }
-.auth-brand img + img { height: 10px; }
 
 /* ---- Right-click menu: white card, icons, shortcuts, blue hover ---- */
 .cm { position: fixed; z-index: 90; min-width: 232px; padding: 5px; border-radius: 10px; background: #fff; border: 1px solid #d5e0ea;
@@ -868,23 +834,6 @@ button.primary:active:not(:disabled) { transform: translateY(1px); }
 .tk-calc li { font-size: 11px; line-height: 1.4; color: var(--ink); }
 .tk-calc li b { display: inline-block; min-width: 56px; color: var(--graphite); font-weight: 600; }
 
-/* The side rail: the estimator's own tools, one column, icon buttons with names on hover. */
-.toolrail { width: 52px; flex: none; display: flex; flex-direction: column; gap: 2px; padding: 6px 0;
-  overflow-y: auto; overflow-x: hidden; background: var(--surface); border-right: 1px solid var(--rule); scrollbar-width: thin; }
-.toolrail .rail-group { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 4px 0 6px;
-  border-bottom: 1px solid var(--rule); flex: none; }
-.toolrail .rail-group:last-child { border-bottom: 0; }
-.toolrail .rail-btn { position: relative; width: 38px; height: 38px; flex: none; display: grid; place-items: center; border-radius: 9px;
-  border: 1px solid transparent; background: transparent; color: var(--ink); cursor: pointer; }
-.toolrail .rail-btn:hover:not(:disabled) { background: var(--sunken); }
-.toolrail .rail-btn.on { background: var(--mark); border-color: #d9a91c; }
-.toolrail .rail-btn:disabled { opacity: .4; cursor: not-allowed; }
-.toolrail .rail-btn::after { content: attr(data-tip); position: fixed; margin-left: 52px; padding: 5px 9px; border-radius: 6px;
-  background: #111827; color: #fff; font-size: 12px; white-space: nowrap; pointer-events: none; opacity: 0; transform: translateX(-4px);
-  transition: opacity .12s, transform .12s; z-index: 70; }
-.toolrail .rail-btn:hover::after, .toolrail .rail-btn:focus-visible::after { opacity: 1; transform: none; }
-:root[data-theme="dark"] .toolrail { background: #111; border-right-color: #2c2c2c; }
-:root[data-theme="dark"] .toolrail .rail-btn.on { background: #d4a017; border-color: #d4a017; color: #000; }
 .vp-card { text-align: left; justify-items: stretch; width: min(420px, 100%); }
 .vp-input { height: 40px; font-size: 15px; }
 .vp-actions { display: flex; justify-content: flex-end; gap: 8px; }
@@ -917,7 +866,7 @@ button.primary:active:not(:disabled) { transform: translateY(1px); }
 
 /* Printing the plan: the menus and panels are left out, the sheet itself is printed. */
 @media print {
-  .viewer-toolbar, .ribbon, .sheet-tabs, .toolrail, .side, .side-open, .statusbar, .gallery, .hud, .zoompct,
+  .viewer-toolbar, .ribbon, .sheet-tabs, .side, .side-open, .statusbar, .gallery, .hud, .zoompct,
   .banner, .toast-info, .toast-error { display: none !important; }
   .viewer-shell, .viewer-body { display: block !important; height: auto !important; }
   .canvas-wrap { height: auto !important; }
@@ -973,11 +922,6 @@ button.primary:active:not(:disabled) { transform: translateY(1px); }
   .viewer-toolbar .vt-search { margin-left: auto; }
   /* on a very short screen (phone on its side) the whole body scrolls, so nothing is squeezed to nothing */
   .viewer-body { flex-direction: column; overflow-x: hidden; overflow-y: auto; }
-  .toolrail { width: 100%; flex: none; flex-direction: row; gap: 0; padding: 4px 6px; overflow-x: auto; overflow-y: hidden;
-    border-right: 0; border-bottom: 1px solid var(--rule); }
-  .toolrail .rail-group { flex-direction: row; padding: 0 4px; border-bottom: 0; border-right: 1px solid var(--rule); }
-  .toolrail .rail-group:last-child { border-right: 0; }
-  .toolrail .rail-btn::after { display: none; }
   .canvas-wrap { flex: 1 0 50vh; flex-basis: 50dvh; width: 100%; }
   .side { width: 100%; height: auto; flex: 0 1 34vh; min-height: 120px; overflow-y: auto; border-left: none; border-top: 1px solid var(--rule); }
   .side-open { top: 56px; }

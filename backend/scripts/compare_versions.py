@@ -12,7 +12,6 @@ Usage (from the repo, Git Bash or PowerShell):
 
 Defaults: current = the backend folder this script lives in; baselines = backend folders of worktrees
 `baseline-cd42f47` and `baseline-4f4efcb` placed next to the current worktree folder's parent.
-JWT_SECRET is set to a random value when it is not in the environment.
 """
 from __future__ import annotations
 
@@ -21,7 +20,6 @@ import inspect
 import json
 import os
 import re
-import secrets
 import subprocess
 import sys
 import tempfile
@@ -61,7 +59,6 @@ def collapse(text: str) -> str:
 # ---------------------------------------------------------------- worker: runs inside one checkout's interpreter
 
 def worker(backend: str, pdf: str, out: str) -> None:
-    os.environ.setdefault("JWT_SECRET", secrets.token_hex(32))
     sys.path.insert(0, backend)
     import fitz
     from PIL import Image
@@ -223,7 +220,6 @@ def main() -> None:
 
     versions = [("current", args.current), ("cd42f47", args.baseline_cd42f47), ("4f4efcb", args.baseline_4f4efcb)]
     env = dict(os.environ)
-    env.setdefault("JWT_SECRET", secrets.token_hex(32))
     workdir = tempfile.mkdtemp(prefix="compare_versions_")
     report: dict = {}
     totals = {label: Counter() for label, _ in versions}

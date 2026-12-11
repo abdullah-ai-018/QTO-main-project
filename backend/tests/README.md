@@ -87,5 +87,4 @@ evaluate the live Jev, Gemini and Claude results.
 | `integration/training_data.py` | Review labels and the training export |
 | `integration/stuck_jobs.py` | Jobs a dead worker left running or queued are failed and can run again; failed AI jobs never re-run |
 | `integration/ai_costs.py` | Daily AI budget (402), no repeat of a job in progress (409), cost report; makes no AI calls |
-| `integration/session_cookie.py` | Browser login in an HttpOnly cookie: set, used, refused from other sites, cleared on logout |
 | `integration/revisions.py` | Upload a revised plan, compare it with the old sheet, flag affected takeoff |

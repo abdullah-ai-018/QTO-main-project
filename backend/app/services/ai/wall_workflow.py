@@ -17,7 +17,12 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.models import AiRun, PlanFile, Project, Sheet, User, WallInstance, WallPage, WallTypeColor
 from app.services.ai import llm
-from app.services.ai.local_page_kind import WALL_TABLE, demote_non_wall_sheet, require_printed_scale
+from app.services.ai.local_page_kind import (
+    WALL_TABLE,
+    demote_non_wall_sheet,
+    demote_other_trade_sheet,
+    require_printed_scale,
+)
 from app.services.ai.pricing import estimate_cost
 from app.services.ai.wall_pipeline_providers import same_detection_box, tag_key
 from app.services.documents import ocr_fallback
@@ -396,14 +401,40 @@ def _ocr_pass(db: Session, run: AiRun, document: fitz.Document, planned: list[tu
     (and on the page), and the analysis goes on without its text. Every page the pass considers gets its OCR state
     (`WallPage.ocr`): read, read from cache, skipped, timed out or could not read. The run's own status is never touched."""
     wanted, states = [], {}
+    pages = {sheet.id: page for sheet, page in planned}
+    completed = 0
     try:
         wanted = ocr_fallback.pages_needing_ocr(planned, document, after_classification=after_classification)
         if not wanted:
             return
         _stage(db, run, "ocr", progress={"completed": 0, "total": len(wanted)})
-        outcome = ocr_fallback.read_pages(wanted, budget)
+
+        def heartbeat(sheet: Sheet, state: dict) -> None:
+            """Runs right after each page (even inside this one strictly-serial batch) gets its OCR state.
+
+            Without this, `run.updated_at` only moved before and after the whole OCR batch, so a run reading 25 slow
+            pages sat "unchanged" for tens of minutes and `clear_stuck` (app/routers/ai.py) wrongly marked a job that
+            was actively working as failed. Saving progress after each page keeps `updated_at` moving in step with the
+            real work. It also writes the page's freshly read (or cached) OCR text into the saved document context
+            right away, instead of leaving `document-context` reporting "needs_ocr" for a page already read."""
+            nonlocal completed
+            completed += 1
+            pages[sheet.id].ocr = state
+            if state.get("status") in (ocr_fallback.READ, ocr_fallback.CACHED):
+                try:
+                    from app.services.documents.pdf_processing import refresh_page_after_ocr
+
+                    words = ocr_fallback.sheet_ocr(sheet.image_path, run=False)
+                    refresh_page_after_ocr(db, sheet, words)
+                except SoftTimeLimitExceeded:
+                    raise
+                except Exception:  # noqa: BLE001 - the page's OCR state is already saved; a context hiccup is not fatal
+                    log.exception("Could not refresh the document context of sheet %s after OCR", sheet.id)
+                    db.rollback()
+            _stage(db, run, "ocr", progress={"completed": completed, "total": len(wanted)})
+
+        outcome = ocr_fallback.read_pages(wanted, budget, on_page=heartbeat)
         states = outcome.states
-        pages = {sheet.id: page for sheet, page in planned}
         for sheet in wanted:
             if sheet.id in outcome.read and ocr_fallback.fill_identity(
                     sheet, ocr_fallback.sheet_ocr(sheet.image_path, run=False)):
@@ -528,6 +559,7 @@ def _catalog_job(run: AiRun, db: Session) -> None:
                 outcome, usage = answer
                 outcome = require_printed_scale(outcome, lines_of[sheet.id])  # no printed scale: not a floor plan
                 outcome = demote_non_wall_sheet(outcome, sheet.title)  # an egress sheet or a details sheet is not one either
+                outcome = demote_other_trade_sheet(outcome, sheet.number)  # an E/FA/M/P/S sheet is not one either
                 page.classification = {**outcome, "model": usage.get("model"), "processed_at": now().isoformat()}
                 if outcome["kind"] == FLOOR_PLAN:
                     db.refresh(sheet, with_for_update=True)

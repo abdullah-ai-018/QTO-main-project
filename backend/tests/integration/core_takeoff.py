@@ -54,12 +54,7 @@ def check(cond, msg):
         raise SystemExit(1)
 
 
-email = f"test{uuid.uuid4().hex[:6]}@example.com"
-s, r = call("POST", "/auth/register", {"email": email, "password": "testpass123", "name": "T", "company": "Test Co"})
-check(s == 201, f"register {s}")
-tok = r["token"]
-s, _ = call("GET", "/projects", token=None)
-check(s == 401, "unauthenticated request blocked")
+tok = ""  # there is no login: the server ignores the token
 
 s, p = call("POST", "/projects", {"name": "Test Office"}, tok)
 check(s == 201, "create project")
@@ -149,15 +144,6 @@ conn.endheaders()
 conn.send(b"x" * 1024)
 resp = conn.getresponse()
 check(resp.status == 413 and b"larger than" in resp.read(), "400 MB upload refused before reading it")
-
-# Another company cannot see this project
-s, r2 = call("POST", "/auth/register", {"email": "o" + email, "password": "testpass123", "company": "Other"})
-s, _ = call("GET", f"/projects/{pid}", token=r2["token"])
-check(s == 404, "other company blocked from project")
-s, _ = call("GET", f"/sheets/{sh['id']}/image", token=r2["token"])
-check(s == 404, "other company blocked from sheet image")
-s, _ = call("GET", f"/projects/{pid}/export.pdf", token=r2["token"])
-check(s == 404, "other company blocked from marked-up PDF")
 
 s, _ = call("DELETE", f"/projects/{pid}", token=tok)
 check(s == 204, "delete project")

@@ -25,7 +25,7 @@ export const FALLBACK_START: AssistantStart = {
 
 export const UNAVAILABLE_ANSWER = UNAVAILABLE_TEXT();
 
-export type FailureKind = "offline" | "timeout" | "network" | "session" | "busy" | "server" | "unknown";
+export type FailureKind = "offline" | "timeout" | "network" | "busy" | "server" | "unknown";
 
 export const REPLY_TIMEOUT_MS = 90_000;
 
@@ -33,7 +33,6 @@ const FAILURE_TEXT: Record<FailureKind, string> = {
   offline: "You appear to be offline. Please check your internet connection, then try again.",
   timeout: "This is taking longer than expected, so I stopped waiting. Your connection may be slow. Please try again.",
   network: "I can't reach the QTO server. Your connection may be weak, or the server may be restarting. Please try again.",
-  session: "Your session has expired. Please sign in again to keep chatting.",
   busy: "I'm receiving too many requests right now. Please wait a few seconds and try again.",
   server: "Something went wrong on our side while preparing the answer. Please try again in a moment.",
   unknown: UNAVAILABLE_TEXT(),
@@ -48,7 +47,7 @@ export function describeFailure(error: unknown): { kind: FailureKind; message: s
   let kind: FailureKind = "unknown";
   if (typeof navigator !== "undefined" && navigator.onLine === false) kind = "offline";
   else if (error instanceof ApiError) {
-    kind = error.status === 401 ? "session" : error.status === 429 ? "busy" : error.status >= 500 ? "server" : "unknown";
+    kind = error.status === 429 ? "busy" : error.status >= 500 ? "server" : "unknown";
   } else if (error instanceof Error && error.name === "TimeoutError") kind = "timeout";
   else if (error instanceof TypeError) kind = "network";
   return { kind, message: FAILURE_TEXT[kind] };

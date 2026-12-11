@@ -16,7 +16,6 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-os.environ.setdefault("JWT_SECRET", "check-page-rules-offline-run-0123456789abcdef")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import fitz  # noqa: E402

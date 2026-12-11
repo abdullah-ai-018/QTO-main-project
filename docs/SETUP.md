@@ -8,11 +8,7 @@
 
 ## First start
 
-1. Copy `.env.example` to `.env` and set a secret of at least 32 characters:
-   ```powershell
-   python -c "import secrets; print(secrets.token_urlsafe(48))"
-   ```
-   Put it in `JWT_SECRET`.
+1. Copy `.env.example` to `.env`.
 2. Add the keys you have to `.env`:
 
    | Key | Used for |
@@ -27,7 +23,7 @@
    ```powershell
    docker compose up -d --build
    ```
-4. Open http://localhost:3000/login. The API is on http://localhost:8000 (interactive docs at `/docs`).
+4. Open http://localhost:3000. It opens on the Projects page, where you upload the plan set. The API is on http://localhost:8000 (interactive docs at `/docs`).
 
 The database tables are created, and new columns added, when the backend starts (`core/migrate.py`).
 
@@ -47,14 +43,11 @@ The backend and frontend folders are mounted into their containers, so edits to 
 The workers do not reload: restart them after a backend change (`docker compose restart worker indexer backend`).
 Uploaded files live in the `storage` Docker volume (`/data/storage`).
 
-## Logins
+## No login
 
-- Create an account on the login page ("Create an account"). One account is one company; the first person is the
-  owner.
-- An owner can add up to three people to a project (an email and a password the owner chooses). Those people log in
-  with them and see only that project.
-- "Forgot password?" sends a link by email. Set the `SMTP_*` and `APP_URL` settings for real email; without
-  `SMTP_HOST` the link is written to the backend log (`docker compose logs backend`).
+The app has no login, register or password pages. Every request runs as one account, `demo@example.com`
+(`APP_USER_EMAIL` in `.env`), which the backend creates the first time it is needed, so a fresh database works at once.
+Addresses such as `/login` lead to the Projects page. Run it only on a machine or network you trust.
 
 ## Starting from nothing
 
@@ -103,7 +96,6 @@ Container commands lose `pip install` after a container is recreated, so install
 |---|---|
 | A changed `.env` value has no effect | `docker compose up -d --force-recreate backend worker indexer` (`restart` does not re-read `.env`) |
 | Analysis does not start after a code change | Restart the worker |
-| The login page or a stylesheet looks old | Hard refresh (Ctrl+Shift+R) or an incognito window |
+| A page or a stylesheet looks old | Hard refresh (Ctrl+Shift+R) or an incognito window |
 | "This PDF is password protected" / "could not be read" | The upload was refused on purpose; remove the password or re-export the PDF |
 | The plan canvas stays empty | Reload; the sheet may belong to a replaced upload (see [PIPELINE.md](PIPELINE.md)) |
-| No reset email | Without `SMTP_HOST` the link is in `docker compose logs backend` |

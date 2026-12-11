@@ -44,8 +44,8 @@ def call(method, path, body=None, token=None, form=None, raw=False):
 
 
 seed()
-_, tok = call("POST", "/auth/login", {"email": "demo@example.com", "password": "demo12345"})
-tok = tok["token"]
+# There is no login: the server ignores the token, so it is empty.
+tok = ""
 db = SessionLocal()
 user = db.query(User).filter(User.email == "demo@example.com").first()
 proj = db.query(Project).filter(Project.org_id == user.org_id).order_by(Project.created_at.desc()).first()
@@ -93,7 +93,4 @@ check(res["changed_pct"] < 5, f"a real revision changes little of the linework (
 # which the compare page shows as a "different drawings" warning.
 s, other = call("GET", f"/sheets/{old['id']}/compare/{sheets[2]['id']}", token=tok)
 check(s == 200 and other["changed_pct"] > 50, f"floor plan vs legend sheet: mostly different ({other['changed_pct']}%)")
-s, r2 = call("POST", "/auth/register", {"email": f"r{uuid.uuid4().hex[:8]}@example.com", "password": "testpass123", "company": "Other"})
-s, _ = call("GET", f"/sheets/{old['id']}/compare/{new['id']}", token=r2["token"])
-check(s == 404, "other company cannot compare")
 print("ALL REVISION TESTS PASSED")

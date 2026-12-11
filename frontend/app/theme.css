@@ -7,7 +7,6 @@
 .theme-toggle { width: 30px; height: 30px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 7px;
   background: transparent; color: #d5e3ef; cursor: pointer; flex: none; }
 .theme-toggle:hover { background: rgba(255, 255, 255, .16); color: #fff; }
-.auth-theme { position: absolute; top: 24px; right: 24px; z-index: 5; color: #fff; background: rgba(255, 255, 255, .12); }
 .vt-theme { color: #fff; }
 
 /* ---------------------------------------------------------------- loading screen
@@ -174,12 +173,6 @@
 
 /* Login page: black with a yellow drawing grid. */
 :root[data-theme="dark"] .auth { background: #000; color: #e8e8e4; }
-:root[data-theme="dark"] .auth-bg { filter: grayscale(1) brightness(.35); }
-:root[data-theme="dark"] .auth-lines .au-solid { stroke: #d4a017; }
-:root[data-theme="dark"] .auth-art .lede h2 em, :root[data-theme="dark"] .auth-chip b { color: #f2c230; }
-:root[data-theme="dark"] .auth-device { background: rgba(10, 10, 10, .85); }
-:root[data-theme="dark"] .auth-form form { color: var(--ink); border: 1px solid #2c2c2c; }
-:root[data-theme="dark"] .auth-form form h1, :root[data-theme="dark"] .auth-form form h2 { color: #fff; }
 :root[data-theme="dark"] .hp-step h3 { color: #f4f4f2; }
 :root[data-theme="dark"] .canvas-wrap { background: #1a1a1a; }
 

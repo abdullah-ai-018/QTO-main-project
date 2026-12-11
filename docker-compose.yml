@@ -55,8 +55,6 @@ services:
       <<: *context-env
     volumes:
       - ./backend:/app  # code, tests, scripts, pytest.ini (hot reload)
-      - ./data/plansets:/app/data/plansets:ro  # client plan sets (git-ignored)
-      - ./data/benchmark:/app/data/benchmark     # benchmark output (git-ignored)
       - storage:/data/storage
       - ocr_models:/root/.paddlex
     ports:

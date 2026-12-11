@@ -11,27 +11,6 @@ class ORM(BaseModel):
 
 
 # ---------- auth ----------
-class RegisterIn(BaseModel):
-    email: EmailStr
-    password: str = Field(min_length=8, max_length=128)
-    name: str = ""
-    company: str = Field(min_length=1, max_length=200)
-
-
-class ForgotIn(BaseModel):
-    email: EmailStr
-
-
-class ResetIn(BaseModel):
-    token: str = Field(min_length=10, max_length=200)
-    password: str = Field(min_length=8, max_length=128)
-
-
-class LoginIn(BaseModel):
-    email: EmailStr
-    password: str
-
-
 class UserOut(ORM):
     id: str
     org_id: str
@@ -40,34 +19,12 @@ class UserOut(ORM):
     role: str
 
 
-class TokenOut(BaseModel):
-    token: str
-    user: UserOut
-
-
 # ---------- projects ----------
-MAX_PROJECT_MEMBERS = 3
-
-
-class MemberIn(BaseModel):
-    """A person added to a project: the creator chooses their email and password and shares them."""
-    email: EmailStr
-    password: str = Field(min_length=8, max_length=128)
-    name: str = Field(default="", max_length=200)
-
-
-class MemberOut(ORM):
-    id: str
-    email: str
-    name: str
-
-
 class ProjectIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     client: str = ""
     address: str = ""
     bid_due_date: date | None = None
-    members: list[MemberIn] = Field(default_factory=list, max_length=MAX_PROJECT_MEMBERS)
 
 
 class ProjectPatch(BaseModel):

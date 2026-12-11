@@ -1,0 +1,35 @@
+/* The calculators of the viewer: a list beside the rail and any number of movable windows. */
+:root[data-theme] .viewer-shell .calc-panel { position: absolute; left: 56px; bottom: 8px; z-index: 80; width: 300px; max-height: calc(100% - 24px); display: flex; flex-direction: column; gap: 8px;
+  padding: 10px; background: #14141a; border: 1px solid rgba(255,255,255,.12); border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.5); color: #e4e4e7; }
+.calc-panel > header, .calc-win > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.calc-panel button, .calc-win button { cursor: pointer; }
+.calc-panel > header button, .calc-win > header button { background: none; border: 0; color: #a1a1aa; padding: 4px; border-radius: 6px; }
+.calc-panel > header button:hover, .calc-win > header button:hover { color: #fff; background: rgba(255,255,255,.08); }
+.calc-quick { display: grid; gap: 4px; }
+.calc-quick input, .calc-search input, .calc-grid input { width: 100%; height: 30px; padding: 0 8px; background: #0c0c10; border: 1px solid rgba(255,255,255,.14); border-radius: 6px; color: #fff; font-size: 12.5px; }
+.calc-quick input:focus, .calc-search input:focus, .calc-grid input:focus { outline: none; border-color: #fce011; }
+.calc-quick output { min-height: 22px; padding: 2px 8px; font-weight: 700; color: #fce011; font-size: 13px; }
+.calc-search { display: flex; align-items: center; gap: 6px; color: #a1a1aa; }
+.calc-list { overflow-y: auto; overflow-x: hidden; min-height: 0; display: grid; gap: 4px; }
+.calc-gh { display: flex; justify-content: space-between; width: 100%; padding: 6px 4px; background: none; border: 0; border-bottom: 1px solid rgba(255,255,255,.08); color: #fce011; font-size: 11px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.calc-gh em { font-style: normal; color: #71717a; }
+.calc-row { display: block; width: 100%; text-align: left; padding: 6px 10px; background: none; border: 0; border-radius: 6px; color: #e4e4e7; font-size: 12.5px; }
+.calc-row:hover { background: rgba(255,255,255,.07); }
+.calc-row.on { background: rgba(252,224,17,.12); color: #fce011; }
+.calc-rules { margin: 4px 0 0; padding: 0 4px 0 22px; font-size: 12px; line-height: 1.45; color: #d4d4d8; display: grid; gap: 5px; }
+.calc-foot, .calc-note { margin: 0; font-size: 11.5px; line-height: 1.45; color: #a1a1aa; }
+.calc-win { position: fixed; z-index: 78; width: 380px; max-height: 78vh; display: flex; flex-direction: column; background: #14141a; border: 1px solid rgba(255,255,255,.14); border-radius: 10px;
+  box-shadow: 0 14px 38px rgba(0,0,0,.55); color: #e4e4e7; }
+.calc-win.front { z-index: 79; border-color: rgba(252,224,17,.45); }
+.calc-win > header { padding: 8px 10px; border-bottom: 1px solid rgba(255,255,255,.1); cursor: move; user-select: none; touch-action: none; }
+.calc-body { padding: 10px; display: grid; gap: 10px; overflow-y: auto; }
+.calc-formula { margin: 0; padding: 8px 10px; background: #0c0c10; border-radius: 6px; font-size: 12px; line-height: 1.5; color: #d4d4d8; }
+.calc-formula b { color: #fce011; margin-right: 6px; }
+.calc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.calc-grid label { display: grid; gap: 3px; font-size: 11.5px; color: #a1a1aa; }
+.calc-grid label.bad input { border-color: #ef4444; }
+.calc-out { display: grid; gap: 4px; padding-top: 8px; border-top: 1px solid rgba(255,255,255,.1); }
+.calc-out > div { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; }
+.calc-out > div span { color: #a1a1aa; }
+.calc-out > div.strong { padding: 6px 8px; background: rgba(252,224,17,.1); border-radius: 6px; }
+.calc-out > div.strong b { color: #fce011; font-size: 14px; }

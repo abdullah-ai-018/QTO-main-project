@@ -1,0 +1,56 @@
+/* Flat screens: the projects list and a project page. One solid background, solid cards, no glass, no blur, no gradients,
+   no moving or entrance animation. The theme colours (dark with yellow) are unchanged. */
+:root { --flat-bg: #0b0b0d; --flat-card: #141417; --flat-line: #2a2a30; --flat-yellow: #fce011; }
+
+/* backgrounds */
+.dx, .dx .dx-bg, .shell.night, .pj-scene { background: var(--flat-bg) !important; }
+.dx .dx-bg, .pj-scene { background-image: none !important; }
+.shell::before, .shell::after { display: none !important; content: none !important; }
+
+/* cards, panels, popups: solid, bordered, no shadow, no blur */
+.dx .dx-glass, .dx .dx-side.dx-glass, .dx .dx-sheet, .dx .dx-add, .dx .dx-sync, .dx .dx-modal .dx-sheet,
+.shell.night .panel, .shell.night .pj-card, .shell.night .pj-stat, .shell.night .empty, .shell.night .search,
+.shell.night .seg, .shell.night .card, .shell.night .tp, .shell.night .po, .shell.night .cl-glass,
+.shell.night .sheet-card, .shell.night .topbar {
+  background: var(--flat-card) !important; background-image: none !important; border: 1px solid var(--flat-line) !important;
+  box-shadow: none !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+}
+.dx .dx-glass::before, .dx .dx-glass::after, .cl-glass::before, .cl-glass::after { display: none !important; }
+.dx .dx-modal, .shell.night .po-backdrop { background: rgba(0, 0, 0, .6) !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+.shell.night .topbar { border-width: 0 0 1px 0 !important; border-radius: 0 !important; }
+
+/* no motion on the page itself; the upload dialog and the processing popup keep their own progress animation */
+.dx > :not(.dx-modal), .dx > :not(.dx-modal) *, .dx > :not(.dx-modal) *::before, .dx > :not(.dx-modal) *::after,
+.shell.night .pj-card, .shell.night .sheet-card, .shell.night .sheet-card img, .shell.night .topbar, .shell.night .topbar * {
+  animation: none !important; transition: none !important;
+}
+.dx button.dx-add:hover, .dx button.dx-add.over, .shell.night .pj-card:hover, .shell.night .sheet-card:hover { transform: none !important; }
+.dx .dx-add-plus, .dx button.dx-add:hover .dx-add-plus { transform: none !important; box-shadow: none !important; }
+.dx .dx-add-art .up-card { box-shadow: none !important; }
+
+/* page 1 layout: header bar on top, panel on the left, one centred card */
+.dx-top { display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 4px 0 56px; border-bottom: 1px solid var(--flat-line); margin: -4px -4px 14px; }
+.dx-top h1 { margin: 0; font-size: 17px; font-weight: 700; color: #f6f6f7; }
+.dx-top-gap { flex: 1; }
+.dx-bell { position: relative; display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid var(--flat-line); border-radius: 50%; color: #c8c8d0; }
+.dx-bell em { position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--flat-yellow); color: #0b0b0d; font: 800 10px/16px inherit; text-align: center; font-style: normal; }
+.dx-top-avatar { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: var(--flat-yellow); color: #0b0b0d; font-weight: 800; font-size: 13px; }
+@media (min-width: 981px) { .dx-top { padding-left: 4px; } }
+.dx .dx-add { min-height: 340px !important; border-radius: 14px !important; }
+.dx button.dx-add::after { border-radius: 10px !important; border-color: var(--flat-line) !important; }
+
+/* ---- no glass and no glow anywhere on the project page, the plan viewer or the home screens ---- */
+:root[data-theme] .viewer-shell { --glass: #141417; --glass-line: #2a2a30; }
+.shell.night, .viewer-shell, .dx { --shadow-pop: 0 6px 18px rgba(0, 0, 0, .5); }
+.shell.night *, .viewer-shell *, .dx * { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+.shell.night button, .viewer-shell button, .dx button,
+.shell.night .primary, .viewer-shell .primary, .dx .ph-btn, .dx .dx-btn, .viewer-shell .tp-actions button {
+  box-shadow: none !important; text-shadow: none !important; filter: none !important;
+}
+.shell.night button:hover, .viewer-shell button:hover, .dx button:hover { box-shadow: none !important; transform: none !important; }
+.shell.night .sheet-card:hover, .viewer-shell .gallery-grid a:hover { box-shadow: none !important; transform: none !important; }
+.shell.night .pj-page .wanted, .shell.night .primary.wanted { animation: none !important; box-shadow: none !important; }
+.viewer-shell .stage > .gallery, .viewer-shell .qd, .viewer-shell .mark-card, .viewer-shell .tp, .viewer-shell .wp {
+  background: #141417 !important; background-image: none !important; box-shadow: var(--shadow-pop) !important;
+}
+.dx .ph-card:hover, .dx .ph-btn:hover { box-shadow: none !important; }

@@ -1,0 +1,9 @@
+/* The brand mark, the same on the home, project and viewer screens. */
+.cl-brand { display: flex; align-items: center; gap: 10px; flex: none; text-decoration: none; color: #fff; white-space: nowrap; }
+.cl-brand:hover { text-decoration: none; }
+.cl-brand-mark { width: 32px; height: 32px; padding: 4px; border-radius: 9px; background: #fce011; object-fit: contain; }
+.cl-brand-name { display: flex; flex-direction: column; line-height: 1.1; }
+.cl-brand-name b { font-size: 15px; font-weight: 800; letter-spacing: .02em; color: #fff; }
+.cl-brand-name em { font-style: normal; color: #fce011; }
+.cl-brand-name small { margin-top: 2px; font-size: 11px; font-weight: 500; color: #a1a1aa; }
+@media (max-width: 760px) { .cl-brand-name small { display: none; } }

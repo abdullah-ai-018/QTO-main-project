@@ -533,10 +533,9 @@ export interface WallBuild {
   framing: { include: boolean; spacing_in: number };
 }
 
-/** The materials this project's wall types print (offered first), then the standard boards. */
+/** The materials this project's wall types print: the only ones the materials popup offers. */
 export interface MaterialOptions {
   boards: string[];
-  standard_boards: string[];
   studs: string[];
   layers: number[];
 }

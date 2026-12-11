@@ -61,6 +61,23 @@ const PATHS: Record<string, string> = {
   calc: "M6 3h12v18H6zM9 7h6M9 11h6M9 15h2M13 15h2",
   page: "M7 3h7l5 5v13H7zM14 3v5h5",
   tools: "M14 6a4 4 0 005 5l-9 9-3-3 9-9a4 4 0 01-2-2z",
+  bell: "M6 16V11a6 6 0 0112 0v5l2 2H4zM10 20a2 2 0 004 0",
+  angle: "M4 19h16M4 19L15 6M9 19a5 5 0 00-1.5-3.6",
+  perimeter: "M5 5h4M13 5h6v4M19 13v6h-4M11 19H5v-4M5 11V5",
+  grid: "M4 4h16v16H4zM4 9.33h16M4 14.67h16M9.33 4v16M14.67 4v16",
+  magnet: "M6 4v8a6 6 0 0012 0V4h-4v8a2 2 0 01-4 0V4zM6 8h4M14 8h4",
+  osnap: "M8 8h8v8H8zM12 3v3M12 18v3M3 12h3M18 12h3",
+  sparkle: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 16l.7 1.8 1.8.7-1.8.7L19 21l-.7-1.8-1.8-.7 1.8-.7z",
+  expand: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
+  annotate: "M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4",
+  home: "M4 11l8-7 8 7v9h-5v-6H9v6H4z",
+  eyeoff: "M3 3l18 18M10.6 6.1A9.8 9.8 0 0112 6c5 0 8.5 4 9.5 6-.5 1-1.5 2.4-3 3.6M6.5 7.6C4.6 8.8 3.2 10.6 2.5 12c1 2 4.5 6 9.5 6 1.6 0 3-.4 4.2-1M9.9 9.9a3 3 0 004.2 4.2",
+  lock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3",
+  unlock: "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 016.8-1.2",
+  filter: "M4 5h16l-6 7.5V19l-4-2v-4.5z",
+  palette: "M12 3a9 9 0 000 18c1.1 0 1.5-.8 1.5-1.5 0-1.2-1-1.5-1-2.5s.7-1.5 1.7-1.5H17a4 4 0 004-4c0-4.7-4-8.5-9-8.5zM7.5 11.5h.01M10 7.5h.01M15 7.5h.01",
+  refresh: "M20 11a8 8 0 00-14.5-4M4 4v4h4M4 13a8 8 0 0014.5 4M20 20v-4h-4",
+  ruler: "M3 17L17 3l4 4L7 21zM7 13l2 2M10 10l2 2M13 7l2 2",
 };
 
 export type IconName = keyof typeof PATHS;

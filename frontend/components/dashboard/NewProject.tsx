@@ -18,11 +18,10 @@ interface Props {
 
 const isPdf = (f: File) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf");
 
-/** Two steps in one glass card: the project's details (and people), then its plan PDFs. */
+/** Two steps in one glass card: the project's details, then its plan PDFs. */
 export default function NewProject({ initialFiles = [], onClose, onOpen }: Props) {
   const [project, setProject] = useState<Project | null>(null);
   const [form, setForm] = useState({ name: "", client: "", address: "", bid_due_date: "" });
-  const [team, setTeam] = useState<{ email: string; password: string }[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -91,8 +90,7 @@ export default function NewProject({ initialFiles = [], onClose, onOpen }: Props
     setError("");
     setBusy(true);
     try {
-      const members = team.filter((m) => m.email.trim() || m.password);
-      const made = await api<Project>("/projects", { body: { ...form, bid_due_date: form.bid_due_date || null, members } });
+      const made = await api<Project>("/projects", { body: { ...form, bid_due_date: form.bid_due_date || null } });
       setProject(made);
       if (initialFiles.length) addFiles(initialFiles, made);
     } catch (err) {
@@ -121,24 +119,6 @@ export default function NewProject({ initialFiles = [], onClose, onOpen }: Props
               <label>Bid due<input type="date" value={form.bid_due_date} onChange={set("bid_due_date")} /></label>
               <label className="wide">Site address<input value={form.address} onChange={set("address")} /></label>
             </div>
-            <div className="dx-team">
-              <b>People on this project</b>
-              <p>Optional, up to 3. Choose an email and a password for each person and share them. They log in with these and see only this project.</p>
-              {team.map((m, i) => (
-                <div key={i} className="dx-person">
-                  <input type="email" value={m.email} autoComplete="off" placeholder="Email" aria-label="Email"
-                    onChange={(e) => setTeam(team.map((x, j) => (j === i ? { ...x, email: e.target.value } : x)))} />
-                  <input type="text" minLength={8} value={m.password} autoComplete="off" placeholder="Password, at least 8 characters" aria-label="Password"
-                    onChange={(e) => setTeam(team.map((x, j) => (j === i ? { ...x, password: e.target.value } : x)))} />
-                  <button type="button" className="dx-x" onClick={() => setTeam(team.filter((_, j) => j !== i))} aria-label="Remove this person">×</button>
-                </div>
-              ))}
-              {team.length < 3 && (
-                <button type="button" className="dx-btn quiet" onClick={() => setTeam([...team, { email: "", password: "" }])}>
-                  <DashIcon name="plus" size={14} /> Add a person
-                </button>
-              )}
-            </div>
             {initialFiles.length > 0 && <p className="dx-ready">Ready to upload: {initialFiles.map((f) => f.name).join(", ")}</p>}
             {error && <div className="dx-error" role="alert">{error}</div>}
             <footer>
@@ -153,7 +133,18 @@ export default function NewProject({ initialFiles = [], onClose, onOpen }: Props
             {state !== "done" && <p className="dx-vector">Vector PDFs only</p>}
             {queue.length > 1 && state !== "done" && <p className="dx-ready">File {index + 1} of {queue.length}</p>}
             {uploaded.length > 0 && (
-              <ul className="dx-uploaded">{uploaded.map((n, i) => <li key={`${n}-${i}`}>✓ {n}</li>)}</ul>
+              <div className="dx-files-grid" aria-label="Uploaded and organized">
+                {uploaded.map((n, i) => (
+                  <div className="dx-file-tile" key={`${n}-${i}`} title={n}>
+                    <div className="dx-file-thumb">
+                      <i /><i /><i />
+                      <b>PDF</b>
+                      <span className="dx-file-check" aria-hidden="true" />
+                    </div>
+                    <small>{n}</small>
+                  </div>
+                ))}
+              </div>
             )}
             {error && <div className="dx-error" role="alert">{error}</div>}
             {/* a new upload starts the checklist again */}

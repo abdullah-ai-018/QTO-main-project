@@ -18,7 +18,7 @@ export default function PlanGallery({ sheets, currentId, projectId, onClose }: {
   useEffect(() => {
     const away = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
-      if (!box.current?.contains(target) && !target?.closest?.(".toolrail, .zoombar, .mb")) onClose();
+      if (!box.current?.contains(target) && !target?.closest?.(".vb, .mb")) onClose();
     };
     window.addEventListener("pointerdown", away);
     return () => window.removeEventListener("pointerdown", away);

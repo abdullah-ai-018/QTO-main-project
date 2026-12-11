@@ -26,7 +26,7 @@ def call(method, path, body=None, token=None):
 
 
 seed()
-_, login = call("POST", "/auth/login", {"email": "demo@example.com", "password": "demo12345"})
+login = {"token": ""}  # there is no login: the server ignores the token
 with SessionLocal() as db:
     user = db.query(User).filter(User.email == "demo@example.com").first()
     project = db.query(Project).filter(Project.org_id == user.org_id).order_by(Project.created_at.desc()).first()

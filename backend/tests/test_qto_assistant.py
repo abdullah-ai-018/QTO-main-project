@@ -275,11 +275,6 @@ def signed_in(api):
     return api.client
 
 
-def test_the_assistant_endpoints_require_a_signed_in_user(api):
-    assert api.client.get("/projects/project-a/assistant/start").status_code == 401
-    assert api.client.post("/projects/project-a/assistant/chat", json={"message": "hi"}).status_code == 401
-
-
 def test_another_organizations_project_is_not_found(api):
     client = signed_in(api)
     assert client.get("/projects/project-b/assistant/start").status_code == 404

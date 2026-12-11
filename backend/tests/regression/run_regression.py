@@ -36,7 +36,6 @@ SCALE_RE = re.compile(r"\bSCALE\b|\d+\s*/\s*\d+\s*\"?\s*=\s*\d|\b1\s*:\s*\d{2,4}
 # string overrides any value in .env.
 for _key in ("TYPESAFE_API_KEY", "GEMINI_API_KEY", "ANTHROPIC_API_KEY", "DEEPSEEK_API_KEY", "KREO_API_KEY"):
     os.environ[_key] = ""
-os.environ.setdefault("JWT_SECRET", "regression-offline-run-0123456789abcdef0123456789")
 sys.path.insert(0, str(BACKEND))
 
 

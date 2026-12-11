@@ -18,6 +18,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.datavalidation import DataValidation
 
+from app.services.units import feet_inches
 from app.services.takeoff.materials import build_of, item_height_is_set, item_parts, second_face, summarize
 
 LOGO = Path(__file__).resolve().parents[2] / "assets" / "contractorslist-logo.png"
@@ -61,9 +62,6 @@ def item_quantity(item, ids: set):
 # ---------------------------------------------------------------- the report both exports print
 
 
-def feet_inches(feet: float) -> str:
-    whole, inches = divmod(round(feet * 12), 12)
-    return f"{whole}'-{inches}\""
 
 
 def _height_text(wall, floor_heights: dict, condition) -> str:

@@ -617,13 +617,13 @@ def test_what_the_estimator_chose_is_never_refreshed():
     assert unchanged.drywall_proof == {"source": "wall legend"}  # nothing changed, nothing rewritten
 
 
-def test_the_material_popup_is_offered_the_boards_and_studs_this_pdf_prints_first(api):
+def test_the_material_popup_is_offered_only_the_boards_and_studs_this_pdf_prints(api):
     client, _ = api
     body = client.get("/projects/p/material-options").json()
     assert body["boards"] == ['5/8" Type X GWB']                 # the catalog's own board, first
     assert body["studs"] == ['3 5/8" metal studs']
     assert body["layers"] == [2]
-    assert '5/8" Type X GWB' not in body["standard_boards"] and '5/8" GWB' in body["standard_boards"]
+    assert "standard_boards" not in body                          # no built-in list: only what this PDF prints
     assert client.get("/projects/nope/material-options").status_code == 404
 
 
@@ -657,3 +657,29 @@ def test_a_legend_read_later_fills_a_wall_type_that_has_no_description():
                            name="A1", layers=1, sides=2, include_framing=True, is_drywall=True)
     wall_runs.refresh_from_legend(kept, {"tag": "A1", "other_definitions": [{"sheet_id": "s2"}]}, TWO_LAYER)
     assert kept.notes == "OLD"
+
+
+# ---------------------------------------------------------------- what an estimator would decide when the legend is silent
+
+def test_cement_board_is_bought_in_its_own_sheet_and_is_not_taped():
+    from types import SimpleNamespace
+    from app.services.takeoff.materials import _NOT_TAPED, sheet_groups
+    c = SimpleNamespace(board_width_ft=4.0, board_length_ft=12.0)
+    detail = [{"side": "Side A", "material": "5/8\" cement board", "layers": 1, "sqft": 135.0},
+              {"side": "Side B", "material": "5/8\" Type X GWB", "layers": 1, "sqft": 96.0}]
+    groups = {g["size"]: g["sqft"] for g in sheet_groups(c, detail, {})}
+    assert groups == {"3x5": 135.0, "4x12": 96.0}
+    assert _NOT_TAPED.search("5/8\" cement board") and not _NOT_TAPED.search("5/8\" Type X GWB")
+
+
+def test_a_sure_decision_stands_in_for_sides_the_legend_does_not_print():
+    from types import SimpleNamespace
+    from app.services.takeoff.materials import build_of
+    text = "A9 METAL STUD W/ (1) LAYER GYPSUM BOARD"
+    decision = {"faces": [{"material": "5/8\" GWB", "layers": 1}], "confidence": 0.8, "for": text}
+    c = SimpleNamespace(notes=text, build=None, layers=1, sides=2, include_framing=True, stud_spacing_in=16,
+                        drywall_proof={"decision": decision})
+    sides = build_of(SimpleNamespace(evidence={}), c)["sides"]
+    assert [(s["material"], s["layers"]) for s in sides] == [("5/8\" GWB", 1), (None, 0)]
+    c.drywall_proof = {"decision": {**decision, "confidence": 0.4}}   # not sure: the old reading and the question stay
+    assert build_of(SimpleNamespace(evidence={}), c)["sides"][1]["layers"] == 1

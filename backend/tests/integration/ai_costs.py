@@ -62,9 +62,7 @@ ai_router.enqueue(db, [other], user)
 made.append(other.id)
 check(True, "a different task on the same sheet is allowed")
 
-_, tok = None, json.loads(urllib.request.urlopen(urllib.request.Request(
-    API + "/auth/login", data=json.dumps({"email": "demo@example.com", "password": "demo12345"}).encode(),
-    headers={"Content-Type": "application/json"})).read())["token"]
+tok = ""  # there is no login: the server ignores the token
 cost = json.loads(urllib.request.urlopen(urllib.request.Request(
     f"{API}/projects/{proj.id}/ai/cost", headers={"Authorization": f"Bearer {tok}"})).read())
 check(cost["total_usd"] >= 3.0 and cost["by_kind"].get("wall_check", 0) >= 3.0 and cost["unpriced_runs"] >= 1

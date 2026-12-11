@@ -32,9 +32,7 @@ def call(method, path, body=None, token=None):
 
 
 seed()
-tok = json.loads(urllib.request.urlopen(urllib.request.Request(
-    API + "/auth/login", data=json.dumps({"email": "demo@example.com", "password": "demo12345"}).encode(),
-    headers={"Content-Type": "application/json"})).read())["token"]
+tok = ""  # there is no login: the server ignores the token
 db = SessionLocal()
 user = db.query(User).filter(User.email == "demo@example.com").first()
 proj = db.query(Project).filter(Project.org_id == user.org_id).order_by(Project.created_at.desc()).first()

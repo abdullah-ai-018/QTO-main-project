@@ -11,6 +11,7 @@ from collections import defaultdict
 
 from sqlalchemy.orm import Session
 
+from app.services.units import feet_inches
 from app.models import Classification, Sheet, TakeoffItem
 from app.services.takeoff.materials import second_face, summarize, valid_parts
 
@@ -27,9 +28,6 @@ def _num(value: float, digits: int = 1) -> str:
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
-def feet_inches(value: float) -> str:
-    inches = round(value * 12)
-    return f"{inches // 12}'-{inches % 12}\""
 
 
 def _label(sheet: Sheet) -> str:

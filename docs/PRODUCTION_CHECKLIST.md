@@ -31,19 +31,15 @@ library switch stays contained.
 
 ## Config and security
 
-- `ENV=production`. The app then refuses to start with the default database password or `AI_MOCK=true`
-  (and, in every environment, without a `JWT_SECRET` of 32+ random characters).
+- `ENV=production`. The app then refuses to start with the default database password or `AI_MOCK=true`.
 - Cap request bodies at the reverse proxy too (e.g. nginx `client_max_body_size 301m`). The app turns
   away an oversized upload from its `Content-Length` before reading it, but a chunked body without one is
   only stopped after it has been received.
-- The browser login is an `HttpOnly`, `SameSite=Lax` cookie (and `Secure` outside `ENV=dev`, so serve
-  over HTTPS). Serve the app and the API on the same site (e.g. `app.example.com` and
-  `api.example.com`), or browsers treat the cookie as third-party and drop it. Set `CORS_ORIGINS` to the
-  app's exact origin: changes sent with the cookie from any other origin are refused.
+- The app has no login. Put it behind your own access control (VPN, reverse-proxy auth) before exposing it. Set `CORS_ORIGINS` to the
+  app's exact origin.
 
 ## Added with the current system
 
-- Set `SMTP_*` and `APP_URL` so "Forgot password?" sends real email (without them the link is only logged).
 - Keep `MAX_UPLOAD_MB` and `MAX_PDF_PAGES` in step with the proxy limit and the server's memory: four pages are
   rendered at once (each a few hundred MB for a very large sheet).
 - `AI_PARALLEL` (default 4) sends that many pages to the model at once; lower it if a provider rate-limits you.

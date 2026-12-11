@@ -63,8 +63,8 @@ check(abs(rr["stats"]["total_sqft"] - rv["stats"]["total_sqft"]) < rv["stats"]["
 
 # ---------------- API
 seed()
-_, tok = call("POST", "/auth/login", {"email": "demo@example.com", "password": "demo12345"})
-tok = tok["token"]
+# There is no login: the server ignores the token, so it is empty.
+tok = ""
 db = SessionLocal()
 user = db.query(User).filter(User.email == "demo@example.com").first()
 proj = db.query(Project).filter(Project.org_id == user.org_id).order_by(Project.created_at.desc()).first()
@@ -147,9 +147,4 @@ s, rest = call("POST", f"/items/{room['id']}/restore", token=tok)
 check(s == 200 and rest["id"] == room["id"] and rest["evidence"]["history"][-1]["action"] == "restored", "restore brings back the same item with history")
 s, lst = call("GET", f"/sheets/{plan.id}/items", token=tok)
 check(room["id"] in {i["id"] for i in lst}, "restored item is back on the sheet")
-s, other = call("POST", "/auth/register", {"email": f"rd{id(lst)}@example.com", "password": "testpass123", "company": "Other"})
-s, _ = call("POST", f"/items/{room['id']}/restore", token=other["token"])
-check(s == 404, "other company cannot restore")
-s, _ = call("POST", f"/sheets/{plan.id}/detect-rooms", {}, other["token"])
-check(s == 404, "other company cannot detect rooms")
 print("ALL ROOMS/DOORS/UNDO TESTS PASSED")

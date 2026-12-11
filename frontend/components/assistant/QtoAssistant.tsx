@@ -145,6 +145,12 @@ export default function QtoAssistant() {
 
   const [open, setOpen] = useState(false);
   const [shown, setShown] = useState(false); // The panel is built on the first open and then kept, so drafts and scroll survive.
+  // Other parts of the page (the viewer's AI Assistant tab) open the panel with this event.
+  useEffect(() => {
+    const show = () => { setShown(true); setOpen(true); };
+    window.addEventListener("qa:open", show);
+    return () => window.removeEventListener("qa:open", show);
+  }, []);
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   const [hydrated, setHydrated] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -270,7 +276,7 @@ export default function QtoAssistant() {
       const failure = describeFailure(error);
       setMessages((prev) => [...prev, {
         id: messageId(), role: "assistant", content: failure.message, status: "unavailable",
-        retry: failure.kind === "session" ? undefined : message,
+        retry: message,
       }]);
     } finally {
       if (token === requestRef.current) setBusy(false);

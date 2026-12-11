@@ -1,16 +1,6 @@
-"use client";
+import { redirect } from "next/navigation";
 
-import { useEffect } from "react";
-import { api } from "@/lib/api";
-
-/** The front door: straight into the projects dashboard, as the open-access account. */
+/** The front door: there is no login, so it goes straight to the home page, where the plans are uploaded. */
 export default function Home() {
-  useEffect(() => {
-    api("/auth/me")
-      .then(() => window.location.replace("/projects"))
-      .catch(() => api("/auth/open", { method: "POST" })
-        .then(() => window.location.replace("/projects"))
-        .catch(() => window.location.replace("/projects")));
-  }, []);
-  return null;
+  redirect("/home");
 }

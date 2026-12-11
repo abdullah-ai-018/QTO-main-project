@@ -83,8 +83,8 @@ check(abs(diag[1][0] - 100) < 1e-6 and abs(diag[1][1] - 100) < 1e-6, "diagonal e
 
 # ---------------- API: scanned upload with OCR
 seed()
-_, tok = call("POST", "/auth/login", {"email": "demo@example.com", "password": "demo12345"})
-tok = tok["token"]
+# There is no login: the server ignores the token, so it is empty.
+tok = ""
 db = SessionLocal()
 user = db.query(User).filter(User.email == "demo@example.com").first()
 proj = db.query(Project).filter(Project.org_id == user.org_id).order_by(Project.created_at.desc()).first()

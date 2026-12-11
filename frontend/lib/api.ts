@@ -4,16 +4,6 @@ import { useEffect, useState } from "react";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
-/** The login lives in an HttpOnly cookie the API sets; page scripts never see the token.
- *  Older builds kept it in localStorage, so drop any copy left there. */
-function forgetOldToken() {
-  try {
-    localStorage.removeItem("dw_token");
-  } catch {
-    /* storage blocked: nothing to remove */
-  }
-}
-
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -31,14 +21,9 @@ async function request(path: string, opts: Opts = {}): Promise<Response> {
     body = JSON.stringify(opts.body);
   }
   const send = () => fetch(API_URL + path, {
-    method: opts.method || (body ? "POST" : "GET"), headers, body, credentials: "include",
+    method: opts.method || (body ? "POST" : "GET"), headers, body,
   });
-  let res = await send();
-  if (res.status === 401 && !path.startsWith("/auth/")) {
-    // The open-access session lapsed: open it again and repeat the request once. The login page is never shown.
-    const opened = await fetch(API_URL + "/auth/open", { method: "POST", credentials: "include" });
-    if (opened.ok) res = await send();
-  }
+  const res = await send();
   if (!res.ok) {
     let msg = res.statusText;
     try {
@@ -101,26 +86,11 @@ export function useAuthedImage(path: string | null, onError?: () => void): strin
   return url;
 }
 
-/** Opens the app as the open-access account (no login page). Returns true once the session is there. */
-export function useRequireAuth(): boolean {
-  const [ok, setOk] = useState(false);
-  useEffect(() => {
-    forgetOldToken();
-    // No login page: the app opens as the open-access account when the server has one (see /auth/open); otherwise the
-    // login page is shown as before.
-    api("/auth/me")
-      .then(() => setOk(true))
-      .catch(() => api("/auth/open", { method: "POST" }).then(() => setOk(true)).catch(() => setOk(false)));
-  }, []);
-  return ok;
-}
-
-/** A file upload that reports how much has been sent (fetch cannot), signed in like every other call. */
+/** A file upload that reports how much has been sent (fetch cannot). */
 export function uploadWithProgress<T>(path: string, form: FormData, onProgress: (percent: number) => void): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", API_URL + path);
-    xhr.withCredentials = true;
     xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress((e.loaded / e.total) * 100); };
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {

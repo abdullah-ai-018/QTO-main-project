@@ -21,7 +21,7 @@ _RATED = r"(?:UL\s+)?TYPE\s*['\"‘’“”]?\s*(?:SC)?X(?![A-Za-z])\s*['\"‘�
 # What a board is called besides its type: "ABUSE, MOLD AND MOISTURE RESISTANT", "FIRE-RESISTANT", "WATER RESISTANT".
 _QUALITY = r"(?:abuse|mold|mildew|moisture|water|fire|impact|sound|glass[\s-]?mat|paperless|fiberglass|faced|core|code|resistant|resistance|proof)"
 _BOARD = re.compile(
-    rf"(?:(?P<t>\d{{1,2}}/\d{{1,2}})\s*[\"”″]?\s*)?(?:(?P<r1>{_RATED})[\s,]*)?"
+    rf"(?:(?P<t>\d{{1,2}}/\d{{1,2}}|\d{{1,2}}(?=\s*[\"”″]))\s*[\"”″]?\s*)?(?:(?P<r1>{_RATED})[\s,]*)?"
     rf"(?P<q>(?:{_QUALITY}[\s,/&-]*(?:and\s+)?)*)"
     r"(?P<k>GWB|G\.\s?W\.\s?B\.?|GYP(?:SUM)?\.?\s*(?:WALL\s*)?(?:BOARD|BD)\.?|GYPSUM|"
     r"CEMENT(?:ITIOUS)?\s+(?:BACKER\s+)?(?:BOARD|BD\.?|UNITS?)|CEMENT(?:ITIOUS)?\s+BACKER)"
@@ -160,6 +160,11 @@ def legend_faces(text: str | None) -> list[dict] | None:
         if len(boards) == 1 and re.search(r"\b(?:chase|furr(?:ing|ed)|liner)\b", text, re.I) and not re.search(
                 r"\bchase\s+partition\b|\b(?:pairs?|double\s+rows?)\s+of\b[^.]{0,30}\bstuds?\b", text, re.I):
             return [{"material": _board_name(boards[0]), "layers": _layers_before(text, boards[0].start())}]
+        # Two different boards, one layer of each, and no side named ("(1) LAYER 5/8" GWB AND (1) LAYER 1" GWB"): a wall
+        # takes one board a face, so the first board is one face and the second the other.
+        if len(boards) == 2 and _board_name(boards[0]) != _board_name(boards[1]) \
+                and all(_layers_before(text, b.start()) == 1 for b in boards):
+            return [{"material": _board_name(b), "layers": 1} for b in boards]
         return None
     result = []
     for face in faces:
@@ -178,16 +183,13 @@ def legend_sides(text: str | None, count: int) -> list[dict | None]:
     return (faces + [{"material": None, "layers": 0}] * count)[:count]
 
 
-# The boards an estimator buys in any project: offered after the boards this PDF's wall types print.
-STANDARD_BOARDS = ('1/2" GWB', '5/8" GWB', '1/2" Type X GWB', '5/8" Type X GWB', '1/2" moisture-resistant GWB',
-                   '5/8" moisture-resistant GWB', '1/2" cement board', '5/8" cement board')
 # "3-5/8\" METAL STUDS", "2 1/2\" STEEL STUDS", "4\" STUDS": a size with a fraction or an inch mark, then the kind
 _STUD_SIZE = re.compile(r"(?:(\d+(?:-\d+/\d+|\s\d+/\d+)|\d+(?=\s*[\"”″]))\s*[\"”″]?\s*)?(METAL|STEEL|WOOD)?\s*STUDS?\b", re.I)
 
 
 def material_options(texts: list[str | None]) -> dict:
     """The boards, stud sizes and layer counts that a project's wall-type texts print, in the order they are first
-    printed. The popup offers these first; the standard boards come after them, and anything else is typed as "other".
+    printed. The popup offers only these: nothing is added from a built-in list, and anything else is typed as "other".
 
     Boards are the names the legend readings use ('5/8" Type X GWB'); a stud size is kept as printed ('3-5/8" metal studs').
     """
@@ -207,8 +209,14 @@ def material_options(texts: list[str | None]) -> dict:
             label = (f'{" ".join(size.split())}" ' if size else "") + (f"{kind} studs" if kind else "studs")
             if label not in studs:
                 studs.append(label)
-    return {"boards": boards, "standard_boards": [board for board in STANDARD_BOARDS if board not in boards],
-            "studs": studs, "layers": sorted(layers)}
+    return {"boards": boards, "studs": studs, "layers": sorted(layers)}
+
+
+def decision_faces(c) -> list[dict] | None:
+    """The faces Gemini decided for a wall type whose legend names none, when it was sure of them."""
+    from app.services.ai.wall_decision import sure
+    decision = (getattr(c, "drywall_proof", None) or {}).get("decision")
+    return list(decision["faces"]) if sure(decision) and (decision.get("for") or "") == " ".join(str(getattr(c, "notes", "") or "").split()) else None
 
 
 def build_of(item, c) -> dict:
@@ -249,6 +257,11 @@ def build_of(item, c) -> dict:
                 "stud_spacing_in": float(framing.get("spacing_in") or c.stud_spacing_in), "explicit": True,
             }
     read = legend_sides(getattr(c, "notes", None), c.sides)
+    decided = decision_faces(c)
+    if decided is not None and legend_faces(getattr(c, "notes", None)) is None:
+        read = (decided + [{"material": None, "layers": 0}] * 2)[:2]
+        return {"sides": [{"name": f"Side {chr(65 + n)}", "material": read[n]["material"], "layers": read[n]["layers"]} for n in range(2)],
+                "include_framing": c.include_framing, "stud_spacing_in": c.stud_spacing_in, "explicit": False, "decided": True}
     return {"sides": [{"name": f"Side {chr(65 + n)}", "material": read[n]["material"] if read[n] else printed,
                        "layers": read[n]["layers"] if read[n] else c.layers} for n in range(c.sides)],
             "include_framing": c.include_framing, "stud_spacing_in": c.stud_spacing_in, "explicit": False,
@@ -267,7 +280,7 @@ def side_status(item, c) -> dict:
     # Only a wall with board on BOTH faces can be "double sided"; a face with no board makes it a one-sided wall.
     return {"differs": len(covered) == 2 and (covered[0]["material"], covered[0]["layers"]) != (covered[1]["material"], covered[1]["layers"]),
             "missing": any(not s["material"] for s in covered),
-            "unnamed": (not build["explicit"] and len(covered) == 2 and legend_faces(notes) is None
+            "unnamed": (not build["explicit"] and not build.get("decided") and len(covered) == 2 and legend_faces(notes) is None
                         and legend_material(notes) is not None)}
 
 
@@ -319,6 +332,22 @@ def item_height(item, floor_height: dict, condition) -> float:
 def item_height_is_set(item, floor_height: dict) -> bool:
     chosen = (getattr(item, "evidence", None) or {}).get("height_ft")
     return bool(chosen) or bool(valid_parts(getattr(item, "evidence", None))) or bool(floor_height.get(item.sheet_id))
+
+
+# Faces that are not finished with drywall tape and mud.
+_NOT_TAPED = re.compile(r"cement|backer|plywood|plaster|concrete|masonry|cmu|tile", re.I)
+
+
+def sheet_groups(c, detail: list[dict], settings: dict) -> list[dict]:
+    """The board of a wall type grouped by the sheet it is bought in: gypsum in the wall type's own sheet size, cement
+    backer board in the cement board sheet (3x5 ft unless the project says otherwise). One group when all boards share
+    a size. Each group: {"size", "area", "sqft"}."""
+    cement = (_setting(settings, "cement_board_width_ft"), _setting(settings, "cement_board_length_ft"))
+    groups: dict[tuple, float] = {}
+    for d in detail:
+        size = cement if re.search(r"cement|backer", d.get("material") or "", re.I) else (c.board_width_ft, c.board_length_ft)
+        groups[size] = groups.get(size, 0.0) + d["sqft"]
+    return [{"size": f"{w:g}x{l:g}", "area": w * l, "sqft": round(q, 2)} for (w, l), q in groups.items()]
 
 
 def summarize(classifications: list[Classification], items: list[TakeoffItem], settings: dict,
@@ -432,12 +461,20 @@ def summarize(classifications: list[Classification], items: list[TakeoffItem], s
             board = qty * c.layers
 
         if board > 0:
-            sheet_area = c.board_width_ft * c.board_length_ft
+            # Tape and joint compound are for gypsum faces: cement board, plywood or plaster are not taped and mudded.
+            taped = board
+            if c.kind == "linear" and row.get("sides_detail"):
+                taped = sum(d["sqft"] for d in row["sides_detail"] if not _NOT_TAPED.search(d["material"] or ""))
+            groups = sheet_groups(c, row["sides_detail"], settings) if c.kind == "linear" and row.get("sides_detail") else []
+            if groups:
+                row["board_sheets"] = sum(math.ceil(g["sqft"] * (1 + c.waste_pct / 100) / g["area"]) for g in groups)
+                row["board_size"] = " + ".join(g["size"] for g in groups)
+            else:
+                row["board_sheets"] = math.ceil(board * (1 + c.waste_pct / 100) / (c.board_width_ft * c.board_length_ft))
             row["board_sqft"] = round(board, 2)
-            row["board_sheets"] = math.ceil(board * (1 + c.waste_pct / 100) / sheet_area)
             row["screws"] = math.ceil(board * screws_per_sqft)
-            row["tape_lf"] = round(board / 1000 * tape_per_1000, 1)
-            row["mud_buckets"] = round(board / 1000 * mud_per_1000, 1)
+            row["tape_lf"] = round(taped / 1000 * tape_per_1000, 1)
+            row["mud_buckets"] = round(taped / 1000 * mud_per_1000, 1)
 
         if c.kind == "count" and opening_qty.get(c.id) is not None and not its:
             row["quantity"] = opening_qty[c.id]  # nothing counted yet: show the schedule quantity

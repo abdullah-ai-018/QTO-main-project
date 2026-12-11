@@ -162,9 +162,6 @@ def test_a_retry_is_refused_when_ocr_is_turned_off(api, monkeypatch):
 
 
 def test_auth_viewer_and_another_company(api):
-    api.client.app.dependency_overrides.pop(get_current_user)  # no signed-in user at all
-    assert api.client.get("/sheets/sheet/ocr").status_code == 401
-    assert api.client.post("/sheets/sheet/ocr/retry").status_code == 401
     api.client.app.dependency_overrides[get_current_user] = lambda: owner(role="viewer")
     assert api.client.get("/sheets/sheet/ocr").status_code == 200       # a viewer may read the state
     assert api.client.post("/sheets/sheet/ocr/retry").status_code == 403

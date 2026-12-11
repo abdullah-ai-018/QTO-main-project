@@ -1,29 +1,34 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MarkupKind, Tool, WallOverlay } from "@/components/viewer/Viewer";
 import Icon from "@/components/layout/Icon";
-import ThemeToggle, { flipTheme, useTheme } from "@/components/layout/ThemeToggle";
+import { flipTheme, useTheme } from "@/components/layout/ThemeToggle";
 import PlanLoading from "@/components/viewer/PlanLoading";
 import ContextMenu, { type MenuEntry } from "@/components/viewer/ContextMenu";
-import ToolRail, { ALL_TOOLS, ZoomBar } from "@/components/viewer/ToolRail";
-import { MenuBar, QuickTools, type RibbonAction, type RibbonTab } from "@/components/viewer/TopRibbon";
+import { ALL_TOOLS } from "@/components/viewer/tools";
+import ToolsBar from "@/components/viewer/ToolsBar";
+import LeftPanel, { type LeftTab } from "@/components/viewer/LeftPanel";
+import RightPanel, { type RightTab } from "@/components/viewer/RightPanel";
+import ViewBar from "@/components/viewer/ViewBar";
+import FloatTools from "@/components/viewer/FloatTools";
+import { type RibbonAction, type RibbonTab } from "@/components/viewer/TopRibbon";
+import ViewerHeader from "@/components/viewer/ViewerHeader";
 import PlanGallery from "@/components/viewer/PlanGallery";
 import TakeoffTree from "@/components/viewer/TakeoffTree";
 import QuantityDrawer from "@/components/viewer/QuantityDrawer";
 import ValuePrompt from "@/components/viewer/ValuePrompt";
-import SheetTabs, { addTab, readTabs, writeTabs, type OpenTab } from "@/components/viewer/SheetTabs";
-import HeightPanel from "@/components/viewer/HeightPanel";
+import { addTab, readTabs, writeTabs, type OpenTab } from "@/components/viewer/SheetTabs";
+import PlanBar from "@/components/viewer/PlanBar";
 import TagPicker, { type WallHeight } from "@/components/viewer/TagPicker";
 import ProcessingPopup from "@/components/project/ProcessingPopup";
 import WallHeightsPopup from "@/components/viewer/WallHeightsPopup";
 import { SplitHeightsContext } from "@/components/viewer/TakeoffPanel";
 import MaterialsPopup from "@/components/viewer/MaterialsPopup";
 import WallBuildPopup, { type BuildSave } from "@/components/viewer/WallBuildPopup";
-import { api, API_URL, useAuthedImage, useRequireAuth } from "@/lib/api";
+import { api, API_URL, useAuthedImage } from "@/lib/api";
 import { formatQty, parseFeet, polylineLength, SCALE_PRESETS } from "@/lib/geometry";
 import { keysBelongToPopup } from "@/lib/keyboard";
 import { usePopup } from "@/lib/popup";
@@ -67,7 +72,6 @@ export default function SheetViewerPage() {
 }
 
 function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: string }) {
-  const ready = useRequireAuth();
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [sheets, setSheets] = useState<Sheet[]>([]);
   const [classes, setClasses] = useState<Classification[]>([]);
@@ -114,6 +118,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       window.location.assign(next ? `/projects/${projectId}/sheets/${next.sheetId}` : `/projects/${projectId}`);
     }
   }
+  const asked = useRef<string | null>(null); // the wall the app itself asks the missing material for
   const [buildFor, setBuildFor] = useState<string | null>(null); // a wall whose materials should be asked now
   const [buildClosed, setBuildClosed] = useState<string | null>(null);
   const [quietId, setQuietId] = useState<string | null>(null); // selected by a right-click: no materials popup for it
@@ -124,13 +129,23 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const [stageMenu, setStageMenu] = useState<{ x: number; y: number; at: Point } | null>(null);
   const [clipboard, setClipboard] = useState<string | null>(null);
   const [pasteStep, setPasteStep] = useState(0);
-  const [zoomSignal, setZoomSignal] = useState<{ n: number; factor: number } | null>(null);
+  const [zoomSignal, setZoomSignal] = useState<{ n: number; factor?: number; to?: number } | null>(null);
   const [fillAt, setFillAt] = useState<{ n: number; at: Point; near?: boolean } | null>(null);
   const [notice, setNotice] = useState("");
   const [showSide, setShowSide] = useState(true);
   const [tabs, setTabs] = useState<OpenTab[]>([]);
   const [ask, setAsk] = useState<{ kind: "calibrate"; pixels: number } | { kind: "resize" } | { kind: "note"; at: Point } | { kind: "section" } | null>(null);
   const [ortho, setOrtho] = useState(false);
+  const [snapPoints, setSnapPoints] = useState(true);
+  const [showGrid, setShowGrid] = useState(false);
+  const [snapGrid, setSnapGrid] = useState(false);
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [leftTab, setLeftTab] = useState<LeftTab>("layers");
+  const [rightTab, setRightTab] = useState<RightTab>("takeoff");
+  const [locks, setLocks] = useState<Set<string>>(new Set());
+  const [leftSeed, setLeftSeed] = useState<{ n: number; q: string; tab: LeftTab } | null>(null);
+  const [cursorAt, setCursorAt] = useState<Point | null>(null);
+  const [zoomScale, setZoomScale] = useState(1);
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [selectedWallId, setSelectedWallId] = useState<string | null>(null);
@@ -147,7 +162,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const [listOpen, setListOpen] = useState(false);
   const viewKey = `cl-view:${projectId}`;
   const viewLoaded = useRef(false);
-  const [query, setQuery] = useState("");
   const [overlayId, setOverlayId] = useState<string | null>(null);
   const [overlayOpacity, setOverlayOpacity] = useState(35);
   const [overlayOpen, setOverlayOpen] = useState(false);
@@ -179,6 +193,11 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       /* private window: kept for this visit only */
     }
   }, [viewKey, hidden, folders, showSide, listOpen]);
+  // The sheet refits once the quantity list has finished sliding, so the plan never stays tiny in the strip left over.
+  useEffect(() => {
+    const t = window.setTimeout(() => setFitSignal((n) => n + 1), 350);
+    return () => window.clearTimeout(t);
+  }, [listOpen]);
   const showTypes = (ids: string[], show: boolean) => {
     setHidden((h) => {
       const next = new Set(h);
@@ -230,8 +249,12 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     let removed = ids; // what the last undo took away, so redo brings the same pair back
     record({ label, undo: async () => { removed = await withSecondFaces(ids); await removeItems(removed); }, redo: () => restoreItems(removed) });
   };
-  async function step(dir: "undo" | "redo") {
-    if (historyBusy.current) return;
+  const stepQueue = useRef<Promise<void>>(Promise.resolve());
+  /** Undo and redo run one after the other, so two quick presses are both done instead of the second being lost. */
+  function step(dir: "undo" | "redo") {
+    stepQueue.current = stepQueue.current.then(() => runStep(dir));
+  }
+  async function runStep(dir: "undo" | "redo") {
     const from = dir === "undo" ? undoStack.current : redoStack.current;
     const to = dir === "undo" ? redoStack.current : undoStack.current;
     const op = from.pop();
@@ -477,8 +500,12 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     const term = text.trim().toLowerCase();
     if (!term) return;
     const hit = sheets.find((s) => `${s.number} ${s.title || ""}`.toLowerCase().includes(term));
-    if (hit) router.push(`/projects/${projectId}/sheets/${hit.id}`);
-    else say(`No plan matches "${text.trim()}".`);
+    if (hit) { router.push(`/projects/${projectId}/sheets/${hit.id}`); return; }
+    // Not a plan: look in what is on this plan (walls, areas, counts), then in the wall types of the project.
+    const inItems = items.some((it) => { const c = classes.find((x) => x.id === it.classification_id); return `${c?.tag || ""} ${c?.name || ""}`.toLowerCase().includes(term); });
+    const inTypes = classes.some((c) => `${c.tag} ${c.name}`.toLowerCase().includes(term));
+    if (inItems || inTypes) setLeftSeed({ n: Date.now(), q: text.trim(), tab: inItems ? "elements" : "layers" });
+    else say(`Nothing matches "${text.trim()}" in the plans, elements or takeoff.`);
   }
 
   function deleteSelected() {
@@ -488,14 +515,14 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
 
   async function download(path: string, filename: string) {
     try {
-      const reply = await fetch(`${API_URL}${path}`, { credentials: "include" });
+      const reply = await fetch(`${API_URL}${path}`);
       if (!reply.ok) throw new Error(`Export failed (${reply.status}).`);
       const url = URL.createObjectURL(await reply.blob());
       const link = document.createElement("a");
       link.href = url;
       link.download = filename;
       link.click();
-      URL.revokeObjectURL(url);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -512,7 +539,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     }
   }, [workflowPath]);
 
-  useEffect(() => { if (ready) void fetchWorkflow(); }, [ready, fetchWorkflow]);
+  useEffect(() => { void fetchWorkflow(); }, [fetchWorkflow]);
 
   useEffect(() => {
     if (!workflow || !sheet || workflow.sheet_id !== sheet.id || workflow.pixels_per_foot === undefined) return;
@@ -612,7 +639,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   useEffect(() => { itemsKey.current = JSON.stringify(items.map((x) => [x.id, x.points, x.classification_id, x.evidence])); }, [items]);
 
   useEffect(() => {
-    if (!ready) return;
     let current = true;
     Promise.all([
       api<Sheet>(`/sheets/${sheetId}`),
@@ -632,15 +658,14 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       })
       .catch((e) => { if (current) { setError(e.message); setSheetFailed(true); } });
     return () => { current = false; };
-  }, [ready, projectId, sheetId]);
+  }, [projectId, sheetId]);
 
   useEffect(() => setMarker(null), [selectedId]);
 
   // The markups of this plan.
   useEffect(() => {
-    if (!ready) return;
     api<SheetMarkup[]>(`/sheets/${sheetId}/markups`).then((xs) => setMarkups(xs)).catch(() => { /* shown empty; Undo still works */ });
-  }, [ready, sheetId]);
+  }, [sheetId]);
 
   async function runWallAction(path: string, body?: { action: WallReviewAction; tag?: string }) {
     setBusy(true);
@@ -732,8 +757,8 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
 
   // The totals follow every change: a wall traced, removed or undone, a new height, a new scale.
   useEffect(() => {
-    if (ready && loaded) void fetchTakeoff(); // after the sheet and its items are in: one request on load
-  }, [ready, loaded, fetchTakeoff, items, sheet?.pixels_per_foot]);
+    if (loaded) void fetchTakeoff(); // after the sheet and its items are in: one request on load
+  }, [loaded, fetchTakeoff, items, sheet?.pixels_per_foot]);
 
   const fetchFloors = useCallback(async () => {
     try {
@@ -744,10 +769,10 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   }, [projectId]);
   // After a change settles (an edit is on screen before the server has it).
   useEffect(() => {
-    if (!ready || !loaded) return;
+    if (!loaded) return;
     const timer = window.setTimeout(() => void fetchFloors(), 700);
     return () => window.clearTimeout(timer);
-  }, [ready, loaded, fetchFloors, items, classes, sheet?.pixels_per_foot]);
+  }, [loaded, fetchFloors, items, classes, sheet?.pixels_per_foot]);
 
   async function putColor(id: string, color: string) {
     const made = await api<Classification>(`/classifications/${id}`, { method: "PATCH", body: { color } });
@@ -782,7 +807,9 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       setPendingRun(null);
       // A wall type with no construction in the legend (or one the estimator added) asks what goes on it, right on the wall.
       const run = reply.takeoff.rows.flatMap((r) => r.runs).find((r) => r.id === reply.item.id);
-      if (run?.needs_material || (reply.classification.is_drywall === null && !reply.classification.build)) {
+      // The app reads the sides and materials from the legend itself. It asks only when a face's material is unknown.
+      if (run?.needs_material) {
+        asked.current = reply.item.id;
         setBuildFor(reply.item.id);
       } else if (run?.needs_double) {
         say("This wall has a different board on each side. It is marked red: right-click it and choose Double trace.");
@@ -1015,8 +1042,9 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     : "";
 
   const sel = items.find((it) => it.id === selectedId) || null;
-  // The wall whose materials are open: one the estimator selected, or one that was just traced and needs them.
-  const buildId = buildFor || (tool === "select" && selectedId && buildClosed !== selectedId && quietId !== selectedId ? selectedId : "");
+  // The wall whose materials are open: only one the app needs an answer for (or one the estimator asked to change). A wall the
+  // app could read (the same board on both faces, or one face) is counted at once, with no question.
+  const buildId = buildFor || "";
   // The selected wall can be double traced: a traced legend wall that is not already two traces.
   const selectedWall = items.find((it) => it.id === selectedId && it.kind === "linear");
   const canDouble = !!(selectedWall && (selectedWall.evidence as { kind?: string; face?: string } | null)?.kind === "wall_run"
@@ -1110,14 +1138,12 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     run: () => { if (selectedId) void doubleTrace(selectedId); }, hint: "Make the selected wall two traces, one per face" };
   const straightAction: RibbonAction = { id: "straight", label: "Straight", key: "O", icon: "ortho", on: ortho, run: () => setOrtho((v) => !v),
     hint: "Every new line is drawn straight (horizontal or vertical)" };
-  const quickTools: RibbonAction[] = [
-    toolAction("dimension", "Ruler", "M", "measure", "measure", "Click two points to see the distance. Nothing is saved."),
-    toolAction("segment", "Length", "G", "segment", "segment", "Measure a line that is not a wall. Double-click to finish."),
-    toolAction("scale", "Scale", "K", "calibrate", "calibrate", "Click two ends of a known length to set the scale", locked),
-    { id: "verify-scale", label: "Verify", icon: "check", disabled: locked || !sheet?.pixels_per_foot,
-      run: () => updateScale(), hint: "Confirm the scale printed on this plan (or the one you set) for this floor" },
-    straightAction,
-    doubleAction,
+  const reportActions: RibbonAction[] = [
+    { id: "r-excel", label: "Takeoff Excel", icon: "excel", run: () => void download(`/projects/${projectId}/export.xlsx`, "takeoff.xlsx"), hint: "Download the takeoff as an Excel file" },
+    { id: "r-csv", label: "Takeoff CSV", icon: "list", run: () => void download(`/projects/${projectId}/export.csv`, "takeoff.csv"), hint: "One row per wall type, for estimating software" },
+    { id: "r-pdf", label: "Plans PDF", icon: "pdf", run: () => void download(`/projects/${projectId}/export.pdf`, "annotated-plans.pdf"), hint: "Download the plans with their marks as a PDF" },
+    { id: "print", label: "Print", icon: "print", run: () => window.print(), hint: "Print this plan (your browser's print dialog)" },
+    { id: "email", label: "Email job", icon: "mail", run: emailJob, hint: "Open an email with the counted quantities. Nothing is sent or attached." },
   ];
 
   const wallTypes = classes.filter((c) => c.kind === "linear" && c.name !== SEGMENT_NAME);
@@ -1136,14 +1162,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         { id: "back", label: "Back", icon: "back", hint: "Go back to the page you were on", run: () => router.back() },
         { id: "forward", label: "Forward", icon: "next", hint: "Go forward again", run: () => router.forward() },
       ] },
-      { name: "Reports", actions: [
-        { id: "r-list", label: "Quantity list", icon: "list", on: listOpen, run: () => setListOpen((v) => !v), hint: "Open the quantity list under the plan" },
-        { id: "r-excel", label: "Takeoff Excel", icon: "excel", run: () => void download(`/projects/${projectId}/export.xlsx`, "takeoff.xlsx"), hint: "Download the takeoff as an Excel file" },
-        { id: "r-csv", label: "Takeoff CSV", icon: "list", run: () => void download(`/projects/${projectId}/export.csv`, "takeoff.csv"), hint: "One row per wall type, for estimating software" },
-        { id: "r-pdf", label: "Plans PDF", icon: "pdf", run: () => void download(`/projects/${projectId}/export.pdf`, "annotated-plans.pdf"), hint: "Download the plans with their marks as a PDF" },
-        { id: "print", label: "Print", icon: "print", run: () => window.print(), hint: "Print this plan (your browser's print dialog)" },
-        { id: "email", label: "Email job", icon: "mail", run: emailJob, hint: "Open an email with the counted quantities. Nothing is sent or attached." },
-      ] },
       { name: "Settings", actions: [
         { id: "s-theme", label: darkTheme ? "Light theme" : "Dark theme", icon: "gear", run: flipTheme, hint: "Switch between the light and the dark theme" },
         { id: "help", label: "Shortcuts", key: "?", icon: "help", run: () => setHelpOpen(true), hint: "Every tool and its key" },
@@ -1158,6 +1176,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         { id: "m-verify", label: "Verify scale", icon: "check", disabled: locked || !sheet?.pixels_per_foot, run: () => updateScale(), hint: "Confirm the scale for this floor" },
         { id: "m-rescan", label: "Find wall tags again", icon: "search", disabled: locked || !sheet?.scale_verified,
           run: () => void runWallAction(`${workflowPath}/rescan`), hint: "Search this plan for its printed wall tags again" },
+        { id: "m-compare", label: "Compare revisions", icon: "sheets", run: () => router.push(`/projects/${projectId}/compare`), hint: "See what changed between two revisions of a plan" },
         { id: "overlay", label: "Overlay", icon: "layers", on: overlayId !== null, run: () => setOverlayOpen(true), hint: "Draw another plan under this one. Only shown here; nothing is changed." },
       ] },
       { name: "View", actions: [
@@ -1197,6 +1216,9 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
           run: () => { if (selectedId) { setTool("select"); setHeightsFor(selectedId); setShowFor(null); setBuildFor(null); setBuildClosed(selectedId); } }, hint: "Give parts of the selected wall their own heights" },
       ] },
       { name: "Edit", actions: [
+        { id: "undo", label: "Undo", key: "Ctrl+Z", icon: "undo", disabled: !undoStack.current.length, run: () => step("undo"), hint: "Undo the last change" },
+        { id: "redo", label: "Redo", key: "Ctrl+Shift+Z", icon: "redo", disabled: !redoStack.current.length, run: () => step("redo"), hint: "Redo the change you undid" },
+        straightAction,
         toolAction("select", "Select", "V", "select", "select", "Click a wall or area to select it. Drag its corners to resize or reshape."),
         toolAction("cutout", "Cutout", "X", "cutout", "cutout", "Cut a hole (shaft, column) out of the selected area"),
         { id: "copy", label: "Copy", key: "Ctrl+C", icon: "copy", disabled: !selectedId, run: copySelected, hint: "Copy the selected wall or area" },
@@ -1225,6 +1247,12 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         <button type="button" className="mb-link" onClick={() => router.push(`/projects/${projectId}?tab=conditions`)}>Edit wall types and conditions</button>
       </div>
     ) },
+    { name: "Takeoff", current: true, hint: "You are on the takeoff (this plan)", run: () => undefined },
+    { name: "Estimate", disabled: true, hint: "Cost estimating is not part of this app yet" },
+    { name: "Quantities", on: listOpen, hint: "Show or hide the quantity list under the plan", run: () => setListOpen((v) => !v) },
+    { name: "BOQ", hint: "The project's bill of quantities and its exports", run: () => router.push(`/projects/${projectId}?tab=summary`) },
+    { name: "Reports", plain: true, hint: "Download the takeoff, print or email it", groups: [{ name: "Reports", actions: reportActions }] },
+    { name: "Analytics", hint: "All projects with their numbers", run: () => router.push("/projects") },
   ];
   const hiddenTags = new Set(classes.filter((c) => hidden.has(c.id) && c.tag).map((c) => c.tag));
   const openPlan = (id: string) => {
@@ -1235,31 +1263,50 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const overlaySheet = sheets.find((s) => s.id === overlayId && s.id !== sheetId) || null;
   const overlayUrl = useAuthedImage(overlaySheet ? `/sheets/${overlaySheet.id}/image` : null);
 
+  /** The floor-plan tree of the right panel. "floors": the plans with their traced walls, materials and floor total. "legend": the wall types still to trace. */
+  const renderTree = (part: "floors" | "legend") => sheet ? (
+    <SplitHeightsContext.Provider value={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildFor(null); setBuildClosed(id); setHeightsFor(id); }}>
+      <TakeoffTree part={part} sheets={sheets} floors={floors} classes={classes} currentId={sheetId} takeoff={takeoff} items={items}
+                  scaleVerified={sheet!.scale_verified && !!sheet!.pixels_per_foot} hidden={hidden} onShow={showTypes}
+                  onColor={(id, color) => void setTypeColor(id, color)} onDraw={drawMore} onTraceTag={traceTag}
+                  onRescan={() => void runWallAction(`${workflowPath}/rescan`)} rescanning={busy || processing} onOpenPlan={openPlan}
+                  open={folders} onToggle={(key, value) => setFolders((f) => ({ ...f, [key]: value }))}
+                  selectedId={selectedId} onRemoveRun={(id) => void deleteItem(id)}
+                  onSelectRun={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildClosed(null); setQuietId(null); }}
+                  onShowMaterials={(id) => { setTool("select"); setSelectedId(id); setBuildFor(null); setBuildClosed(id); setShowFor(id); }} />
+    </SplitHeightsContext.Provider>
+  ) : null;
+
   return (
     <div className="viewer-shell">
-      <ProcessingPopup projectId={projectId} modal onDone={setPlanReady} />
-      <div className="viewer-toolbar" role="toolbar" aria-label="Menus">
-        <Link href={`/projects/${projectId}`} className="vt-brand" title="Back to the project" aria-label="Back to the project">
-          <img className="brand-mark" src="/assistant-logo-cl.png" alt="" />
-          <span className="brand-name">CONTRACTORS<b>LIST</b><small>AI-vetted construction O.S</small></span>
-        </Link>
-        <MenuBar tabs={menus} />
-        <QuickTools actions={quickTools} />
-        <form className="vt-search" role="search" onSubmit={(e) => { e.preventDefault(); findPlan(query); }}>
-          <Icon name="search" size={15} />
-          <input type="search" aria-label="Search plans" placeholder="Search plans" value={query}
-            onChange={(e) => setQuery(e.target.value)} />
-        </form>
-        <div className="vt-undo" role="group" aria-label="Undo and redo">
-          <button className="tool" disabled={!undoStack.current.length} onClick={() => step("undo")}
-            title={undoStack.current.length ? "Undo (Ctrl+Z)" : "Nothing to undo"} aria-label="Undo"><Icon name="undo" size={17} /></button>
-          <button className="tool" disabled={!redoStack.current.length} onClick={() => step("redo")}
-            title={redoStack.current.length ? "Redo (Ctrl+Shift+Z)" : "Nothing to redo"} aria-label="Redo"><Icon name="redo" size={17} /></button>
-        </div>
-        <ThemeToggle className="vt-theme" />
-      </div>
+      <ProcessingPopup projectId={projectId} modal onDone={setPlanReady}>
+        <ViewerHeader projectId={projectId} tabs={menus} onSearch={findPlan} onHelp={() => setHelpOpen(true)} />
+      </ProcessingPopup>
 
-      <SheetTabs projectId={projectId} activeId={sheetId} tabs={tabs} onClose={closeTab} />
+      <PlanBar projectId={projectId} sheet={sheet} activeId={sheetId} tabs={tabs} onClose={closeTab}
+        onAddPlan={() => setGalleryOpen(true)}
+        canUndo={undoStack.current.length > 0} canRedo={redoStack.current.length > 0}
+        onUndo={() => step("undo")} onRedo={() => step("redo")}
+        onShare={() => {
+          const link = window.location.href;
+          navigator.clipboard?.writeText(link)
+            .then(() => say("Link to this plan copied."))
+            .catch(() => say(`Copy this link: ${link}`));
+        }}
+        exports={reportActions.filter((a) => a.id.startsWith("r-"))} />
+
+      <ToolsBar tool={tool} onChoose={chooseTool} locked={locked}
+        ortho={ortho} onOrtho={() => setOrtho((v) => !v)}
+        snapPoints={snapPoints} onSnapPoints={() => setSnapPoints((v) => !v)}
+        grid={showGrid} onGrid={() => setShowGrid((v) => !v)}
+        snapGrid={snapGrid} onSnapGrid={() => setSnapGrid((v) => !v)}
+        onAutoCount={() => void runWallAction(`${workflowPath}/rescan`)} autoCountDisabled={locked || !sheet?.scale_verified}
+        scaleText={sheet?.pixels_per_foot ? sheet.scale_text || "Custom" : "Not set"} presetValue={presetValue}
+        onPreset={(label) => {
+          const p = SCALE_PRESETS.find((x) => x.label === label);
+          if (p && sheet) void updateScale({ pixels_per_foot: sheet.dpi * p.inchesPerFoot, scale_text: p.label, scale_source: "preset" });
+        }}
+        onVerify={() => updateScale()} verifyDisabled={locked || !sheet?.pixels_per_foot} />
 
       <input ref={imageInput} type="file" accept="image/*" hidden aria-hidden tabIndex={-1}
         onChange={(e) => { const f = e.target.files?.[0]; if (f) placePicture(f); e.target.value = ""; }} />
@@ -1315,8 +1362,13 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             onPick={setOverlayId} onOpacity={setOverlayOpacity} onClose={() => setOverlayOpen(false)} />
         )}
         <div className="stage">
-        <ToolRail tool={tool} onChoose={chooseTool} locked={locked} away={galleryOpen} onGallery={() => setGalleryOpen(true)}
-          onZoom={(factor) => setZoomSignal({ n: Date.now(), factor })} />
+        <LeftPanel open={leftOpen} onOpen={setLeftOpen} tab={leftTab} onTab={setLeftTab}
+          sheets={sheets} currentId={sheetId} onOpenPlan={openPlan} classes={classes} items={items}
+          hidden={hidden} onShow={showTypes} locks={locks}
+          onLock={(id, lock) => setLocks((l) => { const n = new Set(l); if (lock) n.add(id); else n.delete(id); return n; })}
+          selectedId={selectedId}
+          onSelectItem={(id) => { setTool("select"); setSelectedId(id); setSelectedMarkupId(null); setSelectedWallId(null); setRightTab("walls"); setShowSide(true); }}
+          onHome={() => router.push("/home")} onGallery={() => setGalleryOpen(true)} seed={leftSeed} />
         {galleryOpen && (
           <PlanGallery sheets={sheets} currentId={sheetId} projectId={projectId} onClose={() => setGalleryOpen(false)} />
         )}
@@ -1333,12 +1385,15 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             active={active}
             tool={tool}
             selectedId={selectedId}
-            onSelect={(id) => { setSelectedId(id); setQuietId(null); setSelectedMarkupId(null); if (id) setSelectedWallId(null); }}
+            onSelect={(id) => { if (id && locks.has(items.find((x) => x.id === id)?.classification_id || "")) return; setSelectedId(id); setQuietId(null); setSelectedMarkupId(null); if (id) setSelectedWallId(null); }}
             onCreate={createItem}
             onDelete={deleteItem}
             onCalibrate={calibrate}
             fitSignal={fitSignal}
             ortho={ortho}
+            snapPoints={snapPoints}
+            grid={showGrid}
+            snapGrid={snapGrid}
             wallOverlays={overlays.filter((o) => !o.tag || !hiddenTags.has(o.tag))}
             onWallMenu={(id, x, y, at) => {
               // The menu works on this wall, so it becomes the selection, without the popup a left click opens.
@@ -1353,6 +1408,8 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             onNotice={setError}
             fillAt={fillAt}
             zoomSignal={zoomSignal}
+            onCursor={setCursorAt}
+            onZoom={setZoomScale}
             sideLines={showBuild && buildItem && !(buildItem.evidence as { face?: string } | null)?.face ? { itemId: buildItem.id, active: buildSide, onPick: setBuildSide } : null}
             showDetections={canShowWalls && showDetections && showMarks}
             showAnnotations={canShowWalls && showAnnotations && showMarks}
@@ -1377,15 +1434,19 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
               : <PlanLoading failed={sheetFailed} />}
           </div>
         )}
-        <ZoomBar zooming={tool === "zoom"} onZoomTool={() => chooseTool(tool === "zoom" ? "select" : "zoom")} onGallery={() => setGalleryOpen((v) => !v)}
-          onZoom={(factor) => setZoomSignal({ n: Date.now(), factor })} onFit={() => setFitSignal((n) => n + 1)} />
-        {sheets.length > 1 && idx >= 0 && (
-          <div className="pager" role="group" aria-label="Plans">
-            <button type="button" disabled={idx === 0} onClick={() => openPlan(sheets[idx - 1].id)} aria-label="Previous plan" title="Previous plan"><Icon name="back" size={14} /></button>
-            <span><b>{idx + 1}</b> / {sheets.length}</span>
-            <button type="button" disabled={idx === sheets.length - 1} onClick={() => openPlan(sheets[idx + 1].id)} aria-label="Next plan" title="Next plan"><Icon name="next" size={14} /></button>
-          </div>
+        {sheet && !sheet.pixels_per_foot && (
+          <div className="scale-banner" role="status"><Icon name="alert" size={16} />This sheet has no scale. Pick one from the scale menu or use Calibrate.</div>
         )}
+        <FloatTools tool={tool} onTool={chooseTool} layersOpen={leftOpen && leftTab === "layers"}
+          onLayers={() => { if (leftOpen && leftTab === "layers") setLeftOpen(false); else { setLeftTab("layers"); setLeftOpen(true); } }}
+          overlayOn={overlayId !== null} onOverlay={() => setOverlayOpen(true)}
+          colour={markColor} onColour={() => setMarkIdx((i) => (i + 1) % MARK_COLORS.length)}
+          onFit={() => setFitSignal((n) => n + 1)} />
+        <ViewBar tool={tool} onTool={chooseTool} index={idx} count={sheets.length}
+          onPrev={() => idx > 0 && openPlan(sheets[idx - 1].id)} onNext={() => idx >= 0 && idx < sheets.length - 1 && openPlan(sheets[idx + 1].id)}
+          percent={Math.round(zoomScale * 100)} onZoomTo={(p) => setZoomSignal({ n: Date.now(), to: p / 100 })}
+          onZoomBy={(factor) => setZoomSignal({ n: Date.now(), factor })} onFit={() => setFitSignal((n) => n + 1)} onGallery={() => setGalleryOpen((v) => !v)}
+          canAct={!!selectedId || !!selectedMarkupId} onComment={() => chooseTool("note")} onErase={deleteSelected} onResize={resizeTo} />
         </div>
 
         {pendingRun && sheet && takeoff && (
@@ -1400,7 +1461,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
           // A double trace (or its undo) changes which sides the form is for, so it starts again.
           <WallBuildPopup key={`${buildItem.id}:${(buildItem.evidence as { face?: string } | null)?.face || ""}`} item={buildItem} condition={buildCond}
             lengthFt={buildItem.quantity} heightFt={(buildItem.evidence as { height_ft?: number } | null)?.height_ft ?? sheet?.wall_height_ft ?? null}
-            activeSide={buildSide} onActiveSide={setBuildSide} onSave={saveBuild}
+            activeSide={buildSide} onActiveSide={setBuildSide} onSave={saveBuild} auto={asked.current === buildItem.id}
             onClose={() => { setBuildFor(null); setBuildClosed(buildItem.id); }} />
         )}
 
@@ -1533,58 +1594,53 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
 
         <button type="button" className={`side-arrow ${showSide ? "open" : ""}`} onClick={() => setShowSide((v) => !v)} aria-expanded={showSide}
           title={showSide ? "Close the takeoff panel (P)" : "Open the takeoff panel (P)"} aria-label={showSide ? "Close the takeoff panel" : "Open the takeoff panel"}><i aria-hidden="true" /></button>
-        <aside className={`side ${showSide ? "" : "shut"}`} aria-label="Takeoff" aria-hidden={!showSide}>
-          <div className="side-head"><span>Takeoff</span></div>
-          <div className="side-body">
+        <RightPanel open={showSide} tab={rightTab} onTab={setRightTab} sheet={sheet} workflow={workflow} locked={locked}
+          items={items} classes={classes} hidden={hidden} onShow={showTypes} selectedId={selectedId}
+          onRescan={() => void runWallAction(`${workflowPath}/rescan`)} onFindRooms={() => void findRooms()}
+          onVerifyScale={() => updateScale()}
+          onPresetScale={(label) => {
+            const p = SCALE_PRESETS.find((x) => x.label === label);
+            if (p && sheet) void updateScale({ pixels_per_foot: sheet.dpi * p.inchesPerFoot, scale_text: p.label, scale_source: "preset" });
+          }}
+          onCalibrate={() => chooseTool("calibrate")}
+          onMaterials={(id) => { setTool("select"); setSelectedId(id); setBuildFor(null); setBuildClosed(id); setShowFor(id); }}
+          onHeights={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildFor(null); setBuildClosed(id); setHeightsFor(id); }}
+          onDouble={(id) => void doubleTrace(id)} onDelete={(id) => void deleteItem(id)}
+          legendTree={<>
             {workflowLoadError && (
-              <div className="wall-review-callout wall-review-error" role="alert">
-                <span>{workflowLoadError}</span>
-                {!processing && <button className="small" onClick={fetchWorkflow}>Reload</button>}
-              </div>
-            )}
-            {sheet && (
-              <SplitHeightsContext.Provider value={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildFor(null); setBuildClosed(id); setHeightsFor(id); }}>
-              <HeightPanel sheet={sheet} locked={locked} onVerifyScale={() => updateScale()}
-                onPresetScale={(p) => void updateScale({ pixels_per_foot: sheet.dpi * p.inchesPerFoot, scale_text: p.label, scale_source: "preset" })}
-                onDrawScale={() => chooseTool("calibrate")}>
-                <TakeoffTree sheets={sheets} floors={floors} classes={classes} currentId={sheetId} takeoff={takeoff} items={items}
-                  scaleVerified={sheet.scale_verified && !!sheet.pixels_per_foot} hidden={hidden} onShow={showTypes}
-                  onColor={(id, color) => void setTypeColor(id, color)} onDraw={drawMore} onTraceTag={traceTag}
-                  onRescan={() => void runWallAction(`${workflowPath}/rescan`)} rescanning={busy || processing} onOpenPlan={openPlan}
-                  open={folders} onToggle={(key, value) => setFolders((f) => ({ ...f, [key]: value }))}
-                  selectedId={selectedId} onRemoveRun={(id) => void deleteItem(id)}
-                  onSelectRun={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildClosed(null); setQuietId(null); }}
-                  onShowMaterials={(id) => { setTool("select"); setSelectedId(id); setBuildFor(null); setBuildClosed(id); setShowFor(id); }} />
-              </HeightPanel>
-              </SplitHeightsContext.Provider>
-            )}
-          </div>
-        </aside>
+            <div className="wall-review-callout wall-review-error" role="alert">
+              <span>{workflowLoadError}</span>
+              {!processing && <button className="small" onClick={fetchWorkflow}>Reload</button>}
+            </div>
+          )}
+            {renderTree("legend")}
+          </>}
+          floorsTree={renderTree("floors")} />
       </div>
 
-      <QuantityDrawer floors={floors} currentId={sheetId} hidden={hidden} open={listOpen} onOpen={setListOpen} onOpenPlan={openPlan}
+      <QuantityDrawer floors={floors} classes={classes} currentId={sheetId} hidden={hidden} onShow={showTypes} open={listOpen} onOpen={setListOpen} onOpenPlan={openPlan}
         onExport={(kind) => void download(`/projects/${projectId}/export.${kind}`, kind === "pdf" ? "annotated-plans.pdf" : `takeoff.${kind}`)} />
 
       <footer className="statusbar" aria-live="polite">
         {planReady === false && <span className="small muted">Scale and tag marking start when the processing is done.</span>}
         <span className="scale-ctl">
-          Scale
-          <select aria-label="Scale" value={presetValue} disabled={!sheet || locked}
-            onChange={(e) => {
-              const p = SCALE_PRESETS.find((x) => x.label === e.target.value);
-              if (p && sheet) void updateScale({ pixels_per_foot: sheet.dpi * p.inchesPerFoot, scale_text: p.label, scale_source: "preset" });
-            }}>
-            <option value="">{sheet?.pixels_per_foot ? sheet.scale_text || "Custom" : "Set scale…"}</option>
-            {SCALE_PRESETS.map((p) => <option key={p.label} value={p.label}>{p.label}</option>)}
-          </select>
-          <button type="button" className="small" disabled={locked} onClick={() => chooseTool("calibrate")} title="Click two ends of a known length (K)">Calibrate</button>
-          {sheet && <span className={sheet.scale_verified ? "" : "warn"}>{sheet.pixels_per_foot ? `(${scaleNote})` : ""}</span>}
+          Scale:
+          <b className="sb-scale">{sheet?.pixels_per_foot ? sheet.scale_text || "Custom" : "Not set"}</b>
+          <button type="button" className="small" disabled={locked} onClick={() => chooseTool("calibrate")} title="Click two ends of a known length (K)">
+            <Icon name="calibrate" size={13} /> Calibrate
+          </button>
         </span>
-        <span>Sheet <b>{idx + 1}</b> of {sheets.length}</span>
-        <span><b>{items.length}</b> items</span>
-        {sel && <span>Selected <b>{formatQty(sel.kind, sel.quantity).split("  ")[0]}</b></span>}
+        <span className="sb-sep" aria-hidden="true" />
+        <span>Sheet {idx + 1} of {sheets.length}</span>
+        <span className="sb-sep" aria-hidden="true" />
+        <span>{items.length} elements</span>
+        {sheet && !sheet.pixels_per_foot && <span className="sb-warn"><Icon name="alert" size={13} /> No scale. Use Calibrate or Pick from Scale.</span>}
+        {sheet && sheet.pixels_per_foot && !sheet.scale_verified && <span className="sb-warn"><Icon name="alert" size={13} /> Scale not verified yet.</span>}
         <span className="spacer" />
-        <span className="hint">Space + drag to pan, scroll to zoom, Shift for straight lines, Cmd/Ctrl+Z to undo</span>
+        <span>Cursor: X: <b>{cursorAt && sheet?.pixels_per_foot ? `${(cursorAt[0] / sheet.pixels_per_foot).toFixed(2)} ft` : "–"}</b></span>
+        <span>Y: <b>{cursorAt && sheet?.pixels_per_foot ? `${(cursorAt[1] / sheet.pixels_per_foot).toFixed(2)} ft` : "–"}</b></span>
+        <span>Length: <b>{sel && sel.kind === "linear" ? formatQty("linear", sel.quantity).split("  ")[0] : "–"}</b></span>
+        <span>Area: <b>{sel && sel.kind === "area" ? formatQty("area", sel.quantity).split("  ")[0] : "–"}</b></span>
       </footer>
     </div>
   );

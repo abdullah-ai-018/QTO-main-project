@@ -1,8 +1,5 @@
 "use client";
 
-import Link from "next/link";
-import Icon from "@/components/layout/Icon";
-
 /** One open plan. The list is kept per project in this browser tab (sessionStorage), so it survives moving between plans. */
 export interface OpenTab {
   sheetId: string;
@@ -37,27 +34,4 @@ export function addTab(projectId: string, tab: OpenTab): OpenTab[] {
   writeTabs(projectId, next);
   return next;
 }
-
-/** The row of open plans: click one to show it, x to close it. Stays on one line and scrolls sideways if needed. */
-export default function SheetTabs({ projectId, activeId, tabs, onClose }: {
-  projectId: string; activeId: string; tabs: OpenTab[]; onClose: (sheetId: string) => void;
-}) {
-  // The row is drawn even when empty: it is a row of the viewer's grid, and without it the canvas loses its height.
-  return (
-    <nav className="sheet-tabs" aria-label="Open plans">
-      {tabs.map((t) => {
-        const on = t.sheetId === activeId;
-        return (
-          <div key={t.sheetId} className={`sheet-tab ${on ? "on" : ""}`}>
-            <Link href={`/projects/${projectId}/sheets/${t.sheetId}`} aria-current={on ? "page" : undefined} title={t.label}>
-              {t.label || "Plan"}
-            </Link>
-            <button type="button" className="sheet-tab-x" onClick={() => onClose(t.sheetId)} aria-label={`Close ${t.label}`} title="Close this plan">
-              <Icon name="close" size={12} />
-            </button>
-          </div>
-        );
-      })}
-    </nav>
-  );
-}
+// The open plans are drawn as tabs by PlanBar (the bar under the viewer's header).

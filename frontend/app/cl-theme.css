@@ -132,3 +132,7 @@ html:root[data-theme] .qa-root .qa-retry:hover { background: rgba(255, 255, 255,
 .pj-scene { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; background: radial-gradient(620px 460px at 62% 46%, rgba(252, 224, 17, .13), transparent 70%), radial-gradient(520px 520px at 8% 92%, rgba(252, 224, 17, .07), transparent 70%), #09090b; animation: pj-scene-in 1s ease both; }
 .pj-scene .bp { position: absolute; inset: 0; width: 100%; height: 100%; }
 @keyframes pj-scene-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* Still screens: the projects list and a project page show their layout without any moving background or entrance animation. */
+.shell::before, .shell::after, .pj-scene, .dx-bg, .dx-side, .dx-side *, .dx-add, .dx-add *, .dx-glass,
+.pj-card, .pj-proj .pj-sheets .sheet-card, .pj-proj .sheet-card img.thumb { animation: none !important; }
