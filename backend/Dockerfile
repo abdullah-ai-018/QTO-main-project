@@ -13,13 +13,10 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-# OCR stack first, in its own layer: ~100 packages that rarely change.
-# The pip cache mount keeps downloads between rebuilds (not stored in the image).
-COPY requirements-ocr.txt .
-RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements-ocr.txt
-
-COPY requirements.txt .
-RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt
+# Resolve application and OCR dependencies together so shared packages are installed once.
+# The pip cache mount reuses downloads between rebuilds.
+COPY requirements.txt requirements-ocr.txt ./
+RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt -r requirements-ocr.txt
 
 # Second OCR engine, OCRia-nano-1 (LiteParse), for pages PaddleOCR cannot read. Optional: neither step may fail the
 # build, and without it OCR uses PaddleOCR alone.

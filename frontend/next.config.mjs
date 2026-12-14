@@ -1,6 +1,8 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  output: process.env.BUILD_STANDALONE === "1" ? "standalone" : undefined,
+  poweredByHeader: false,
   devIndicators: { position: "bottom-right" },
   // There is no login: the old login addresses lead into the app.
   async redirects() {

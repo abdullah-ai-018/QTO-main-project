@@ -607,7 +607,9 @@ def _render(page: "fitz.Page", out_path: str, max_px: int, dpi: float, thumb_pat
     if max(pw, ph) * zoom > max_px:
         zoom = max_px / max(pw, ph)
     pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
-    pix.save(out_path)
+    # Use Python's file handling so deeply nested Windows storage paths work too.
+    with open(out_path, "wb") as output:
+        output.write(pix.tobytes("png"))
     if thumb_path:
         small = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
         small.thumbnail((THUMB_PX, THUMB_PX), Image.LANCZOS)
@@ -710,7 +712,7 @@ class PageRenderer:
                     self._stop_locked()
                     break
                 self._cond.wait(1.0)
-            return self._ready.get(index)
+            return self._ready.pop(index, None)
 
     def close(self) -> None:
         with self._cond:
@@ -1069,9 +1071,9 @@ def _context_statuses(plan_id: str) -> dict[str, str] | None:
     from app.core.context_db import ContextSessionLocal, init_context_database
     from app.services.context import store
 
-    if not init_context_database():
-        return None
     try:
+        if not init_context_database():
+            return None
         with ContextSessionLocal() as context:
             return store.page_statuses(context, plan_id)
     except Exception:  # noqa: BLE001 - an unreachable context database is a failed step, never a crash of the page
@@ -1117,9 +1119,8 @@ def work_is_overdue(db: Session, plan: PlanFile) -> bool:
     return _older_than(_last_saved(plan, sheets), STUCK_GRACE_S)
 
 
-def _ocr_lost(row: WallPage, overdue: bool) -> bool:
+def _ocr_lost(until: str | None, overdue: bool) -> bool:
     """A page still waiting for an OCR task that will not come: its pending time lapsed, or it was never queued."""
-    until = (row.ocr or {}).get("pending_until")
     return datetime.fromisoformat(until) <= datetime.now(timezone.utc) if until else overdue
 
 
@@ -1139,8 +1140,9 @@ def processing_state(db: Session, plan: PlanFile) -> dict:
     one exception is a PDF whose render failed with nothing to open, which stays refused. Nothing here starts any work."""
     from app.services.documents.ocr_fallback import CORNER_REASON, SCANNED_PENDING
 
-    sheets: dict[int, Sheet] = {}
-    for sheet in db.query(Sheet).filter(Sheet.file_id == plan.id).order_by(Sheet.page_index, Sheet.created_at, Sheet.id):
+    sheets = {}
+    for sheet in (db.query(Sheet.id, Sheet.page_index, Sheet.created_at).filter(Sheet.file_id == plan.id)
+                  .order_by(Sheet.page_index, Sheet.created_at, Sheet.id)):
         sheets.setdefault(sheet.page_index, sheet)
     total = plan.page_count or len(sheets)
     pages = {sheet.id: index + 1 for index, sheet in sheets.items()}
@@ -1208,11 +1210,13 @@ def processing_state(db: Session, plan: PlanFile) -> dict:
             else:
                 steps.append(_step("page_text", DONE, f"Page text saved for all {count} pages"))
 
-    waiting = [row for row in db.query(WallPage).join(Sheet, Sheet.id == WallPage.sheet_id)
-               .filter(Sheet.file_id == plan.id) if (row.ocr or {}).get("status") == SCANNED_PENDING]
+    waiting = (db.query(WallPage.sheet_id, WallPage.ocr["reason"].as_string().label("reason"),
+                        WallPage.ocr["pending_until"].as_string().label("pending_until"))
+               .join(Sheet, Sheet.id == WallPage.sheet_id)
+               .filter(Sheet.file_id == plan.id, WallPage.ocr["status"].as_string() == SCANNED_PENDING).all())
 
     def ocr_step(key: str, rows: list, running: str, lost_text: str, done: str) -> None:
-        lost = [row for row in rows if _ocr_lost(row, overdue)]
+        lost = [row for row in rows if _ocr_lost(row.pending_until, overdue)]
         if len(rows) > len(lost):
             steps.append(_step(key, RUNNING, f"{running}: {len(rows) - len(lost)} left"))
         elif lost:
@@ -1226,7 +1230,7 @@ def processing_state(db: Session, plan: PlanFile) -> dict:
     if not rendered:
         after_render("title_block", "Waiting for the pages to render")
     else:
-        ocr_step("title_block", [row for row in waiting if row.ocr.get("reason") == CORNER_REASON],
+        ocr_step("title_block", [row for row in waiting if row.reason == CORNER_REASON],
                  "Reading sheet numbers and titles", "Sheet numbers and titles were not read", "Sheet numbers and titles read")
 
     # 4. classify: every page has its page classification (the wall analysis of the PDF).
@@ -1235,9 +1239,10 @@ def processing_state(db: Session, plan: PlanFile) -> dict:
     else:
         from app.services.ai.wall_workflow import classification_stopped
 
-        classified = {row.sheet_id for row in db.query(WallPage).join(Sheet, Sheet.id == WallPage.sheet_id)
-                      .filter(Sheet.file_id == plan.id) if row.classification is not None}
-        done = sum(1 for sheet in sheets.values() if sheet.id in classified)
+        done = sum(
+            classification is not None
+            for (classification,) in db.query(WallPage.classification).filter(WallPage.sheet_id.in_(pages))
+        )
         reason = classification_stopped(db, plan) if done < count else None
         if done >= count:
             steps.append(_step("classify", DONE, f"{count} pages classified"))

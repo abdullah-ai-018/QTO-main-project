@@ -6,8 +6,8 @@ import uuid
 import fitz
 
 from app.core.db import SessionLocal
-from app.models import Project, Sheet, User
-from app.seed import DEMO_EXPECTED_LF, main as seed, sample_plan_pdf
+from app.models import Sheet
+from app.seed import DEMO_EXPECTED_LF, sample_plan_pdf, seed_demo as seed
 from app.services.detection.wall_detect import detect
 
 API = "http://localhost:8000"
@@ -80,10 +80,8 @@ sres = detect(sp, DPI, PPF)
 check(sres["stats"]["lines"] == 0 and not sres["walls"], "scanned page: no vectors, no walls")
 
 # ---- API ----
-seed()
+proj = seed()
 db = SessionLocal()
-user = db.query(User).filter(User.email == "demo@example.com").first()
-proj = db.query(Project).filter(Project.org_id == user.org_id).order_by(Project.created_at.desc()).first()
 sheets = db.query(Sheet).filter(Sheet.project_id == proj.id).order_by(Sheet.sort_order).all()
 db.close()
 plan = sheets[0]

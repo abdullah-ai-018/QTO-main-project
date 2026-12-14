@@ -114,7 +114,6 @@ export default function QuantityDrawer({ floors, classes, currentId, hidden, onS
   const chip = (id: KindFilter, label: string) => (
     <button key={id} type="button" className={kind === id ? "on" : ""} onClick={() => setKind(kind === id ? "all" : id)}>{label}</button>
   );
-  const cols = 6 + extra.length;
 
   return (
     <div ref={root} className={`qd ${open ? "open" : ""} ${dragging ? "dragging" : ""}`} style={height ? { "--qd-h": `${height}px` } as React.CSSProperties : undefined}>

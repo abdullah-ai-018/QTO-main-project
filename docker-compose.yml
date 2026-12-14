@@ -4,17 +4,26 @@ name: drywall-takeoff
 x-context-env: &context-env
   CONTEXT_DATABASE_URL: ${CONTEXT_DATABASE_URL:-postgresql+psycopg://drywall_context:drywall_context@context-db:5432/drywall_context}
 
+x-worker: &worker
+  image: drywall-takeoff-backend:dev
+  pull_policy: never
+  env_file: .env
+  environment: *context-env
+  depends_on:
+    backend:
+      condition: service_healthy
+
 services:
   db:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: drywall
-      POSTGRES_PASSWORD: drywall
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-drywall}
       POSTGRES_DB: drywall
     volumes:
       - pgdata:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U drywall -d drywall"]
       interval: 3s
@@ -54,90 +63,70 @@ services:
       PYTHONPATH: /app
       <<: *context-env
     volumes:
-      - ./backend:/app  # code, tests, scripts, pytest.ini (hot reload)
+      - ./backend:/app  # code, tests, scripts and pytest.ini
       - storage:/data/storage
       - ocr_models:/root/.paddlex
     ports:
-      - "8000:8000"
+      - "${QTO_BIND_HOST:-127.0.0.1}:8000:8000"
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      start_period: 60s
+      retries: 36
 
   worker:
-    image: drywall-takeoff-backend:dev
-    env_file: .env
-    environment:
-      <<: *context-env
+    <<: *worker
     volumes:
       - ./backend:/app
       - storage:/data/storage
       - ocr_models:/root/.paddlex
       - ocria_models:/root/.cache/liteparse  # weights of the second OCR engine
-    depends_on:
-      db:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
     # Wall analysis only (model calls, mostly waiting on the network). Rendering and slow text reading have their own.
     command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=4 -Q celery -n worker@%h
 
   # Reads uploaded PDFs: renders their pages (each page in its own process, see pdf_processing.PageRenderer) and
   # saves each sheet. Its own worker, so a busy wall analysis of another project never holds up an upload.
   renderer:
-    image: drywall-takeoff-backend:dev
-    env_file: .env
-    environment:
-      <<: *context-env
+    <<: *worker
     volumes:
       - ./backend:/app
       - storage:/data/storage
       - ocr_models:/root/.paddlex
-    depends_on:
-      db:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
     command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=2 -Q render -n renderer@%h
 
   # Saves each PDF's text for the assistant and search (OCR where needed, embeddings), one job at a time at a lower
   # CPU priority, so it never delays wall analysis. Every OCR page task (retry_page_ocr, read_title_corner) runs here,
   # one at a time: concurrency must stay 1. The render queue has its own worker and runs no OCR.
   indexer:
-    image: drywall-takeoff-backend:dev
-    env_file: .env
-    environment:
-      <<: *context-env
+    <<: *worker
     volumes:
       - ./backend:/app
       - storage:/data/storage
       - ocr_models:/root/.paddlex
       - ocria_models:/root/.cache/liteparse  # weights of the second OCR engine
     depends_on:
-      db:
+      backend:
         condition: service_healthy
-      redis:
+      context-db:
         condition: service_healthy
     command: nice -n 10 celery -A app.worker.celery_app worker --loglevel=info --concurrency=1 -Q indexing -n indexer@%h
 
   frontend:
-    build: ./frontend
-    # Built, then served, so every page opens at once. After changing frontend code: docker compose restart frontend
-    # For live reload while working on the frontend, run it with the image's own command instead (npm run dev).
-    command: sh -c "npm run build && npm start"
-    environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8000
-      WATCHPACK_POLLING: "true"
-    volumes:
-      - ./frontend:/app
-      - /app/node_modules
-      - /app/.next
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
     ports:
-      - "3000:3000"
+      - "${QTO_BIND_HOST:-127.0.0.1}:3000:3000"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
 
 volumes:
   pgdata:

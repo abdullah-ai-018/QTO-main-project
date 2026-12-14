@@ -1,6 +1,7 @@
 """There is no login. The app belongs to one seeded account (settings.app_user_email); every request acts as it."""
 
 from fastapi import Depends, HTTPException, status
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -18,7 +19,14 @@ def seeded_user(db: Session) -> User:
         db.flush()
         user = User(org_id=org.id, email=email, name="Contractors List", password_hash="", role="owner")
         db.add(user)
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            # Another request may have created the account while this transaction was running.
+            user = db.query(User).filter(User.email == email).first()
+            if user is None:
+                raise
     return user
 
 

@@ -31,7 +31,9 @@ added, add a row to `backend/tests/README.md` and a line to `ARCHITECTURE.md`.
 ```powershell
 docker compose exec backend pip install -r requirements-dev.txt
 docker compose exec backend sh -c "pip install -q -r requirements-dev.txt && python -m pytest -q"   # the whole suite, offline, providers stubbed
-docker compose exec frontend npx tsc --noEmit            # type check
+Set-Location frontend
+npm ci
+npm run typecheck
 ```
 
 The tests need no API keys. They use an in-memory database and stub the model providers. Run `pytest` after any
@@ -42,7 +44,7 @@ Gotchas seen while developing:
 
 - `docker compose restart` does not re-read `.env`; use `up -d --force-recreate`.
 - Recreating a container loses `pip install -r requirements-dev.txt`; install again before testing.
-- The workers (`worker`, `indexer`) do not hot-reload; restart them after a backend change.
+- Restart the API and workers after a backend change with `docker compose restart backend worker renderer indexer`.
 - A task that reads text or runs OCR belongs on the `indexing` queue (`INDEXING_TASKS` in `worker.py`), served by
   `indexer`; a worker started without `-Q` serves only the default `celery` queue.
 - In Git Bash prefix Docker commands that take Linux paths with `MSYS_NO_PATHCONV=1`.

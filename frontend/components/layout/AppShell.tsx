@@ -1,9 +1,7 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useState } from "react";
 import Brand from "@/components/layout/Brand";
-import Icon from "@/components/layout/Icon";
 import ThemeToggle from "@/components/layout/ThemeToggle";
 import { api } from "@/lib/api";
 import type { User } from "@/lib/types";

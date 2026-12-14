@@ -60,7 +60,7 @@ html:root[data-theme] .viewer-shell .vt-search input { background: transparent; 
 :root[data-theme] .viewer-shell .gallery-grid a:hover { background: var(--sunken); border-color: #fce011; }
 :root[data-theme] .viewer-shell .gallery-grid a.on { border-color: #fce011; box-shadow: 0 0 0 1px #fce011; }
 :root[data-theme] .viewer-shell .gallery-grid .lbl { color: var(--ink); }
-:root[data-theme] .viewer-shell .gallery-grid img, :root[data-theme] .viewer-shell .gallery-grid .ph { background: #fff; }
+:root[data-theme] .viewer-shell .gallery-grid img { background: #fff; }
 
 /* right panel: heights and walls */
 :root[data-theme] .viewer-shell .side, :root[data-theme] .viewer-shell .side-head { background: var(--surface); }

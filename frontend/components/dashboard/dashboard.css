@@ -4,7 +4,7 @@
 .dx { --y: #fce011; --ink: #101014; --soft: #2f3038; --faint: #494a55; --line: rgba(16, 16, 24, .12);
   --bad: #e11d48; --ok: #15803d; --info: #0284c7;
   position: relative; isolation: isolate; display: flex; align-items: flex-start; gap: 18px; min-height: 100vh; padding: 16px;
-  background: #fff; color: var(--ink); font-family: var(--font-archivo), "Plus Jakarta Sans", sans-serif; font-size: 13px; }
+  background: #fff; color: var(--ink); font-family: var(--font); font-size: 13px; }
 .dx *, .dx *::before, .dx *::after { box-sizing: border-box; }
 .dx h1, .dx h2, .dx h3 { margin: 0; color: var(--ink); letter-spacing: -.02em; }
 .dx h1 { font-size: 30px; font-weight: 800; line-height: 1.1; }

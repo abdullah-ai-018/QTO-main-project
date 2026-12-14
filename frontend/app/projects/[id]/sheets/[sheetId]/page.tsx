@@ -28,7 +28,7 @@ import WallHeightsPopup from "@/components/viewer/WallHeightsPopup";
 import { SplitHeightsContext } from "@/components/viewer/TakeoffPanel";
 import MaterialsPopup from "@/components/viewer/MaterialsPopup";
 import WallBuildPopup, { type BuildSave } from "@/components/viewer/WallBuildPopup";
-import { api, API_URL, useAuthedImage } from "@/lib/api";
+import { api, API_URL, useApiImage } from "@/lib/api";
 import { formatQty, parseFeet, polylineLength, SCALE_PRESETS } from "@/lib/geometry";
 import { keysBelongToPopup } from "@/lib/keyboard";
 import { usePopup } from "@/lib/popup";
@@ -120,8 +120,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   }
   const asked = useRef<string | null>(null); // the wall the app itself asks the missing material for
   const [buildFor, setBuildFor] = useState<string | null>(null); // a wall whose materials should be asked now
-  const [buildClosed, setBuildClosed] = useState<string | null>(null);
-  const [quietId, setQuietId] = useState<string | null>(null); // selected by a right-click: no materials popup for it
   const [buildSide, setBuildSide] = useState<0 | 1>(0);
   const [showFor, setShowFor] = useState<string | null>(null); // a wall whose counted materials are shown (read only)
   const [heightsFor, setHeightsFor] = useState<string | null>(null); // a wall being split into heights
@@ -149,7 +147,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [selectedWallId, setSelectedWallId] = useState<string | null>(null);
-  const [focusWall, setFocusWall] = useState<{ at: Point } | null>(null);
   const [markups, setMarkups] = useState<SheetMarkup[]>([]);
   const [selectedMarkupId, setSelectedMarkupId] = useState<string | null>(null);
   const [markIdx, setMarkIdx] = useState(0);
@@ -349,7 +346,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       const copy = await api<TakeoffItem>(`/items/${source.id}/duplicate`, { method: "POST", body: { dx, dy } });
       setItems((xs) => [...xs, copy]);
       setSelectedId(copy.id);
-      setBuildClosed(copy.id);
       if (!sourceId) setPasteStep(step);
       recordCreate("paste", [copy]);
     } catch (e) {
@@ -386,7 +382,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       recordCreate("fill floor", [made]);
       setTool("select");
       setSelectedId(made.id);
-      setBuildClosed(made.id);
       say(made.quantity !== null ? `Floor filled: ${formatQty("area", made.quantity)}` : "Floor filled. Set the scale to see its area.");
     } catch (e) {
       setError((e as Error).message);
@@ -547,7 +542,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   }, [sheet?.id, gated]); // eslint-disable-line react-hooks/exhaustive-deps
   // A small popup with a turning circle shows from the click until the new picture is on screen.
   const [cleanBusy, setCleanBusy] = useState<string | null>(null);
-  const imageUrl = useAuthedImage(sheet && !gated ? `/sheets/${sheet.id}/image${cleanView ? "?clean=true&v=2" : ""}` : null, () => setImageFailed(true));
+  const imageUrl = useApiImage(sheet && !gated ? `/sheets/${sheet.id}/image${cleanView ? "?clean=true&v=2" : ""}` : null, () => setImageFailed(true));
   const fetchWorkflow = useCallback(async () => {
     setWorkflowLoadError("");
     try {
@@ -706,14 +701,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     }
   };
 
-  function locateWall(wall: WorkflowWall) {
-    selectWall(wall.id);
-    const box = wall.detection_box;
-    const path = wall.detection_paths[0] || wall.annotation?.boundaries[0];
-    const at: Point | undefined = box ? [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2] : path?.[Math.floor(path.length / 2)];
-    if (at) setFocusWall({ at });
-  }
-
   /** Walls whose two sides carry different boards and are not double traced yet: shown with a red mark. */
   const doubleFlags = useMemo(() => new Set((takeoff?.rows || []).flatMap((r) => r.runs.filter((x) => x.needs_double).map((x) => x.id))), [takeoff]);
 
@@ -863,8 +850,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       const first = reply.item.id, second = reply.twin.id;
       record({ label: "double trace", undo: async () => { await removeSecondFace(first); }, redo: async () => { await addSecondFace(first, second); } });
       setSelectedId(reply.item.id);
-      setBuildClosed(null);
-      setQuietId(null);
       // Each face takes its board from the legend by itself. The materials are only asked for when a side has none.
       const run = reply.takeoff.rows.flatMap((r) => r.runs).find((r) => r.id === reply.item.id);
       if (run?.needs_material) setBuildFor(reply.item.id);
@@ -887,8 +872,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       // With no second face left to bring back (it was deleted on its own) there is nothing to undo.
       if (second) record({ label: "back to one trace", undo: async () => { await addSecondFace(first, second); }, redo: async () => { await removeSecondFace(first); } });
       setSelectedId(reply.item.id);
-      setBuildClosed(null);
-      setQuietId(null);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -947,7 +930,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       setItems((xs) => xs.map((x) => (x.id === reply.item.id ? reply.item : x)));
       setClasses((cs) => cs.map((c) => (c.id === reply.classification.id ? reply.classification : c)));
       setBuildFor(null);
-      setBuildClosed(id);
       void fetchTakeoff();
       return true;
     } catch (e) {
@@ -1020,17 +1002,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     }
   }
 
-  async function saveHeight(feet: number | null, note: string | null) {
-    setError("");
-    try {
-      setSheet(await api<Sheet>(`/sheets/${sheetId}`, { method: "PATCH", body: { wall_height_ft: feet, wall_height_note: note } }));
-      return true;
-    } catch (reason) {
-      setError((reason as Error).message);
-      return false;
-    }
-  }
-
   /** Set scale: the line the estimator drew is asked for its real length in the app's own box, not the browser's. */
   function calibrate(pixelLength: number) {
     setAsk({ kind: "calibrate", pixels: pixelLength });
@@ -1092,8 +1063,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       removed: wall.review_status === "removed",
     }));
   }, [workflow]);
-  const scaleNote = !sheet?.scale_verified ? "unverified"
-    : sheet.scale_verification?.method === "automatic" ? "auto-verified" : "verified";
 
   // Draw more of a wall type or area, from the tree or the assemblies list.
   const drawMore = (c: Classification) => {
@@ -1227,11 +1196,11 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       { name: "Walls", actions: [
         doubleAction,
         { id: "e-materials", label: "Materials", icon: "layers", disabled: !selectedWall,
-          run: () => { if (selectedId) { setTool("select"); setShowFor(selectedId); setBuildFor(null); setBuildClosed(selectedId); } }, hint: "Show what the selected wall is counted with" },
+          run: () => { if (selectedId) { setTool("select"); setShowFor(selectedId); setBuildFor(null); } }, hint: "Show what the selected wall is counted with" },
         { id: "e-change", label: "Change materials", icon: "calc", disabled: !selectedWall,
-          run: () => { if (selectedId) { setShowFor(null); setBuildClosed(null); setBuildFor(selectedId); } }, hint: "Change what goes on each side of the selected wall" },
+          run: () => { if (selectedId) { setShowFor(null); setBuildFor(selectedId); } }, hint: "Change what goes on each side of the selected wall" },
         { id: "e-height", label: "Split into heights", icon: "resize", disabled: !selectedWall,
-          run: () => { if (selectedId) { setTool("select"); setHeightsFor(selectedId); setShowFor(null); setBuildFor(null); setBuildClosed(selectedId); } }, hint: "Give parts of the selected wall their own heights" },
+          run: () => { if (selectedId) { setTool("select"); setHeightsFor(selectedId); setShowFor(null); setBuildFor(null); } }, hint: "Give parts of the selected wall their own heights" },
       ] },
       { name: "Edit", actions: [
         { id: "undo", label: "Undo", key: "Ctrl+Z", icon: "undo", disabled: !undoStack.current.length, run: () => step("undo"), hint: "Undo the last change" },
@@ -1279,19 +1248,19 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     router.push(`/projects/${projectId}/sheets/${id}`);
   };
   const overlaySheet = sheets.find((s) => s.id === overlayId && s.id !== sheetId) || null;
-  const overlayUrl = useAuthedImage(overlaySheet ? `/sheets/${overlaySheet.id}/image` : null);
+  const overlayUrl = useApiImage(overlaySheet ? `/sheets/${overlaySheet.id}/image` : null);
 
   /** The floor-plan tree of the right panel. "floors": the plans with their traced walls, materials and floor total. "legend": the wall types still to trace. */
   const renderTree = (part: "floors" | "legend") => sheet ? (
-    <SplitHeightsContext.Provider value={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildFor(null); setBuildClosed(id); setHeightsFor(id); }}>
+    <SplitHeightsContext.Provider value={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildFor(null); setHeightsFor(id); }}>
       <TakeoffTree part={part} sheets={sheets} floors={floors} classes={classes} currentId={sheetId} takeoff={takeoff} items={items}
                   scaleVerified={sheet!.scale_verified && !!sheet!.pixels_per_foot} hidden={hidden} onShow={showTypes}
                   onColor={(id, color) => void setTypeColor(id, color)} onDraw={drawMore} onTraceTag={traceTag}
                   onRescan={() => void runWallAction(`${workflowPath}/rescan`)} rescanning={busy || processing} onOpenPlan={openPlan}
                   open={folders} onToggle={(key, value) => setFolders((f) => ({ ...f, [key]: value }))}
                   selectedId={selectedId} onRemoveRun={(id) => void deleteItem(id)}
-                  onSelectRun={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildClosed(null); setQuietId(null); }}
-                  onShowMaterials={(id) => { setTool("select"); setSelectedId(id); setBuildFor(null); setBuildClosed(id); setShowFor(id); }} />
+                  onSelectRun={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); }}
+                  onShowMaterials={(id) => { setTool("select"); setSelectedId(id); setBuildFor(null); setShowFor(id); }} />
     </SplitHeightsContext.Provider>
   ) : null;
 
@@ -1424,7 +1393,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             active={active}
             tool={tool}
             selectedId={selectedId}
-            onSelect={(id) => { if (id && locks.has(items.find((x) => x.id === id)?.classification_id || "")) return; setSelectedId(id); setQuietId(null); setSelectedMarkupId(null); if (id) setSelectedWallId(null); }}
+            onSelect={(id) => { if (id && locks.has(items.find((x) => x.id === id)?.classification_id || "")) return; setSelectedId(id); setSelectedMarkupId(null); if (id) setSelectedWallId(null); }}
             onCreate={createItem}
             onDelete={deleteItem}
             onCalibrate={calibrate}
@@ -1436,7 +1405,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             wallOverlays={overlays.filter((o) => !o.tag || !hiddenTags.has(o.tag))}
             onWallMenu={(id, x, y, at) => {
               // The menu works on this wall, so it becomes the selection, without the popup a left click opens.
-              if (id !== selectedId) { setSelectedId(id); setQuietId(id); }
+              if (id !== selectedId) { setSelectedId(id); }
               setSelectedMarkupId(null);
               setSelectedWallId(null);
               setStageMenu(null);
@@ -1454,7 +1423,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             showAnnotations={canShowWalls && showAnnotations && showMarks}
             selectedWallId={selectedWallId}
             selectWall={selectWall}
-            focusWall={focusWall}
             marker={marker}
             onUpdate={updateItem}
             onCutout={cutout}
@@ -1501,13 +1469,13 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
           <WallBuildPopup key={`${buildItem.id}:${(buildItem.evidence as { face?: string } | null)?.face || ""}`} item={buildItem} condition={buildCond}
             lengthFt={buildItem.quantity} heightFt={(buildItem.evidence as { height_ft?: number } | null)?.height_ft ?? sheet?.wall_height_ft ?? null}
             activeSide={buildSide} onActiveSide={setBuildSide} onSave={saveBuild} auto={asked.current === buildItem.id}
-            onClose={() => { setBuildFor(null); setBuildClosed(buildItem.id); }} />
+            onClose={() => { setBuildFor(null); }} />
         )}
 
         {shownRow && shownRun && (
           <MaterialsPopup tag={shownRow.tag} color={shownRow.color} run={shownRun}
             onClose={() => setShowFor(null)}
-            onEdit={() => { setShowFor(null); setBuildClosed(null); setBuildFor(shownRun.id); }} />
+            onEdit={() => { setShowFor(null); setBuildFor(shownRun.id); }} />
         )}
 
         {heightsFor && sheet && (() => {
@@ -1530,9 +1498,9 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
           const id = wallMenu.id;
           const entries: MenuEntry[] = [
             ...(isWall ? [
-              { label: "Show materials", icon: "layers" as const, onClick: () => { setShowFor(id); setBuildFor(null); setBuildClosed(id); } },
-              { label: "Change materials…", icon: "resize" as const, onClick: () => { setShowFor(null); setBuildClosed(null); setBuildFor(id); } },
-              { label: "Split into heights…", icon: "resize" as const, onClick: () => { setHeightsFor(id); setShowFor(null); setBuildFor(null); setBuildClosed(id); } },
+              { label: "Show materials", icon: "layers" as const, onClick: () => { setShowFor(id); setBuildFor(null); } },
+              { label: "Change materials…", icon: "resize" as const, onClick: () => { setShowFor(null); setBuildFor(id); } },
+              { label: "Split into heights…", icon: "resize" as const, onClick: () => { setHeightsFor(id); setShowFor(null); setBuildFor(null); } },
               doubled
                 ? { label: "Back to one trace", icon: "wall" as const, onClick: () => void singleTrace(id) }
                 : { label: "Double trace (two sides)", icon: "wall" as const, onClick: () => void doubleTrace(id) },
@@ -1642,8 +1610,8 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             if (p && sheet) void updateScale({ pixels_per_foot: sheet.dpi * p.inchesPerFoot, scale_text: p.label, scale_source: "preset" });
           }}
           onCalibrate={() => chooseTool("calibrate")}
-          onMaterials={(id) => { setTool("select"); setSelectedId(id); setBuildFor(null); setBuildClosed(id); setShowFor(id); }}
-          onHeights={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildFor(null); setBuildClosed(id); setHeightsFor(id); }}
+          onMaterials={(id) => { setTool("select"); setSelectedId(id); setBuildFor(null); setShowFor(id); }}
+          onHeights={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildFor(null); setHeightsFor(id); }}
           onDouble={(id) => void doubleTrace(id)} onDelete={(id) => void deleteItem(id)}
           legendTree={<>
             {workflowLoadError && (

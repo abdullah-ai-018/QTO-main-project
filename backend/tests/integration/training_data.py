@@ -7,8 +7,8 @@ import zipfile
 from PIL import Image
 
 from app.core.db import SessionLocal
-from app.models import AiRun, Project, Sheet, TakeoffItem, User, WallLabel, uid
-from app.seed import main as seed
+from app.models import AiRun, Sheet, TakeoffItem, WallLabel, uid
+from app.seed import seed_demo as seed
 
 API = "http://localhost:8000"
 
@@ -33,17 +33,15 @@ def call(method, path, body=None, token=None, raw=False):
         return e.code, e.read().decode()
 
 
-seed()
+proj = seed()
 db = SessionLocal()
-user = db.query(User).filter(User.email == "demo@example.com").first()
-proj = db.query(Project).filter(Project.org_id == user.org_id).order_by(Project.created_at.desc()).first()
 plan = db.query(Sheet).filter(Sheet.project_id == proj.id).order_by(Sheet.sort_order).first()
 db.close()
 
 # There is no login: the server ignores the token, so it is empty.
 tok = ""
-_, classes = call("GET", f"/projects/{proj.id}/classifications", token=tok)
-wall = next(c for c in classes if c["kind"] == "linear")
+s, wall = call("POST", f"/projects/{proj.id}/classifications", {"name": "Wall", "kind": "linear"}, tok)
+check(s == 201, "manual wall condition created")
 
 s, st0 = call("GET", f"/projects/{proj.id}/training/stats", token=tok)
 check(s == 200 and st0["sheets_labeled"] == 0, f"fresh project has no labels {st0}")

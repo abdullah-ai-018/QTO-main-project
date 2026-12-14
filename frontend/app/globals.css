@@ -28,7 +28,7 @@
   --r-lg: 10px;
   --shadow-pop: 0 1px 2px rgba(23, 34, 44, .08), 0 8px 24px rgba(23, 34, 44, .12);
 
-  --font: var(--font-archivo), "Archivo", system-ui, sans-serif;
+  --font: "Plus Jakarta Sans Variable", system-ui, sans-serif;
   --t-xs: 11.5px;
   --t-sm: 12.5px;
   --t-md: 14px;
@@ -674,7 +674,7 @@ button.primary:active:not(:disabled) { transform: translateY(1px); }
 .gallery-grid a { display: block; padding: 4px; border-radius: 7px; border: 1px solid var(--rule); color: var(--ink); font-size: 11px; text-decoration: none; background: #fff; }
 .gallery-grid a:hover { border-color: #a9c0d4; background: #f4f8fb; }
 .gallery-grid a.on { border-color: var(--vb); box-shadow: 0 0 0 1px var(--vb); }
-.gallery-grid img, .gallery-grid .ph { width: 100%; aspect-ratio: 3 / 2; object-fit: contain; background: #eef2f6; border-radius: 4px; display: block; }
+.gallery-grid img { width: 100%; aspect-ratio: 3 / 2; object-fit: contain; background: #eef2f6; border-radius: 4px; display: block; }
 .gallery-grid .lbl { display: block; margin-top: 3px; font-weight: 600; color: var(--vb); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .canvas-wrap { background: #e9eef4; }

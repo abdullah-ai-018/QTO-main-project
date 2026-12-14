@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import AppShell from "@/components/layout/AppShell";
-import { api, useAuthedImage } from "@/lib/api";
+import { api, useApiImage } from "@/lib/api";
 import { formatFeet } from "@/lib/geometry";
 import type { Classification, Point, Sheet } from "@/lib/types";
 
@@ -52,7 +52,7 @@ export default function ComparePage() {
       .catch((e) => setError(e.message));
   }, [ready, id]);
 
-  const image = useAuthedImage(res ? `/sheets/${oldId}/compare/${newId}/image` : null);
+  const image = useApiImage(res ? `/sheets/${oldId}/compare/${newId}/image` : null);
 
   async function run() {
     setBusy(true);

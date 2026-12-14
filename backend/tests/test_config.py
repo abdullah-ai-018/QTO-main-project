@@ -9,7 +9,7 @@ PROD_DB = "postgresql+psycopg://drywall:s3cret-long@db:5432/drywall"
 
 
 def problems(**kw):
-    base = dict(_env_file=None, env="dev", ai_mock=False,
+    base = dict(_env_file=None, env="dev", ai_mock=False, context_database_url="",
                 database_url="postgresql+psycopg://drywall:drywall@db:5432/drywall")
     return " ".join(startup_problems(Settings(**{**base, **kw})))
 
@@ -20,6 +20,11 @@ def test_dev_allows_the_compose_database_password():
 
 def test_production_refuses_default_db_password_and_ai_mock():
     assert "DATABASE_URL" in problems(env="production")
+    assert "DATABASE_URL" in problems(env="production", database_url=PROD_DB.replace("s3cret-long", "%64rywall"))
+    assert "CONTEXT_DATABASE_URL" in problems(
+        env="production", database_url=PROD_DB,
+        context_database_url="postgresql+psycopg://drywall_context:drywall_context@context-db:5432/drywall_context",
+    )
     assert "AI_MOCK" in problems(env="production", database_url=PROD_DB, ai_mock=True)
     assert problems(env="production", database_url=PROD_DB) == ""
 

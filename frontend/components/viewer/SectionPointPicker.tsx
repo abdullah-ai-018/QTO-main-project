@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { api, useAuthedImage } from "@/lib/api";
+import { api, useApiImage } from "@/lib/api";
 import { usePopup } from "@/lib/popup";
 
 interface Found {
@@ -43,7 +43,7 @@ export default function SectionPointPicker({ sheetId, name, point, onPick, onClo
     return () => { live = false; };
   }, [sheetId, name]);
 
-  const src = useAuthedImage(found ? `/sheets/${found.id}/image` : null, () => setError("The section sheet could not be loaded."));
+  const src = useApiImage(found ? `/sheets/${found.id}/image` : null, () => setError("The section sheet could not be loaded."));
 
   const onClick = (e: React.MouseEvent<HTMLImageElement>) => {
     const img = e.currentTarget;

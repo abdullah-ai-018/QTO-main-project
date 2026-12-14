@@ -4,8 +4,8 @@ import json
 import urllib.request
 
 from app.core.db import SessionLocal
-from app.models import AiRun, Project, Sheet, User
-from app.seed import main as seed
+from app.models import AiRun, Sheet
+from app.seed import seed_demo as seed
 from app.services.ai.ai_tasks import run_ai_job
 from app.services.detection.runs import detect_job
 
@@ -25,11 +25,9 @@ def call(method, path, body=None, token=None):
         return exc.code, None
 
 
-seed()
+project = seed()
 login = {"token": ""}  # there is no login: the server ignores the token
 with SessionLocal() as db:
-    user = db.query(User).filter(User.email == "demo@example.com").first()
-    project = db.query(Project).filter(Project.org_id == user.org_id).order_by(Project.created_at.desc()).first()
     sheet = db.query(Sheet).filter(Sheet.project_id == project.id).order_by(Sheet.sort_order).first()
     legacy = AiRun(project_id=project.id, sheet_id=sheet.id, kind="wall_detect", status="queued")
     db.add(legacy)

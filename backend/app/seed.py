@@ -1,7 +1,7 @@
 """Create a local demo account and a project with a sample floor plan.
 
 Run:  docker compose exec backend python -m app.seed
-The app has no login; it runs as demo@example.com
+The demo project belongs to the configured application account.
 """
 
 import math
@@ -9,14 +9,12 @@ import os
 
 import fitz
 
+from app.core.auth import seeded_user
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.core.migrate import migrate
-from app.models import DEFAULT_PROJECT_SETTINGS, Classification, Organization, PlanFile, Project, User, uid
+from app.models import DEFAULT_PROJECT_SETTINGS, PlanFile, Project, uid
 from app.services.documents.pdf_processing import process_file
-
-DEMO_EMAIL = settings.app_user_email
-
 
 EXT_IN, INT_IN = 8, 6  # wall thickness in inches
 # Wall centerlines in feet: (x1, y1, x2, y2, thickness_in)
@@ -152,35 +150,30 @@ def sample_plan_pdf() -> bytes:
     return doc.tobytes()
 
 
-def main():
-    migrate()
-    db = SessionLocal()
-    user = db.query(User).filter(User.email == DEMO_EMAIL).first()
-    if not user:
-        org = Organization(name="Demo Drywall Co")
-        db.add(org)
+def seed_demo() -> Project:
+    with SessionLocal() as db:
+        user = seeded_user(db)
+        project = Project(org_id=user.org_id, name="Demo Office Building", client="Sample GC",
+                          address="123 Main St", settings=dict(DEFAULT_PROJECT_SETTINGS))
+        db.add(project)
         db.flush()
-        user = User(org_id=org.id, email=DEMO_EMAIL, name="Demo", password_hash="")
-        db.add(user)
+        fid = uid()
+        folder = os.path.join(settings.storage_dir, "projects", project.id, "files")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f"{fid}.pdf")
+        data = sample_plan_pdf()
+        with open(path, "wb") as f:
+            f.write(data)
+        db.add(PlanFile(id=fid, project_id=project.id, filename="demo_office_plans.pdf", path=path, size_bytes=len(data)))
         db.commit()
-
-    project = Project(org_id=user.org_id, name="Demo Office Building", client="Sample GC",
-                      address="123 Main St", settings=dict(DEFAULT_PROJECT_SETTINGS))
-    db.add(project)
-    db.flush()
-
-    fid = uid()
-    folder = os.path.join(settings.storage_dir, "projects", project.id, "files")
-    os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, f"{fid}.pdf")
-    data = sample_plan_pdf()
-    with open(path, "wb") as f:
-        f.write(data)
-    db.add(PlanFile(id=fid, project_id=project.id, filename="demo_office_plans.pdf", path=path, size_bytes=len(data)))
-    db.commit()
-    db.close()
     process_file(fid)
-    print(f"Seeded project '{project.name}'. Log in as {DEMO_EMAIL}")
+    print(f"Seeded project '{project.name}' for {user.email}.")
+    return project
+
+
+def main() -> None:
+    migrate()
+    seed_demo()
 
 
 if __name__ == "__main__":

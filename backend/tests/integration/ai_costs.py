@@ -6,10 +6,11 @@ import urllib.request
 from fastapi import HTTPException
 
 import app.routers.ai as ai_router
+from app.core.auth import seeded_user
 from app.core.config import settings
 from app.core.db import SessionLocal
-from app.models import AiRun, Project, Sheet, User
-from app.seed import main as seed
+from app.models import AiRun, Sheet
+from app.seed import seed_demo as seed
 
 API = "http://localhost:8000"
 
@@ -28,11 +29,10 @@ def refused(fn, status):
     return False, "accepted"
 
 
-seed()
+proj = seed()
 ai_router.run_ai_job_task.delay = lambda *a, **k: None  # never reach a real model
 db = SessionLocal()
-user = db.query(User).filter(User.email == "demo@example.com").first()
-proj = db.query(Project).filter(Project.org_id == user.org_id).order_by(Project.created_at.desc()).first()
+user = seeded_user(db)
 sheet = db.query(Sheet).filter(Sheet.project_id == proj.id).order_by(Sheet.sort_order).first()
 made = []
 

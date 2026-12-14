@@ -1,13 +1,11 @@
 import type { Metadata } from "next";
-import { Plus_Jakarta_Sans } from "next/font/google";
 import Splash from "@/components/layout/Splash";
 import { THEME_BOOT } from "@/lib/theme";
+import "@fontsource-variable/plus-jakarta-sans";
 import "./globals.css";
 import "./theme.css";
 import "./cl-theme.css";
 import "./flat.css";
-
-const jakarta = Plus_Jakarta_Sans({ subsets: ["latin"], weight: ["400", "500", "600", "700", "800"], variable: "--font-archivo", display: "swap" });
 
 export const metadata: Metadata = {
   title: "Contractors List | AI Quantity Takeoff",
@@ -16,7 +14,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={jakarta.variable} data-theme="light" suppressHydrationWarning>
+    <html lang="en" data-theme="light" suppressHydrationWarning>
       <head>
         {/* The saved theme is applied before the first paint. */}
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />

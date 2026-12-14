@@ -133,11 +133,13 @@ export default function ProcessingPopup({ projectId, uploading = false, modal = 
   const stop = snap.loaded && snap.done && !uploading && !warned && !background;
   useEffect(() => {
     if (stop) return;
-    let live = true;
+    const controller = new AbortController();
+    let timer: number | undefined;
+    const interval = snap.done && !uploading ? WARNED_POLL_MS : POLL_MS;
     const tick = async () => {
       try {
-        const gate = await api<ProcessingGate>(`/projects/${projectId}/processing`);
-        if (!live) return;
+        const gate = await api<ProcessingGate>(`/projects/${projectId}/processing`, { signal: controller.signal });
+        if (controller.signal.aborted) return;
         const files = gate.files ?? [];
         const several = files.length > 1;
         setSnap({
@@ -147,13 +149,14 @@ export default function ProcessingPopup({ projectId, uploading = false, modal = 
         });
       } catch {
         /* keep the last status; the next tick tries again */
+      } finally {
+        if (!controller.signal.aborted) timer = window.setTimeout(tick, interval);
       }
     };
     void tick();
-    const timer = window.setInterval(() => void tick(), snap.done && !uploading ? WARNED_POLL_MS : POLL_MS);
     return () => {
-      live = false;
-      window.clearInterval(timer);
+      controller.abort();
+      window.clearTimeout(timer);
     };
   }, [projectId, stop, snap.done, uploading]);
 

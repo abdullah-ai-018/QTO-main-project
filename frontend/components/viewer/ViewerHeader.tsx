@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import Brand from "@/components/layout/Brand";
 import Icon from "@/components/layout/Icon";

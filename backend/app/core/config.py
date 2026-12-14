@@ -1,7 +1,8 @@
 from pydantic_settings import BaseSettings
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 ENVS = {"dev", "staging", "production"}
-DEV_DB_PASSWORD = ":drywall@"  # the docker-compose default, fine on a laptop only
 
 
 class Settings(BaseSettings):
@@ -126,8 +127,19 @@ def startup_problems(s: Settings) -> list[str]:
     if s.env not in ENVS:
         problems.append(f"ENV must be one of {sorted(ENVS)}, not {s.env!r}")
     if s.env == "production":
-        if DEV_DB_PASSWORD in s.database_url:
-            problems.append("DATABASE_URL still uses the default 'drywall' password; set a real one")
+        for name, value, default in (
+            ("DATABASE_URL", s.database_url, "drywall"),
+            ("CONTEXT_DATABASE_URL", s.context_database_url, "drywall_context"),
+        ):
+            if name == "CONTEXT_DATABASE_URL" and not value:
+                continue
+            try:
+                url = make_url(value)
+            except (ArgumentError, ValueError):
+                problems.append(f"{name} is not a valid database URL")
+                continue
+            if url.password == default:
+                problems.append(f"{name} still uses its default password; set a real one")
         if s.ai_mock:
             problems.append("AI_MOCK=true gives canned AI answers; it is not allowed with ENV=production")
     return problems

@@ -1,9 +1,9 @@
 """The numbers of the projects dashboard, counted from what is saved. Nothing here calls a model or starts any work."""
 
-from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.auth import get_current_user
@@ -87,15 +87,16 @@ def dashboard(db: Session = Depends(get_db), user: User = Depends(get_current_us
             count_day(created, "walls")
 
         # only the latest wall analysis of each PDF says whether it failed
-        latest: dict[str, tuple[str, str]] = {}
-        runs = (db.query(AiRun.file_id, AiRun.project_id, AiRun.status)
+        ranked = (db.query(AiRun.project_id, AiRun.status, func.row_number().over(
+                    partition_by=AiRun.file_id, order_by=(AiRun.created_at.desc(), AiRun.id.desc())
+                ).label("rank"))
                 .join(PlanFile, PlanFile.id == AiRun.file_id)
                 .filter(AiRun.project_id.in_(ids), AiRun.kind == "wall_catalog", PlanFile.archived_at.is_(None))
-                .order_by(AiRun.created_at))
-        for file_id, project_id, status in runs:
-            latest[file_id] = (project_id, status)
-        for project_id, status in latest.values():
-            rows[project_id]["analysis_failed"] += status == "failed"
+                .subquery())
+        failures = (db.query(ranked.c.project_id, func.count())
+                    .filter(ranked.c.rank == 1, ranked.c.status == "failed").group_by(ranked.c.project_id))
+        for project_id, count in failures:
+            rows[project_id]["analysis_failed"] = count
 
     attention = []
     for p in projects:

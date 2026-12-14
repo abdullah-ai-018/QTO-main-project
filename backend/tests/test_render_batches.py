@@ -77,7 +77,8 @@ def test_a_page_no_process_rendered_is_left_to_the_caller(monkeypatch):
     renderer = pp.PageRenderer("a.pdf", _jobs(4))
     try:
         assert renderer.take(3) is None  # the process finished without it: the caller renders it
-        assert renderer.take(0)["h"] == 50 and renderer.take(0)["dpi"] == 150.0
+        page = renderer.take(0)
+        assert page["h"] == 50 and page["dpi"] == 150.0
     finally:
         renderer.close()
 

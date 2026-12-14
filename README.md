@@ -88,9 +88,9 @@ Open [http://localhost:3000](http://localhost:3000). The API is on [http://local
 
 Compose starts: `db` (application PostgreSQL), `context-db` (page-text PostgreSQL), `redis`, `backend` (FastAPI),
 `worker` (queue `celery`, wall analysis), `renderer` (queue `render`, page rendering), `indexer` (queue `indexing`,
-page text, OCR and embeddings) and `frontend` (Next.js, built then served). After changing backend code the workers do
-not hot-reload: `docker compose restart worker renderer indexer`. After changing frontend code:
-`docker compose restart frontend`. More in [docs/SETUP.md](docs/SETUP.md).
+page text, OCR and embeddings) and `frontend` (Next.js, built then served). After changing backend code run
+`docker compose restart backend worker renderer indexer`. After changing frontend code, rebuild its image with
+`docker compose up -d --build frontend`. The published ports bind to localhost by default. More in [docs/SETUP.md](docs/SETUP.md).
 
 To get a demo project with a sample plan: `docker compose exec backend python -m app.seed`.
 

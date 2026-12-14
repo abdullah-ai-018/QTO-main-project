@@ -11,7 +11,7 @@ import AppShell from "@/components/layout/AppShell";
 import ProcessingPopup, { GatedLink, ProcessingGateLine } from "@/components/project/ProcessingPopup";
 import TrainingData from "@/components/project/TrainingData";
 import WallDocuments, { type WallDocumentStatus } from "@/components/project/WallDocuments";
-import { api, useAuthedImage } from "@/lib/api";
+import { api, API_URL } from "@/lib/api";
 import { dueText, sheetTypeLabel, STATUS } from "@/lib/format";
 import type { PlanFile, Project, Sheet } from "@/lib/types";
 
@@ -20,17 +20,8 @@ type SheetFilter = "all" | "plans" | "ceilings" | "other";
 
 /** A page's picture, fetched when it is about to be seen: a long set opens at once instead of loading every page first. */
 function Thumb({ sheet }: { sheet: Sheet }) {
-  const [near, setNear] = useState(false);
-  const holder = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = holder.current;
-    if (!el || near) return;
-    const watch = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) setNear(true); }, { rootMargin: "400px" });
-    watch.observe(el);
-    return () => watch.disconnect();
-  }, [near]);
-  const url = useAuthedImage(near ? `/sheets/${sheet.id}/thumbnail` : null);
-  return url ? <img className="thumb" src={url} alt={`${sheet.number} thumbnail`} /> : <div ref={holder} className="thumb" />;
+  return <img className="thumb" src={`${API_URL}/sheets/${sheet.id}/thumbnail`} loading="lazy" decoding="async"
+    alt={`${sheet.number} thumbnail`} />;
 }
 
 function scaleBadge(s: Sheet) {
@@ -132,6 +123,7 @@ export default function ProjectPage() {
       await loadSheets();
     } catch (e) {
       setError((e as Error).message);
+      await loadSheets().catch(() => {});
     } finally {
       setUploading(false);
       if (fileInput.current) fileInput.current.value = "";
@@ -161,6 +153,7 @@ export default function ProjectPage() {
       await loadSheets();
     } catch (e) {
       setError((e as Error).message);
+      await loadSheets().catch(() => {});
     } finally {
       setUploading(false);
       replacing.current = null;

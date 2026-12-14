@@ -3,7 +3,6 @@
 import type Konva from "konva";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Circle, Group, Image as KImage, Label, Layer, Line, Rect, Shape, Stage, Tag, Text } from "react-konva";
-import Icon from "@/components/layout/Icon";
 import PlanLoading from "@/components/viewer/PlanLoading";
 import { dist, formatQty, offsetPolyline, polygonArea, polylineLength, SIDE_COLORS } from "@/lib/geometry";
 import { floodRoom } from "@/lib/floorfill";
@@ -97,7 +96,6 @@ interface Props {
   showAnnotations: boolean;
   selectedWallId: string | null;
   selectWall?: (id: string | null) => void;
-  focusWall?: { at: Point } | null;
   /** A point to highlight, e.g. where a wall's tag was found (proof). */
   marker?: Point | null;
   /** Select tool: drag corners, drag a mid-point to add a corner, Alt+click a corner to remove it. */
@@ -230,13 +228,6 @@ export default function Viewer(props: Props) {
     setView({ scale: s, x: size.w / 2 - props.marker[0] * s, y: size.h / 2 - props.marker[1] * s });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.marker, img, size.w]);
-  useEffect(() => {
-    if (!props.focusWall || !img || !width || !size.w) return;
-    const [x, y] = props.focusWall.at;
-    const s = Math.max(view.scale, Math.min(size.w / width, size.h / height) * 2.5);
-    setView({ scale: s, x: size.w / 2 - x * s, y: size.h / 2 - y * s });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.focusWall, img]);
 
   // Drop the unfinished shape when the tool changes.
   useEffect(() => { setDraft([]); setRuler(null); setAngle(null); }, [tool, active?.id]);

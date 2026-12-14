@@ -1,6 +1,8 @@
 import hashlib
+import logging
 import os
 import re
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
 from kombu.exceptions import OperationalError as BrokerError
@@ -17,6 +19,7 @@ from app.services.documents.pdf_processing import check_pdf, processing_state
 from app.worker import index_document_context_task, process_file_task
 
 router = APIRouter(tags=["files"])
+log = logging.getLogger(__name__)
 CHUNK = 1024 * 1024
 NAME_CHARS = 200  # the stored file name column is 300 characters; leave room for the copy's own suffixes
 
@@ -42,8 +45,8 @@ def pdf_file_name(raw: str | None) -> str:
 
 
 @router.post("/projects/{project_id}/files", response_model=PlanFileOut, status_code=201)
-async def upload_file(project_id: str, file: UploadFile, replaces: str | None = None, db: Session = Depends(get_db),
-                      user: User = Depends(require_editor)):
+def upload_file(project_id: str, file: UploadFile, replaces: str | None = None, db: Session = Depends(get_db),
+                user: User = Depends(require_editor)):
     """Upload a PDF. With `replaces` (the id of a PDF of this project) it takes that PDF's place, but only once it has
     been read: until then the old PDF stays in use, and if the new one fails the old one is simply kept."""
     get_project(db, project_id, user)
@@ -58,18 +61,17 @@ async def upload_file(project_id: str, file: UploadFile, replaces: str | None = 
     fid = uid()
     folder = os.path.join(settings.storage_dir, "projects", project_id, "files")
     os.makedirs(folder, exist_ok=True)
-    path = os.path.join(folder, f"{fid}.pdf")
+    path = Path(folder, f"{fid}.pdf")
     limit = settings.max_upload_mb * CHUNK
     size = 0
     digest = hashlib.sha256()
     try:
-        with open(path, "wb") as out:
-            first = True
-            while chunk := await file.read(CHUNK):
+        # The sync route keeps PDF parsing, disk writes and database calls off the event loop.
+        with path.open("wb") as out:
+            while chunk := file.file.read(CHUNK):
                 # The PDF header may follow a few bytes of junk (the spec allows it and readers accept it).
-                if first and b"%PDF" not in chunk[:1024]:
+                if not size and b"%PDF" not in chunk[:1024]:
                     raise HTTPException(400, "This file is not a valid PDF")
-                first = False
                 size += len(chunk)
                 digest.update(chunk)
                 if size > limit:
@@ -77,21 +79,23 @@ async def upload_file(project_id: str, file: UploadFile, replaces: str | None = 
                 out.write(chunk)
         if size == 0:
             raise HTTPException(400, "File is empty")
-    except Exception:  # a refused upload, or one the client dropped half way: nothing is kept
-        if os.path.exists(path):
-            os.remove(path)
+        pages, problem = check_pdf(str(path))
+        if problem:
+            raise HTTPException(400, problem)
+        checksum = digest.hexdigest()
+        seen = revisions.earlier_copy(db, project_id, checksum)
+        if seen is None:
+            # The renderer archives the older PDF when the new one is ready.
+            f = PlanFile(id=fid, project_id=project_id, filename=name, path=str(path), size_bytes=size,
+                         page_count=pages, sha256=checksum, replaces_id=replaces)
+            db.add(f)
+            db.commit()
+    except Exception:
+        path.unlink(missing_ok=True)
         raise
 
-    pages, problem = check_pdf(path)
-    if problem:
-        os.remove(path)
-        raise HTTPException(400, problem)
-
-    # This exact PDF was read here before (still in use, or deleted / replaced since): bring that copy back with all
-    # its work instead of reading it again, so the estimator carries on where the work stopped.
-    seen = revisions.earlier_copy(db, project_id, digest.hexdigest())
     if seen is not None:
-        os.remove(path)
+        path.unlink()
         was_hidden = seen.archived_at is not None
         walls = revisions.restore(db, seen)
         if replaces and replaces != seen.id:
@@ -105,13 +109,18 @@ async def upload_file(project_id: str, file: UploadFile, replaces: str | None = 
         _set_processing(db, [seen])
         return seen
 
-    # The copy this upload replaces (same content, same name, or the PDF picked for "Replace PDF") is archived by the
-    # worker once this one is ready (pdf_processing.archive_replaced), never before: a failed upload loses nothing.
-    f = PlanFile(id=fid, project_id=project_id, filename=name, path=path, size_bytes=size, page_count=pages,
-                 sha256=digest.hexdigest(), replaces_id=replaces)
-    db.add(f)
-    db.commit()
-    process_file_task.delay(fid, user.id)
+    try:
+        process_file_task.delay(fid, user.id)
+    except (BrokerError, OSError) as exc:
+        log.warning("Could not dispatch PDF %s (%s)", fid, type(exc).__name__)
+        message = "The rendering worker could not be reached. Upload the PDF again to retry."
+        changed = db.query(PlanFile).filter_by(id=fid, status="uploaded").update(
+            {PlanFile.status: "failed", PlanFile.error: message}, synchronize_session=False,
+        )
+        db.commit()
+        if changed:
+            raise HTTPException(503, message) from exc
+        db.refresh(f)
     return f
 
 

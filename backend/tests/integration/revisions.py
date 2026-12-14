@@ -6,9 +6,7 @@ import uuid
 
 import fitz
 
-from app.core.db import SessionLocal
-from app.models import Project, User
-from app.seed import main as seed, sample_plan_pdf
+from app.seed import seed_demo as seed, sample_plan_pdf
 
 API = "http://localhost:8000"
 FT = 72 / 8  # page points per foot on the demo sheet (1/8" = 1'-0")
@@ -43,13 +41,9 @@ def call(method, path, body=None, token=None, form=None, raw=False):
         return e.code, e.read().decode()
 
 
-seed()
+proj = seed()
 # There is no login: the server ignores the token, so it is empty.
 tok = ""
-db = SessionLocal()
-user = db.query(User).filter(User.email == "demo@example.com").first()
-proj = db.query(Project).filter(Project.org_id == user.org_id).order_by(Project.created_at.desc()).first()
-db.close()
 _, sheets = call("GET", f"/projects/{proj.id}/sheets", token=tok)
 old = sheets[0]
 
@@ -70,7 +64,8 @@ _, sheets = call("GET", f"/projects/{proj.id}/sheets", token=tok)
 new = next(x for x in sheets if x["file_id"] == f["id"] and x["number"] == old["number"])
 
 # Takeoff on the old sheet: one wall through the changed corridor end, one far away.
-wall = next(c for c in call("GET", f"/projects/{proj.id}/classifications", token=tok)[1] if c["kind"] == "linear")
+s, wall = call("POST", f"/projects/{proj.id}/classifications", {"name": "Wall", "kind": "linear"}, tok)
+check(s == 201, "manual wall condition created")
 near = [[(O + 110 * FT) * PX, (O + 35 * FT) * PX], [(O + 120 * FT) * PX, (O + 35 * FT) * PX]]
 far = [[(O + 5 * FT) * PX, (O + 60 * FT) * PX], [(O + 15 * FT) * PX, (O + 60 * FT) * PX]]
 _, a = call("POST", f"/sheets/{old['id']}/items", {"classification_id": wall["id"], "points": near}, tok)
