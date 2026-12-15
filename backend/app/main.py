@@ -4,6 +4,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from redis import Redis
+from redis.exceptions import RedisError
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app import models  # noqa: F401 - register tables
 from app.core.config import ai_mode, settings
@@ -57,3 +61,35 @@ for r in (auth, projects, files, sheets, classifications, items, reports, ai, wa
 @app.get("/health")
 def health():
     return {"ok": True}
+
+
+@app.get("/ready")
+def ready():
+    """Readiness checks dependencies; /health remains a cheap process liveness probe."""
+    from app.core.db import engine
+    from app.core.context_db import ContextSessionLocal, init_context_database
+
+    checks = {}
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        checks["database"] = True
+    except SQLAlchemyError:
+        checks["database"] = False
+    try:
+        if settings.context_database_url:
+            if not init_context_database():
+                checks["context_database"] = False
+            else:
+                with ContextSessionLocal() as context:
+                    context.execute(text("SELECT 1"))
+                checks["context_database"] = True
+    except SQLAlchemyError:
+        checks["context_database"] = False
+    try:
+        with Redis.from_url(settings.redis_url, socket_connect_timeout=1, socket_timeout=1) as cache:
+            checks["redis"] = bool(cache.ping())
+    except (RedisError, OSError):
+        checks["redis"] = False
+    ok = all(checks.values())
+    return JSONResponse({"ok": ok, "checks": checks}, status_code=200 if ok else 503)

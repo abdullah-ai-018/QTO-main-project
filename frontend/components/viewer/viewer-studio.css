@@ -156,7 +156,7 @@ html:root[data-theme] .viewer-shell .qd th input { display: block; width: 100%; 
   :root[data-theme] .viewer-shell .viewer-toolbar .mb .vt-tabs { order: 0; flex: none; height: 36px; }
   :root[data-theme] .viewer-shell .mb-panel { position: fixed; top: 132px; left: 12px; right: 12px; width: auto; max-height: calc(100vh - 150px); }
   :root[data-theme] .viewer-shell > .viewer-body { overflow-y: auto; }
-  :root[data-theme] .viewer-shell .stage { flex: 1 0 56vh; flex-direction: column; }
+  :root[data-theme] .viewer-shell .stage { flex: 1 0 56vh; flex-direction: row; }
   :root[data-theme] .viewer-shell .stage > .canvas-wrap { flex: 1 1 auto; }
   :root[data-theme] .viewer-shell .viewer-body > .side { width: 100%; }
   :root[data-theme] .viewer-shell .viewer-body > .side.shut { display: none; }

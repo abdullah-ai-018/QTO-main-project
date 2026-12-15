@@ -11,6 +11,7 @@ import httpx
 
 from app.core.config import settings
 from app.services.ai.llm import AIError
+from app.services.ai import llm
 
 TIMEOUT = httpx.Timeout(240.0, connect=20.0)
 logger = logging.getLogger(__name__)
@@ -49,19 +50,20 @@ def _http_error(who: str, e: httpx.HTTPStatusError) -> AIError:
 
 
 def _post(who: str, url: str, headers: dict, body: dict) -> dict:
-    for attempt in range(3):
+    attempts = 1 if llm.remaining_time() is not None else 3
+    for attempt in range(attempts):
         try:
-            response = httpx.post(url, headers=headers, json=body, timeout=TIMEOUT)
+            response = llm.http_post(url, headers=headers, json=body, timeout=TIMEOUT)
             response.raise_for_status()
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
-            if attempt == 2 or status not in {429, 502, 503, 504}:
+            if attempt + 1 == attempts or status not in {429, 502, 503, 504}:
                 raise _http_error(who, exc) from exc
             logger.warning("%s request attempt %s returned HTTP %s", who, attempt + 1, status)
         except httpx.HTTPError as exc:
             # A connection that drops or times out (ReadError, RemoteProtocolError, ...) is as often a passing network
             # fault as a refusal, so it is tried again like a failed connect; the answer for a bad request is not retried.
-            if attempt == 2 or not isinstance(exc, httpx.TransportError):
+            if attempt + 1 == attempts or not isinstance(exc, httpx.TransportError):
                 raise AIError(f"Could not reach {who}: {type(exc).__name__}.") from exc
             logger.warning("%s request attempt %s failed (%s)", who, attempt + 1, type(exc).__name__)
         else:
@@ -90,6 +92,8 @@ def ask_gemini(system: str, prompt: str, schema: dict, images: list[bytes], need
     parts = [{"type": "image", "data": _b64(b), "mime_type": "image/png"} for b in images]
     parts.append({"type": "text", "text": f"{prompt}\n\nAnswer with only one JSON object matching this schema:\n{json.dumps(schema)}"})
     model = model or settings.gemini_model
+    from app.services.ai.budget import require_priced
+    require_priced("gemini", model)
     hydrogen = model.startswith("gemini-4-hydrogen")
     # The limit includes reasoning tokens. Hydrogen supports a 64K synchronous response.
     limits = (32768, 65536) if hydrogen else (16000, 32768)
@@ -161,6 +165,8 @@ def ask_deepseek(system: str, user: str, *, max_tokens: int = 1500) -> tuple[dic
     if not settings.deepseek_api_key:
         raise AIError("Set DEEPSEEK_API_KEY to use the assistant.")
     model = settings.deepseek_model
+    from app.services.ai.budget import require_priced
+    require_priced("deepseek", model)
     body = {"model": model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "temperature": 0, "max_tokens": max_tokens, "response_format": {"type": "json_object"}}
     data = _post("DeepSeek", f"{settings.deepseek_base_url.rstrip('/')}/chat/completions",
@@ -188,6 +194,8 @@ JEV_BATCH = 4  # Bound the combined image/question context of each request.
 
 def ask_jev(state: str, questions: dict[str, dict], png: bytes | None = None) -> tuple[dict, dict]:
     """Send native System One questions, with an optional image in the shared state."""
+    from app.services.ai.budget import require_priced
+    require_priced("jev", settings.jev_model)
     headers = {"Authorization": f"Bearer {settings.typesafe_api_key}"}
     body = {"model": settings.jev_model, "state": state, "questions": questions}
     if png is not None:

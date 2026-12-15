@@ -7,7 +7,7 @@ citation quotes the supplied evidence and every number-bearing token in the answ
 import re
 
 GREETING = ("Hello! I'm QTO Assistant. What would you like to know about your project? "
-            "I have all the context of your project, so please ask me a question.")
+            "I answer from the saved context of your project drawings, so please ask me a question.")
 NO_ANSWER = "I'm sorry, I don't have an answer to that."
 NOT_SURE = ("I'm not sure about this one. I could not find a reliable answer in the saved PDF text, "
             "so please check the drawings yourself.")
@@ -189,6 +189,89 @@ def unsupported_claims(answer: str, evidence_texts) -> list[str]:
         if asserted and not re.search(backed, haystack, re.I):
             missing.append(label)
     return missing
+
+
+def unsupported_subject_claims(answer: str, evidence: list[dict], question: str = "",
+                               known_tags=()) -> list[str]:
+    """Keep values and material claims with their cited wall, including shared traced-wall blocks.
+
+    Subject text is produced by retrieval from catalog/run records, never supplied by the model.
+    Untyped PDF text is scoped at its printed tag headings before checking its values.
+    """
+    tags = {tag_key(tag): tag for tag in known_tags if isinstance(tag, str) and tag.strip()}
+    for item in evidence:
+        tag = item.get("tag")
+        if isinstance(tag, str) and tag:
+            tags[tag_key(tag)] = tag
+        for subject in item.get("subjects") or {}:
+            tags[tag_key(subject)] = subject
+        if item.get("kind") == "wall_definition" and not tag:
+            found = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9.-]*)\s", item.get("text", ""))
+            if found:
+                tags.setdefault(tag_key(found[1]), found[1])
+    if not tags:
+        return []
+    patterns = {}
+    for key in tags:
+        name = r"[\s.-]*".join(re.escape(char) for char in key)
+        # Plain letter/numeric tags need a wall label; they are also articles and quantities.
+        prefix = r"\b(?:wall(?:\s+type)?|partition(?:\s+type)?|tag|type)\s+" if key.isalpha() or key.isdigit() else ""
+        patterns[key] = re.compile(r"(?<![\w/])" + prefix + name + r"(?![\w/])", re.I)
+
+    def mentions(text):
+        return {key for key, pattern in patterns.items() if pattern.search(text)}
+
+    scopes = {key: [] for key in tags}
+    for item in evidence:
+        text = item.get("text", "")
+        subjects = item.get("subjects") or {}
+        if subjects:
+            for tag, source in subjects.items():
+                if source and source in text:  # clipped-out evidence cannot support an answer
+                    scopes[tag_key(tag)].append(source)
+            continue
+        tag = item.get("tag")
+        if tag and tag_key(tag) in scopes:
+            scopes[tag_key(tag)].append(text)
+            continue
+        # Printed/extracted tag sections keep adjacent legend rows from borrowing values.
+        active = set()
+        for line in text.splitlines():
+            named = mentions(line)
+            if len(named) > 1:
+                positions = sorted((match.start(), key) for key in named
+                                   for match in patterns[key].finditer(line))
+                for index, (start, key) in enumerate(positions):
+                    end = positions[index + 1][0] if index + 1 < len(positions) else len(line)
+                    scopes[key].append(line[start:end])
+                active = {positions[-1][1]}
+                continue
+            if named:
+                active = named
+            if len(active) == 1:
+                scopes[next(iter(active))].append(line)
+    active = mentions(question)
+    answered = mentions(answer)
+    if active and answered and not active.intersection(answered):
+        return ["the answer addresses a different wall than the question"]
+    missing = []
+    for line in re.split(r"\n+|(?<=[.!?;])\s+|\b(?:whereas|while)\b", answer, flags=re.I):
+        named = mentions(line)
+        if named:
+            active = named
+        if re.match(r"\s*(?:where|source|sources):", line, re.I):
+            continue
+        for key in active:
+            if not scopes.get(key):
+                if any(scopes.values()) and (_digit_tokens(line) or re.search(r"board|material|rated|concrete|masonry", line, re.I)):
+                    missing.append(f"no cited source for wall {tags[key]}")
+                continue
+            # Other wall identifiers in a comparison are labels, not measurements.
+            identifiers = " ".join(value for value in tags.values() if not tag_key(value).isdigit())
+            values = unsupported_tokens(line, scopes[key], allowed_text=identifiers)
+            claims = unsupported_claims(line, scopes[key])
+            missing.extend(f"wall {tags[key]}: {value}" for value in values + claims)
+    return list(dict.fromkeys(missing))
 
 
 _NEGATED = re.compile(r"\b(?:not|no|isn'?t|is not|never|neither|nor|without)\b[^.;:]*$", re.I)

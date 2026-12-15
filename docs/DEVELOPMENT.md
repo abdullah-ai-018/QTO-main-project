@@ -34,11 +34,34 @@ docker compose exec backend sh -c "pip install -q -r requirements-dev.txt && pyt
 Set-Location frontend
 npm ci
 npm run typecheck
+npm test
 ```
+
+Docker builds use `backend/requirements-constraints.txt` to retain the verified Python 3.12/Linux application and
+OCR dependency versions. Update that file deliberately when upgrading dependencies; it is also used by the offline
+CI job. The image upgrades pip before installing packages to include the package-installer security fixes.
+
+Verification on 2026-12-15: the final full backend run passed 1,210 tests (one optional `PLAN_DIR` regression skipped).
+The PostgreSQL text aggregation was also checked against every page/chunk/vector of an existing 200-page project;
+the results matched exactly. On this local sample, ordered source aggregation reduced freshness-loading time from
+12.6 to 6.8 seconds; compact streaming reduced extra vector-loading peak memory from about 108 to 42 MiB compared
+with raw JSON-vector materialization. These are local measurements, not latency guarantees for every plan set.
+All nine API integration scripts and both existing golden fixtures passed in an isolated, key-free Docker stack.
+Frontend transport tests passed (4), production build/typecheck passed, and responsive browser testing confirmed
+the narrow-screen canvas has usable height. A Roman Urdu A2 material question returned its saved cement-board
+definition and sheet citation. Further external-provider accuracy tests require permission to send the PDF excerpts;
+the offline checks and this one result do not establish accuracy on every architectural drawing.
+Dependency scans found no known vulnerabilities in the final 106 Python packages or the frontend production
+packages. Only pip changed version; all 105 application/OCR package versions matched the pre-update image.
+The installer update includes fixes documented in the [pip security advisory](https://osv.dev/vulnerability/GHSA-qwm4-qh6w-59xr).
 
 The tests need no API keys. They use an in-memory database and stub the model providers. Run `pytest` after any
 change to the analysis, the takeoff, the chatbot or the upload; run `tsc` after any frontend change. Two tests of
 the wall workflow check the order of model calls, which now run several at a time, so they compare sorted lists.
+
+On Windows, if the OS temporary directory makes rendered fixture paths exceed the path limit, run pytest from
+`backend` with `-p no:cacheprovider --basetemp=.pytest_cache/run` after creating `.pytest_cache` there. This keeps
+fixture paths short and test output inside the ignored workspace cache.
 
 Gotchas seen while developing:
 

@@ -64,6 +64,7 @@ def traced_evidence(db: Session, project_id: str, question_text: str = "") -> di
     by_id = {c.id: c for c in classes}
     ids = {i.id for i in items}
     parts = [header, heights_line]
+    subjects = {}
     traced_sheets: dict[str, int] = defaultdict(int)
     for row in result["rows"]:
         if not row["item_count"]:
@@ -122,6 +123,7 @@ def traced_evidence(db: Session, project_id: str, question_text: str = "") -> di
         if any((i.evidence or {}).get("face") for i in mine):
             line.append("Some runs are double-traced: each face has its own material, and the wall is counted once.")
         parts.append(" ".join(p for p in line if p))
+        subjects[cond.tag] = parts[-1]
     totals = result["totals"]
     traced = [row for row in result["rows"] if row["item_count"]]
     runs = sum(row["item_count"] for row in traced)
@@ -134,7 +136,7 @@ def traced_evidence(db: Session, project_id: str, question_text: str = "") -> di
                  f"{totals['studs']} studs, {_num(totals['track_lf'])} ft track.")
     text = " ".join(parts)
     primary = max(traced_sheets, key=lambda sid: traced_sheets[sid]) if traced_sheets else None
-    return _block(text, sheets.get(primary) if primary else None, front=asked)
+    return {**_block(text, sheets.get(primary) if primary else None, front=asked), "subjects": subjects}
 
 
 def _measured(db: Session, project_id: str, tag: str) -> list[dict]:

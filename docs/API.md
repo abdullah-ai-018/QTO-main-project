@@ -17,6 +17,7 @@ finished, or a precondition is missing), 413 upload too large, 422 invalid body,
 | Method | Path | What it does |
 |---|---|---|
 | GET | `/health` | Liveness check |
+| GET | `/ready` | Application database, configured context database and Redis readiness; 503 when a dependency is unavailable, without connection details |
 
 ## Auth
 

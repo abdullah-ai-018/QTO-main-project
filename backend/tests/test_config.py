@@ -33,6 +33,11 @@ def test_unknown_env_refused():
     assert "ENV must be one of" in problems(env="prod")
 
 
+@pytest.mark.parametrize("timeout", [0, -1, 76, float("inf"), float("nan")])
+def test_assistant_deadline_is_finite_and_shorter_than_the_browser_timeout(timeout):
+    assert "ASSISTANT_TIMEOUT_S" in problems(assistant_timeout_s=timeout)
+
+
 def test_message_never_shows_secret_values():
     msg = problems(env="production", anthropic_api_key="sk-ant-SECRET-VALUE")
     assert "sk-ant" not in msg and "drywall@db" not in msg

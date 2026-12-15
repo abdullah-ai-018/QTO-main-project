@@ -10,11 +10,17 @@ EVIDENCE = {
 
 def test_fixed_replies_are_the_exact_texts_the_product_promises():
     assert guard.GREETING == ("Hello! I'm QTO Assistant. What would you like to know about your project? "
-                              "I have all the context of your project, so please ask me a question.")
+                              "I answer from the saved context of your project drawings, so please ask me a question.")
     assert guard.NO_ANSWER == "I'm sorry, I don't have an answer to that."
     assert guard.OTHER_TRADE == "I'm currently a drywall assistant, so I can only help with drywall questions."
     assert guard.UNAVAILABLE.startswith("The assistant is temporarily unavailable")
     assert guard.NOT_READY.startswith("Your project documents are still being read")
+
+
+def test_a_true_fact_about_another_wall_is_not_an_answer_to_the_requested_wall():
+    evidence = [{"kind": "wall_definition", "tag": "K7", "text": "Wall K7 uses gypsum board."},
+                {"kind": "wall_definition", "tag": "K8", "text": "Wall K8 is concrete."}]
+    assert guard.unsupported_subject_claims("Wall K8 is concrete.", evidence, "What material is wall K7?")
 
 
 @pytest.mark.parametrize("message", ["hi", "Hello!", "salam", "Assalam o alaikum", "good morning", "hey there"])
@@ -105,3 +111,34 @@ def test_a_denied_fact_needs_no_evidence():
     evidence = ['Wall type 2A: Two-sided, same board: 2 layers of 5/8" Type X GWB on each face.']
     assert guard.unsupported_claims("No, 2A is not double sided: it has the same board on both sides.", evidence) == []
     assert guard.unsupported_claims("2A is double sided.", evidence) == ["double sided"]
+
+
+
+@pytest.mark.parametrize("first,second", [("A3", "A4"), ("2A", "2B"), ("WT-17", "WT-18"), ("1", "2"), ("A", "B")])
+def test_wall_values_cannot_be_borrowed_from_another_cited_wall(first, second):
+    evidence = [{"kind": "wall_definition", "tag": first, "text": f"Wall type {first}: 5/8 inch gypsum board."},
+                {"kind": "wall_definition", "tag": second, "text": f"Wall type {second}: 1/2 inch gypsum board."}]
+    question = f"What board does wall {first} use?"
+    assert guard.unsupported_subject_claims(f"Wall {first} uses 1/2 inch gypsum board.", evidence, question)
+    assert guard.unsupported_subject_claims(f"Wall {first} uses 5/8 inch gypsum board.", evidence, question) == []
+    comparison = f"Wall {first} uses 5/8 inch gypsum board, whereas wall {second} uses 1/2 inch gypsum board."
+    assert guard.unsupported_subject_claims(comparison, evidence, question) == []
+
+
+def test_implicit_followup_sentence_keeps_the_same_wall_scope():
+    evidence = [{"tag": "P7", "text": "Wall P7 uses gypsum board."},
+                {"tag": "M9", "text": "Wall M9 uses concrete."}]
+    assert "concrete" in str(guard.unsupported_subject_claims("Wall P7 is described here. It uses concrete.", evidence, known_tags=["P7", "M9"]))
+
+
+def test_traced_quantities_keep_their_subject_inside_a_shared_evidence_block():
+    first, second = "Wall R1: 40 ft traced.", "Wall R2: 70 ft traced."
+    evidence = [{"kind": "traced_walls", "text": first + " " + second, "subjects": {"R1": first, "R2": second}}]
+    assert guard.unsupported_subject_claims("Wall R1 is 70 ft long.", evidence, known_tags=["R1", "R2"])
+    assert guard.unsupported_subject_claims("Wall R1 is 40 ft long.", evidence, known_tags=["R1", "R2"]) == []
+
+
+def test_adjacent_untyped_legend_rows_cannot_lend_their_values_to_each_other():
+    evidence = [{"kind": "page_text", "text": "Wall K1: 6 inch concrete. Wall K2: 4 inch gypsum."}]
+    assert guard.unsupported_subject_claims("Wall K1 is 4 inch concrete.", evidence, known_tags=["K1", "K2"])
+    assert guard.unsupported_subject_claims("Wall K1 is 6 inch concrete.", evidence, known_tags=["K1", "K2"]) == []

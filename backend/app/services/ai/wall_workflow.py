@@ -331,17 +331,18 @@ def _account(run: AiRun, provider: str, usage: dict) -> None:
     run.result = {**(run.result or {}), "usage": stats}
     run.input_tokens += input_tokens
     run.output_tokens += output_tokens
-    run.cost_usd = round(sum(s["cost_usd"] for s in stats.values()), 6)
+    run.cost_usd = (None if any(s["unpriced_calls"] for s in stats.values())
+                    else round(sum(s["cost_usd"] for s in stats.values()), 6))
     run.model = " / ".join(s["model"] for s in stats.values())[:60]
 
 
 def _check_budget(db: Session, run: AiRun) -> None:
-    from app.routers.ai import spent_today
+    from app.services.ai.budget import exhausted
 
     budget = settings.ai_daily_budget_usd
     if budget > 0:
         org_id = db.query(Project.org_id).filter_by(id=run.project_id).scalar()
-        if spent_today(db, org_id) >= budget:
+        if exhausted(db, org_id):
             raise llm.AIError("The daily AI budget is used up. Resume this workflow after the budget resets.")
 
 
@@ -352,8 +353,6 @@ def _call_many(db: Session, run: AiRun, provider: str, func, jobs: list[tuple]) 
     their cost is booked here, one by one, on the caller's thread."""
     if not jobs:
         return []
-    _check_budget(db, run)
-    db.commit()  # end the read transaction: the calls below can take minutes, and an idle transaction is cut off
 
     def one(job):
         try:
@@ -363,6 +362,23 @@ def _call_many(db: Session, run: AiRun, provider: str, func, jobs: list[tuple]) 
         except Exception as exc:  # noqa: BLE001 - an unreadable page image must not stop the other pages
             log.exception("A page could not be read during the analysis")
             return llm.AIError(f"This page could not be read ({type(exc).__name__}). Re-upload or rescan this page.")
+
+    if settings.ai_daily_budget_usd > 0:
+        # Check and book each call before the next one; other companies remain independent.
+        def checked(*job):
+            result = one(job)
+            if isinstance(result, llm.AIError):
+                raise result
+            return result
+        results = []
+        for job in jobs:
+            try:
+                results.append(_call(db, run, provider, checked, *job))
+            except llm.AIError as exc:
+                results.append(exc)
+        return results
+    _check_budget(db, run)
+    db.commit()  # end the read transaction: the calls below can take minutes, and an idle transaction is cut off
 
     with ThreadPoolExecutor(max(1, min(settings.ai_parallel, len(jobs)))) as pool:
         results = list(pool.map(one, jobs))
@@ -375,6 +391,17 @@ def _call_many(db: Session, run: AiRun, provider: str, func, jobs: list[tuple]) 
 
 
 def _call(db: Session, run: AiRun, provider: str, func, *args):
+    from app.services.ai.budget import company_lock
+
+    org_id = db.query(Project.org_id).filter_by(id=run.project_id).scalar() if settings.ai_daily_budget_usd > 0 else None
+    with company_lock(db, org_id):
+        result = _call_booked(db, run, provider, func, *args)
+        if settings.ai_daily_budget_usd > 0:
+            db.commit()
+        return result
+
+
+def _call_booked(db: Session, run: AiRun, provider: str, func, *args):
     _check_budget(db, run)
     db.commit()  # end the read transaction before the model call (see _call_many)
     try:

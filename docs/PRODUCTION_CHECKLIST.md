@@ -23,7 +23,9 @@ library switch stays contained.
 - Rotate every key that was ever shared in chat, email or screenshots.
 - Set `AI_DAILY_BUDGET_USD` (0 means no limit). Re-check the prices in
   `backend/app/services/ai/pricing.py` against the provider pages listed there; a model missing from
-  that table is reported as "unpriced" and does not count toward the budget.
+  that table is reported as "unpriced". With a positive daily budget, unknown models and unresolved unpriced spend
+  stop further paid work. Capped requests serialize per company and page calls check/book spend one at a time.
+  An already-started provider call can exceed the remaining amount; use provider billing caps for a hard monetary ceiling.
 
 ## Build
 
@@ -46,3 +48,9 @@ library switch stays contained.
 - `AI_PARALLEL` (default 4) sends that many pages to the model at once; lower it if a provider rate-limits you.
 - Replaced uploads are archived, not deleted: plan storage grows. Delete a project to free its files.
 - Back up both PostgreSQL databases (application and context) and the storage volume together.
+  Pause backend, worker, renderer and indexer writes for one consistent backup set. Keep the two `pg_dump -Fc`
+  archives and the storage archive under the same backup identifier, outside Git and with restricted access.
+  Restore with `pg_restore --exit-on-error` into separate databases and extract storage into a separate volume;
+  compare all table data and file hashes before a recovery cutover. Never restore over the live databases as a test.
+  On 2026-12-15 the isolated verification stack restored all 18 application tables, 9 context tables and 74 storage
+  files with identical data/file hashes. This validates the procedure, not an offsite backup or its future schedule.

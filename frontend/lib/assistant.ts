@@ -13,14 +13,14 @@ const STORED_MESSAGES = 40;
 export const FALLBACK_START: AssistantStart = {
   greeting:
     "Hello, I'm QTO Assistant. What would you like to know about your project? "
-    + "I have all the context of your project, so please ask me a question.",
+    + "I answer from the saved text of your project drawings.",
   suggestions: [
     "Give me a summary of this PDF.",
     "Which wall types are used in this project?",
     "What material is wall type 3A made of?",
   ],
-  ready: true,
-  note: null,
+  ready: false,
+  note: "I could not check which pages are ready. Please try again in a moment.",
 };
 
 export const UNAVAILABLE_ANSWER = UNAVAILABLE_TEXT();
@@ -53,16 +53,6 @@ export function describeFailure(error: unknown): { kind: FailureKind; message: s
   return { kind, message: FAILURE_TEXT[kind] };
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      const e = new Error("timeout");
-      e.name = "TimeoutError";
-      reject(e);
-    }, ms);
-    promise.then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
-  });
-}
 
 const STATUSES: AssistantStatus[] = ["answered", "no_answer", "out_of_scope", "other_trade", "unavailable", "not_ready"];
 
@@ -178,10 +168,14 @@ export async function fetchAssistantStart(projectId: string, sheetId?: string): 
 
 export async function askAssistant(
   projectId: string, message: string, sheetId: string | undefined, history: AssistantHistoryTurn[],
+  requestId?: string,
 ): Promise<AssistantReply> {
-  const body: { message: string; sheet_id?: string; history: AssistantHistoryTurn[] } = { message, history };
+  const body: { message: string; sheet_id?: string; history: AssistantHistoryTurn[]; request_id?: string } = { message, history };
+  if (requestId) body.request_id = requestId;
   if (sheetId) body.sheet_id = sheetId;
-  const raw = await withTimeout(api(`/projects/${projectId}/assistant/chat`, { method: "POST", body }), REPLY_TIMEOUT_MS);
+  const raw = await api(`/projects/${projectId}/assistant/chat`, {
+    method: "POST", body, signal: AbortSignal.timeout(REPLY_TIMEOUT_MS),
+  });
   return normalizeReply(raw);
 }
 

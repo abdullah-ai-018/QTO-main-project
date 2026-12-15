@@ -1,4 +1,5 @@
 from pydantic_settings import BaseSettings
+import math
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
@@ -48,6 +49,7 @@ class Settings(BaseSettings):
     assistant_max_question_chars: int = 600
     assistant_evidence_chars: int = 24000  # PDF text handed to the model with each question
     assistant_history_turns: int = 6  # earlier chat turns kept for follow-up questions
+    assistant_timeout_s: float = 60.0  # all chat/embedding calls share this deadline, below the browser's 90s
     # Spending guard. 0 = no daily limit. Counted per company, per UTC day.
     ai_daily_budget_usd: float = 0.0
     # OCR for scanned sheets (PaddleOCR, runs in the worker when a scanned PDF is uploaded)
@@ -126,6 +128,10 @@ def startup_problems(s: Settings) -> list[str]:
     problems = []
     if s.env not in ENVS:
         problems.append(f"ENV must be one of {sorted(ENVS)}, not {s.env!r}")
+    if not math.isfinite(s.assistant_timeout_s) or not 0 < s.assistant_timeout_s <= 75:
+        problems.append("ASSISTANT_TIMEOUT_S must be positive and at most 75 seconds (the browser waits 90 seconds)")
+    if not math.isfinite(s.ai_daily_budget_usd) or s.ai_daily_budget_usd < 0:
+        problems.append("AI_DAILY_BUDGET_USD must be finite and non-negative (0 means unlimited)")
     if s.env == "production":
         for name, value, default in (
             ("DATABASE_URL", s.database_url, "drywall"),

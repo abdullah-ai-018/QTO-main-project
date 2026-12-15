@@ -375,7 +375,7 @@ def _marks_evidence(display: str, key: str, marks: list[tuple[WallInstance, Shee
         ordered, key=lambda sheet_id: len(per_sheet[sheet_id]))
     sheet = sheets.by_id[primary]
     box = (per_sheet[primary][0].detection or {}).get("detection_box")
-    return {"kind": "wall_marks", "text": _clip(" ".join(parts), FIXED_CAP), "sheet_id": sheet.id,
+    return {"kind": "wall_marks", "tag": display, "text": _clip(" ".join(parts), FIXED_CAP), "sheet_id": sheet.id,
             "file_id": sheet.file_id, "page_number": sheet.page_index + 1, "sheet_number": sheet.number or "",
             "title": sheets.title_of(sheet), "box": list(box) if isinstance(box, (list, tuple)) else None}
 
@@ -673,9 +673,15 @@ def document_options(context: Session, plan_ids: list[str]) -> tuple[list[dict],
                                .distinct()).all()
     pages = context.scalars(select(ContextPage).options(defer(ContextPage.full_text))
                             .where(ContextPage.id.in_(page_ids))).all()
+    entities = defaultdict(list)
+    for row in context.execute(select(ContextEntity.page_id, ContextEntity.kind, ContextEntity.value,
+                                      ContextEntity.details, ContextEntity.box)
+                               .where(ContextEntity.page_id.in_(page_ids),
+                                      ContextEntity.kind.in_(tuple(HEIGHT_KINDS)))):
+        entities[row.page_id].append(row)
     options, dropped = [], 0
     for page in sorted(pages, key=lambda page: (page.document_id, page.page_number)):
-        found = _height_options(context, page.id, page.sheet_number or "", page.page_number, keep_all=True)
+        found = _height_rows(entities[page.id], page.sheet_number or "", page.page_number)
         good = [option for option in found if not _implausible(option)]
         dropped += len(found) - len(good)
         options += good
@@ -689,12 +695,16 @@ def _height_options(context: Session, page_id: str, sheet_number: str, page_numb
     (floor to floor, and floor to ceiling) and a drawing rarely says which dimension is which, so all are kept."""
     rows = context.execute(select(ContextEntity.kind, ContextEntity.value, ContextEntity.details, ContextEntity.box)
                            .where(ContextEntity.page_id == page_id, ContextEntity.kind.in_(tuple(HEIGHT_KINDS)))).all()
+    options = _height_rows(rows, sheet_number, page_number)
+    return options if keep_all else [option for option in options if not _implausible(option)]
+
+
+def _height_rows(rows, sheet_number: str, page_number: int) -> list[dict]:
     ordered = sorted(rows, key=lambda row: (-((row.box or [0, 0, 0, 0])[1]), row.kind))
-    options = [{"kind": HEIGHT_KINDS[row.kind], "value": row.value, "from": (row.details or {}).get("from_level", ""),
+    return [{"kind": HEIGHT_KINDS[row.kind], "value": row.value, "from": (row.details or {}).get("from_level", ""),
              "to": (row.details or {}).get("to_level", ""), "line": (row.details or {}).get("line", ""),
              "room": (row.details or {}).get("room", ""), "label": (row.details or {}).get("label", ""),
              "sheet": sheet_number, "page": page_number} for row in ordered]
-    return options if keep_all else [option for option in options if not _implausible(option)]
 
 
 def _option_line(option: dict) -> str:
@@ -1101,14 +1111,20 @@ def _meaning_hits(context: Session, plan_ids: list[str], question: str) -> dict[
     if not question.strip() or not semantic.configured():
         return {}
     try:
-        waiting = semantic.missing(context, plan_ids)
+        state = semantic.snapshot(context, plan_ids)
+        waiting = semantic.missing(context, plan_ids, state=state)
         if waiting:
             from app.worker import embed_document_task
 
             for file_id in waiting:
                 embed_document_task.delay(file_id)
-        hits, usage = semantic.search(context, plan_ids, question)
+        hits, usage = semantic.search(context, plan_ids, question, state=state)
     except Exception as exc:  # noqa: BLE001 - meaning search adds evidence, it must never block an answer
+        usage = getattr(exc, "usage", None)
+        if usage:
+            from app.services.ai import qto_assistant
+
+            qto_assistant._log_usage("meaning search (failed)", usage)
         log.warning("Meaning search skipped (%s)", type(exc).__name__)
         return {}
     if usage:

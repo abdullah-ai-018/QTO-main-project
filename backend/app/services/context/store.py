@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, defer
 from app.services.context.models import (
     ContextAsset,
     ContextCategory,
+    ContextChunk,
     ContextDocument,
     ContextEntity,
     ContextPage,
@@ -175,6 +176,7 @@ def save_page_context(db: Session, *, document_id: str, page_id: str, page_numbe
     if db.scalar(select(ContextDocument.id).where(ContextDocument.id == document_id).with_for_update()) is None:
         raise ValueError("Save the context document before saving its pages.")
     page = db.get(ContextPage, page_id)
+    prior_text = (page.sheet_number, page.title, page.full_text) if page is not None else None
     old_sheet_key = ""
     affected_entities = set()
     if page is not None:
@@ -228,6 +230,8 @@ def save_page_context(db: Session, *, document_id: str, page_id: str, page_numbe
     # Table rows repeat text that is already a line of the page, so they stay out of the reading copy.
     lines = [item["text"] for item in text_rows if item["kind"] not in ("word", "table_row")]
     page.full_text = "\n".join(lines or [item["text"] for item in text_rows])
+    if prior_text is not None and prior_text != (page.sheet_number, page.title, page.full_text):
+        db.execute(delete(ContextChunk).where(ContextChunk.page_id == page_id))
     db.flush()
     _write_asset(db, document_id, page_id, "page_image", image_path)
     _write_asset(db, document_id, page_id, "thumbnail", thumbnail_path)

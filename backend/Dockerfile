@@ -15,8 +15,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2
 
 # Resolve application and OCR dependencies together so shared packages are installed once.
 # The pip cache mount reuses downloads between rebuilds.
-COPY requirements.txt requirements-ocr.txt ./
-RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt -r requirements-ocr.txt
+COPY requirements.txt requirements-ocr.txt requirements-constraints.txt ./
+RUN --mount=type=cache,target=/root/.cache/pip python -m pip install --upgrade pip==26.3.1 \
+    && python -m pip install -c requirements-constraints.txt -r requirements.txt -r requirements-ocr.txt
 
 # Second OCR engine, OCRia-nano-1 (LiteParse), for pages PaddleOCR cannot read. Optional: neither step may fail the
 # build, and without it OCR uses PaddleOCR alone.
@@ -24,7 +25,7 @@ RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements.txt -
 # under $2M revenue AND $2M funding, and not for a product competing with LlamaParse or LlamaCloud. The owner approved
 # it for this project; read it before building this image for anyone else.
 COPY requirements-ocria.txt .
-RUN --mount=type=cache,target=/root/.cache/pip pip install -r requirements-ocria.txt \
+RUN --mount=type=cache,target=/root/.cache/pip pip install -c requirements-constraints.txt -r requirements-ocria.txt \
     || echo "WARNING: LiteParse was not installed; OCR uses PaddleOCR only"
 RUN timeout 900 lit models pull ocria-nano \
     || echo "WARNING: the OCRia-nano-1 weights were not pulled (see docs/PIPELINE.md); OCR uses PaddleOCR only"

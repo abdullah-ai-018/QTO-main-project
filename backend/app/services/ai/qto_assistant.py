@@ -9,6 +9,7 @@ import importlib
 import json
 import logging
 import re
+from time import monotonic
 from contextvars import ContextVar
 
 from app.core.config import settings
@@ -23,6 +24,7 @@ log = logging.getLogger(__name__)
 # The usage of every model call made while answering one question, so the question's cost can be booked as an
 # ai_runs row (the daily budget and the project's AI cost report read ai_runs).
 _SPEND: ContextVar[list | None] = ContextVar("qto_assistant_spend", default=None)
+_METRICS: ContextVar[dict | None] = ContextVar("qto_assistant_metrics", default=None)
 BUDGET_USED = ("Today's AI budget for your company is used up, so the assistant cannot answer right now. "
                "It resets at 00:00 UTC.")
 
@@ -69,8 +71,9 @@ ANSWER_SYSTEM = (
     "  Line 4, 'Goes to:' for a wall type, where the wall ends (the floor above, the deck, or the ceiling) if the evidence "
     "says it, from its legend text or from the height chosen for its traced runs. If the evidence does not say, write "
     "'Goes to: not stated in the drawings.'\n"
-    "If the evidence gives more than one value for what was asked, put the most likely one on line 1 and list the others "
-    "on line 3 with their sheets, saying which one you cannot tell apart. Never choose silently. No greeting, no "
+    "If the evidence gives conflicting values for the same wall and location, say the drawings disagree on line 1 "
+    "and list the values with their sheets on line 3. Ask which floor or revision applies when needed. "
+    "Never guess which value is correct or combine different floors or revisions. No greeting, no "
     "preamble, no repeating the question, no long quotes.\n"
     "A traced_walls block holds the walls the estimator traced and the quantities the app counted for them: use it for "
     "questions about traced walls, lengths, areas, materials and totals, and say these come from the estimator's tracing. "
@@ -107,6 +110,7 @@ def _retrieval():
 
 
 def _ask(system: str, user: str, max_tokens: int):
+    llm.remaining_time()
     if settings.assistant_provider == "gemini":
         return vp.ask_gemini_text(system, user, max_tokens=max_tokens)
     return vp.ask_deepseek(system, user, max_tokens=max_tokens)
@@ -185,9 +189,13 @@ def analyze(message: str, history: list[dict], known_tags: list[str], sheet: dic
     corrected = data.get("corrected_question")
     terms = [t.strip()[:60] for t in data.get("terms", []) if isinstance(t, str) and t.strip()] if isinstance(
         data.get("terms"), list) else []
-    tags = guard.filter_tags(data.get("tags"), known_tags) or fallback["tags"]
+    # A printed tag the user explicitly named is authoritative, including tags beyond the prompt's catalog cap.
+    tags = fallback["tags"] or guard.filter_tags(data.get("tags"), known_tags)
+    corrected = corrected.strip()[:300] if isinstance(corrected, str) and corrected.strip() else message
+    if fallback["tags"] and set(_fallback_analysis(corrected, known_tags)["tags"]) != set(fallback["tags"]):
+        corrected = message  # a spelling correction must not silently change the wall being asked about
     return {"intent": intent,
-            "corrected_question": corrected.strip()[:300] if isinstance(corrected, str) and corrected.strip() else message,
+            "corrected_question": corrected,
             "terms": list(dict.fromkeys(terms))[:MAX_TERMS] or fallback["terms"], "tags": tags}
 
 
@@ -200,7 +208,7 @@ def _log_usage(step: str, usage) -> None:
             spend.append(usage)
 
 
-def _record_spend(db, project_id: str, user, spend: list[dict]) -> None:
+def _record_spend(db, project_id: str, user, spend: list[dict], metrics: dict | None = None) -> None:
     """Book one question's model calls as an ai_runs row, so the daily budget and the AI cost report include chat."""
     if not spend:
         return
@@ -214,7 +222,9 @@ def _record_spend(db, project_id: str, user, spend: list[dict]) -> None:
         db.add(AiRun(project_id=project_id, kind="assistant", status="done", model=str(spend[-1].get("model") or "")[:60],
                      input_tokens=tokens_in, output_tokens=tokens_out,
                      cost_usd=None if any(c is None for c in costs) else round(sum(costs), 6),
-                     created_by=getattr(user, "id", None), result={"calls": len(spend), "provider": provider}))
+                     created_by=getattr(user, "id", None),
+                     result={"calls": sum(int(u.get("calls", 1)) for u in spend), "provider": provider,
+                             "unpriced_calls": sum(c is None for c in costs), **(metrics or {})}))
         db.commit()
     except Exception as exc:  # noqa: BLE001 - booking the cost must never lose the answer
         rollback = getattr(db, "rollback", None)
@@ -229,9 +239,9 @@ def _budget_used(db, user) -> bool:
     org_id = getattr(user, "org_id", None)
     if budget <= 0 or not org_id:
         return False
-    from app.routers.ai import spent_today  # the same sum the analysis jobs are held to
+    from app.services.ai import budget as budget_guard
 
-    return spent_today(db, org_id) >= budget
+    return budget_guard.exhausted(db, org_id)
 
 
 # ---------- step 3-5: evidence, answer, verification ----------
@@ -262,13 +272,12 @@ def _citation(evidence: dict, quote: str) -> dict:
             "page_number": page, "sheet_number": number, "quote": quote[:200]}
 
 
-def answer_from_evidence(question: str, evidence: list[dict]) -> tuple[str, list[dict]] | None:
+def answer_from_evidence(question: str, evidence: list[dict], *, known_tags=()) -> tuple[str, list[dict]] | None:
     """Return (answer, citations) only when every check passes, otherwise None."""
     kept, blocks = _evidence_blocks(evidence)
     if not kept:
         return None
     by_id = {item["id"]: item for item in kept}
-    texts = [item["text"] for item in kept]
     feedback = ""
     for attempt in (1, 2):
         user = f"Question: {question}\n\nEvidence:\n{blocks}{feedback}"
@@ -288,11 +297,17 @@ def answer_from_evidence(question: str, evidence: list[dict]) -> tuple[str, list
         citations = guard.verify_citations(data.get("citations"), by_id)
         if not answer or not citations:
             return None
-        unsupported = (guard.unsupported_tokens(answer, texts, allowed_text=question)
-                       + guard.unsupported_claims(answer, texts))
+        cited = [by_id[key] for key in dict.fromkeys(c["evidence_id"] for c in citations)]
+        supported_texts = [item["text"] for item in cited]
+        unsupported = (guard.unsupported_tokens(answer, supported_texts)
+                       + guard.unsupported_claims(answer, supported_texts)
+                       + guard.unsupported_subject_claims(answer, cited, question, known_tags))
         if not unsupported:
             return answer, [_citation(by_id[c["evidence_id"]], c["quote"]) for c in citations]
         log.info("QTO Assistant rejected an answer with unsupported values (attempt %s)", attempt)
+        metrics = _METRICS.get()
+        if metrics is not None:
+            metrics["verification_failures"] += 1
         feedback = ("\n\nYour previous answer used values or facts that are not in the evidence: "
                     + ", ".join(unsupported[:8]) + ". Answer again using only values printed in the evidence, "
                     "or return no_answer.")
@@ -379,29 +394,49 @@ def _option_citations(retrieval, question: str, evidence: list[dict]) -> list[di
 
 # ---------- public entry points ----------
 def start(db, context, project_id: str, user, sheet_id: str | None) -> dict:
-    ready = _ready(_retrieval().project_context_status(db, project_id, context=context))
-    return {"greeting": guard.GREETING, "ready": ready,
+    status = _retrieval().project_context_status(db, project_id, context=context)
+    ready = _ready(status)
+    partial = isinstance(status, dict) and 0 < status.get("pages_ready", 0) < status.get("pages_total", 0)
+    greeting = ("Hello, I'm QTO Assistant. What would you like to know about your project? "
+                "Some pages are still being prepared; I can answer from the saved pages.") if partial else guard.GREETING
+    note = (f"{status['pages_ready']} of {status['pages_total']} pages are ready. "
+            "Answers may be incomplete until the remaining pages are indexed.") if partial else None
+    return {"greeting": greeting, "ready": ready,
             "suggestions": _suggestions(db, context, project_id, sheet_id) if ready else [],
-            "note": None if ready else guard.NOT_READY}
+            "note": note if ready else guard.NOT_READY}
 
 
 def answer(db, context, project_id: str, user, message: str, sheet_id: str | None, history) -> dict:
+    from app.services.ai.budget import company_lock
+
+    with company_lock(db, getattr(user, "org_id", None)):
+        return _answer_booked(db, context, project_id, user, message, sheet_id, history)
+
+
+def _answer_booked(db, context, project_id: str, user, message: str, sheet_id: str | None, history) -> dict:
     """Answer one question; the model calls it took are booked as one ai_runs row (kind "assistant")."""
     spend: list[dict] = []
     token = _SPEND.set(spend)
+    metrics = {"response_status": "unavailable", "verification_failures": 0}
+    metrics_token = _METRICS.set(metrics)
+    started = monotonic()
     extras: dict = {}
     try:
-        result = _answer(db, context, project_id, user, message, sheet_id, history, extras)
+        with llm.request_deadline(settings.assistant_timeout_s):
+            result = _answer(db, context, project_id, user, message, sheet_id, history, extras)
+        split = extras.pop("split_text", None)
+        if split and split not in result["answer"]:  # a saved split is always in the answer, whatever the model wrote
+            if result.get("status") == "answered":
+                result = {**result, "answer": f"{result['answer']}\n\n{split}"}
+            else:  # the split is the estimator's own saved height: that is the answer
+                result = {**result, "answer": split, "status": "answered"}
+        metrics["response_status"] = result["status"]
+        return {**result, **extras}
     finally:
+        metrics["duration_ms"] = round((monotonic() - started) * 1000)
         _SPEND.reset(token)
-        _record_spend(db, project_id, user, spend)
-    split = extras.pop("split_text", None)
-    if split and split not in result["answer"]:  # a saved split is always in the answer, whatever the model wrote
-        if result.get("status") == "answered":
-            result = {**result, "answer": f"{result['answer']}\n\n{split}"}
-        else:  # the model gave no checked answer, but the split is the estimator's own saved height: that is the answer
-            result = {**result, "answer": split, "status": "answered"}
-    return {**result, **extras}
+        _METRICS.reset(metrics_token)
+        _record_spend(db, project_id, user, spend, metrics)
 
 
 def _heights(db, context, project_id: str, user, question: str, tags: list[str], sheet_id: str | None,
@@ -560,7 +595,7 @@ def _answer(db, context, project_id: str, user, message: str, sheet_id: str | No
     # A question about one wall type is answered about that wall (its own height and where it goes), not with the floor's list.
     note = "" if plan["tags"] else _verification_note(retrieval, plan["corrected_question"], evidence)
     try:
-        verified = answer_from_evidence(plan["corrected_question"], evidence)
+        verified = answer_from_evidence(plan["corrected_question"], evidence, known_tags=known)
     except llm.AIError:
         if not note:
             raise

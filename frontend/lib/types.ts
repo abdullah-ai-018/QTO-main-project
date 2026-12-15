@@ -397,6 +397,7 @@ export interface AssistantMessage {
   greeting?: boolean;
   /** The question to send again when this message is a failure notice. */
   retry?: string;
+  retryRequest?: { id: string; sheetId?: string; history: AssistantHistoryTurn[] };
 }
 
 /** A wall type from the project's legend, with the colour already chosen for it (null until its first wall is traced). */

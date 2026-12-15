@@ -28,7 +28,7 @@ PaddleOCR and OCRia-nano-1 read scanned pages.
 
 | Path | Responsibility |
 |---|---|
-| `main.py` | App setup, CORS, the 413 body-size guard, router registration, startup migration, `GET /health` |
+| `main.py` | App setup, CORS, the 413 body-size guard, router registration, startup migration, liveness `/health`, dependency readiness `/ready` |
 | `core/` | `config.py` (all settings), `db.py`, `context_db.py`, `pg_session.py` (Postgres session limits), `migrate.py` (startup migration), `auth.py` (the one seeded account), `deps.py` (lookups that check a record belongs to the account's organization) |
 | `models.py` | Application tables (below) |
 | `routers/projects.py`, `dashboard.py` | Projects; `GET /dashboard` for the home, projects, takeoffs and quantities screens |
@@ -49,6 +49,7 @@ PaddleOCR and OCRia-nano-1 read scanned pages.
 | `services/ai/page_analysis.py` | Cheap Gemini reading of what a page's drawings are from its saved text; used by `section_heights.py` |
 | `services/ai/wall_choice.py` | Cheap crop call that picks which candidate wall a tag names |
 | `services/ai/qto_assistant.py`, `assistant_retrieval.py`, `assistant_traced.py`, `assistant_guard.py` | The chatbot, see [CHATBOT.md](CHATBOT.md) |
+| `services/ai/budget.py` | Per-company spending lock shared by capped chat, wall analysis, section measurement and embeddings; unknown-price checks |
 | `services/ai/vision_providers.py`, `llm.py`, `pricing.py`, `ai_tasks.py` | Provider clients (retrying), shared errors, cost estimates, the job runner |
 | `services/takeoff/` | `materials.py` (legend to faces and boards, quantities), `wall_runs.py` (wall types, heights, run totals and formulas), `export.py` (the QA Excel workbook), `markup_pdf.py` (annotated PDF), `geometry.py` |
 | `services/units.py` | Feet-and-inches text shared by exports, section heights and the assistant |

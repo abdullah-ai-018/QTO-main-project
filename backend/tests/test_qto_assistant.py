@@ -167,7 +167,9 @@ def test_the_model_saying_no_answer_is_shown_as_the_fixed_text(monkeypatch):
 def test_a_misspelled_roman_urdu_question_is_searched_with_the_repaired_question_and_known_tags(monkeypatch):
     analysis = {"intent": "wall_question", "corrected_question": "What is the material of wall 3A?",
                 "terms": ["material", "gypsum", "stud"], "tags": ["3a", "unknown-tag"]}
-    harness = Harness(monkeypatch, analysis=analysis)
+    harness = Harness(monkeypatch, analysis=analysis,
+                      evidence=[{**EVIDENCE[0], "text": EVIDENCE[0]["text"].replace("2A", "3A")}],
+                      answers=[{**GOOD, "answer": GOOD["answer"].replace("2A", "3A")}])
     ask(FakeDB(), "3a wal ka materal btao")
     sent = json.loads(harness.calls[0][1])
     assert sent["question"] == "3a wal ka materal btao" and "3A" in sent["known_tags"]
@@ -487,6 +489,8 @@ def test_every_answer_books_its_model_calls_as_an_ai_run(monkeypatch):
     assert len(runs) == 1 and runs[0].kind == "assistant" and runs[0].project_id == "project-a"
     assert (runs[0].input_tokens, runs[0].output_tokens) == (10 + 20, 5 + 8)   # the analysis and the answer
     assert runs[0].result["calls"] == 2 and db.commits >= 1
+    assert runs[0].result["response_status"] == result["status"]
+    assert runs[0].result["duration_ms"] >= 0 and runs[0].result["verification_failures"] == 0
 
     Harness(monkeypatch)
     db = SpendDB()
@@ -525,3 +529,105 @@ def test_words_printed_nowhere_are_said_to_be_missing_from_the_documents(monkeyp
     result = ask(FakeDB(), "where is the elevator?")
     assert result["status"] == "no_answer" and "could not find this in your project documents" in result["answer"]
     assert "all 3 saved pages" in result["answer"]
+
+
+
+def test_uncited_evidence_and_question_numbers_cannot_support_an_assertion(monkeypatch):
+    evidence = [{"id": "E1", "kind": "wall_definition", "tag": "Z7", "text": "Wall Z7 is 10 ft high."},
+                {"id": "E2", "kind": "wall_definition", "tag": "Z8", "text": "Wall Z8 is 20 ft high."}]
+    wrong = {"status": "answered", "answer": "Wall Z7 is 20 ft high.",
+             "citations": [{"evidence_id": "E1", "quote": "Wall Z7 is 10 ft high."}]}
+    monkeypatch.setattr(qto_assistant, "_ask", lambda *a: (wrong, {}))
+    assert qto_assistant.answer_from_evidence("Is wall Z7 20 ft high?", evidence, known_tags=["Z7", "Z8"]) is None
+
+
+def test_citing_both_walls_does_not_allow_their_dimensions_to_be_swapped(monkeypatch):
+    evidence = [{"id": "E1", "kind": "wall_definition", "tag": "U-10", "text": "Wall U-10 uses 5/8 inch gypsum board."},
+                {"id": "E2", "kind": "wall_definition", "tag": "V-20", "text": "Wall V-20 uses 1/2 inch gypsum board."}]
+    wrong = {"status": "answered", "answer": "Wall U-10 uses 1/2 inch gypsum board.", "citations": [
+        {"evidence_id": "E1", "quote": evidence[0]["text"]}, {"evidence_id": "E2", "quote": evidence[1]["text"]}]}
+    correct = {**wrong, "answer": "Wall U-10 uses 5/8 inch gypsum board."}
+    replies = iter([wrong, correct])
+    monkeypatch.setattr(qto_assistant, "_ask", lambda *a: (next(replies), {}))
+    answer = qto_assistant.answer_from_evidence("What board does wall U-10 use?", evidence, known_tags=["U-10", "V-20"])
+    assert answer is not None and answer[0] == correct["answer"]
+
+
+def test_partial_indexing_does_not_claim_full_project_context(monkeypatch):
+    Harness(monkeypatch)
+    retrieval = qto_assistant._retrieval()
+    retrieval.project_context_status = lambda *a, **k: {"available": True, "pages_ready": 2, "pages_total": 7}
+    monkeypatch.setattr(qto_assistant, "_retrieval", lambda: retrieval)
+    result = qto_assistant.start(FakeDB(), object(), "project-a", object(), None)
+    assert result["ready"] and "2 of 7" in result["note"]
+    assert "all the context" not in result["greeting"] and "still being prepared" in result["greeting"]
+
+
+def test_analysis_cannot_replace_an_explicit_wall_tag_even_beyond_the_prompt_catalog_limit(monkeypatch):
+    known = [f"WT-{i}" for i in range(qto_assistant.MAX_KNOWN_TAGS + 20)]
+    question = f"Wall {known[-1]} ka material kya hai?"
+    wrong = {"intent": "wall_question", "tags": [known[0]], "terms": ["material"],
+             "corrected_question": f"What material is wall {known[0]} made of?"}
+    monkeypatch.setattr(qto_assistant, "_ask", lambda *a: (wrong, {}))
+    plan = qto_assistant.analyze(question, [], known, {})
+    assert plan["tags"] == [known[-1]] and plan["corrected_question"] == question
+
+
+class ReplyCache:
+    def __init__(self):
+        self.values = {}
+
+    def set(self, key, value, *, nx=False, ex=None):
+        if nx and key in self.values:
+            return False
+        self.values[key] = value
+        return True
+
+    def get(self, key):
+        return self.values.get(key)
+
+    def eval(self, script, count, key, claim, *values):
+        if self.values.get(key) != claim:
+            return None
+        if values:
+            self.values[key] = values[0]
+        else:
+            self.values.pop(key, None)
+        return 1
+
+
+def test_chat_retries_reuse_a_reply_and_reject_a_changed_payload(api, monkeypatch):
+    cache, calls = ReplyCache(), []
+    monkeypatch.setattr(assistant_router, "_reply_cache", lambda: cache)
+    def answer(*a):
+        calls.append(a)
+        return {"status": "answered", "answer": "Saved drawing answer."}
+    monkeypatch.setattr(qto_assistant, "answer", answer)
+    client = signed_in(api)
+    body = {"request_id": "same-request-123456", "message": "wall material?"}
+    first = client.post("/projects/project-a/assistant/chat", json=body)
+    second = client.post("/projects/project-a/assistant/chat", json=body)
+    assert first.status_code == second.status_code == 200 and first.json() == second.json()
+    assert len(calls) == 1
+    changed = client.post("/projects/project-a/assistant/chat", json={**body, "message": "different wall?"})
+    assert changed.status_code == 409 and len(calls) == 1
+    assert client.post("/projects/project-b/assistant/chat", json=body).status_code == 404
+
+
+def test_inflight_retry_is_refused_and_a_failed_provider_can_be_retried(monkeypatch):
+    from app.schemas import AssistantChatIn
+    from fastapi import HTTPException
+    cache = ReplyCache()
+    monkeypatch.setattr(assistant_router, "_reply_cache", lambda: cache)
+    user = SimpleNamespace(org_id="org", id="u")
+    body = AssistantChatIn(message="Wall X?", request_id="inflight-request-1234")
+    with assistant_router._chat_request("project", user, body):
+        with pytest.raises(HTTPException) as exc:
+            with assistant_router._chat_request("project", user, body):
+                pytest.fail("A second paid answer must not start")
+        assert exc.value.status_code == 429
+    assert cache.values == {}
+    with assistant_router._chat_request("project", user, body) as (cached, save):
+        assert cached is None
+        save({"status": "unavailable", "answer": "Retry later"})
+    assert cache.values == {}

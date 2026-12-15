@@ -1,14 +1,21 @@
 """QTO Assistant: chat about the saved PDF context of a project, through the normal project permissions."""
 
 import logging
+import hashlib
+import json
+import uuid
 from contextlib import contextmanager
+from functools import lru_cache
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
+from redis import Redis
+from redis.exceptions import RedisError
 
 from app.core.auth import get_current_user, require_editor
+from app.core.config import settings
 from app.core.context_db import ContextSessionLocal, init_context_database
 from app.core.db import get_db
 from app.core.deps import get_project, get_sheet
@@ -23,6 +30,64 @@ log = logging.getLogger(__name__)
 
 class ContextUnavailable(Exception):
     """The context database cannot serve this request right now."""
+
+
+@lru_cache(maxsize=1)
+def _reply_cache():
+    return Redis.from_url(settings.redis_url, decode_responses=True, socket_connect_timeout=1, socket_timeout=1)
+
+
+@contextmanager
+def _chat_request(project_id: str, user: User, body: AssistantChatIn):
+    """A retry shares the first request's result rather than starting another paid answer."""
+    if not body.request_id:
+        yield None, lambda reply: None
+        return
+    scope = f"{user.org_id}:{user.id}:{project_id}:{body.request_id}"
+    key = "assistant:reply:" + hashlib.sha256(scope.encode()).hexdigest()
+    fingerprint = hashlib.sha256(body.model_dump_json(exclude={"request_id"}).encode()).hexdigest()
+    claim = json.dumps({"fingerprint": fingerprint, "pending": True, "lease": uuid.uuid4().hex})
+    cache = _reply_cache()
+    try:
+        claimed = cache.set(key, claim, nx=True, ex=300)
+        if not claimed:
+            existing = json.loads(cache.get(key) or "{}")
+            if existing.get("fingerprint") != fingerprint:
+                raise HTTPException(409, "This request ID belongs to a different question. Send a new request ID.")
+            if existing.get("pending"):
+                raise HTTPException(429, "This answer is still being prepared. Please wait, then retry.",
+                                    headers={"Retry-After": "2"})
+            yield existing["reply"], lambda reply: None
+            return
+    except (RedisError, ValueError, KeyError) as exc:
+        log.warning("Assistant retry cache unavailable (%s)", type(exc).__name__)
+        raise HTTPException(503, "The assistant is temporarily unavailable. Please try again.") from exc
+
+    saved = False
+
+    def save(reply):
+        nonlocal saved
+        if reply.get("status") == "unavailable":
+            return
+        value = json.dumps({"fingerprint": fingerprint, "reply": reply})
+        try:
+            cache.eval("if redis.call('get',KEYS[1]) == ARGV[1] then "
+                       "return redis.call('set',KEYS[1],ARGV[2],'EX',300) end", 1, key, claim, value)
+            saved = True
+        except RedisError:
+            # Keep the pending lease: an uncertain cache write must not trigger a duplicate paid request.
+            saved = True
+            log.warning("Could not cache the assistant reply")
+
+    try:
+        yield None, save
+    finally:
+        if not saved:
+            try:
+                cache.eval("if redis.call('get',KEYS[1]) == ARGV[1] then return redis.call('del',KEYS[1]) end",
+                           1, key, claim)
+            except RedisError:
+                log.warning("Could not release the assistant request lease")
 
 
 @contextmanager
@@ -73,6 +138,15 @@ def assistant_chat(
     get_project(db, project_id, user)
     open_sheet = _open_sheet_id(db, project_id, body.sheet_id, user)
     db.commit()  # end the read transaction: the answer waits on the model, and an idle transaction is cut off
+    with _chat_request(project_id, user, body) as (cached, save):
+        if cached is not None:
+            return AssistantChatOut(**cached)
+        result = _answer_chat(db, project_id, user, body, open_sheet)
+        save(result.model_dump())
+        return result
+
+
+def _answer_chat(db, project_id, user, body, open_sheet):
     unavailable = AssistantChatOut(answer=guard.UNAVAILABLE, status="unavailable")
     try:
         with _context_session() as context:
@@ -144,6 +218,16 @@ def find_named_section(sheet_id: str, name: Annotated[str, Query(min_length=1, m
 @router.post("/sheets/{sheet_id}/section-heights", response_model=SectionHeightsOut)
 def find_section_heights(sheet_id: str, body: SectionHeightsIn, db: Session = Depends(get_db),
                          user: User = Depends(require_editor)):
+    from app.services.ai.budget import company_lock
+
+    try:
+        with company_lock(db, user.org_id):
+            return _find_section_heights(sheet_id, body, db, user)
+    except llm.AIError as exc:
+        raise HTTPException(429, "The AI measurement service is busy or its daily budget cannot be used. Retry shortly.") from exc
+
+
+def _find_section_heights(sheet_id: str, body: SectionHeightsIn, db: Session, user: User):
     """Heights of one wall type as the sections show them: printed and computed ones from the saved page text, and a
     measured one (one cheap Gemini call on an image crop) only when a page shows the wall without printing its
     top. Saved per sheet and tag, and returned from the save unless refresh is true or the saved pages changed.

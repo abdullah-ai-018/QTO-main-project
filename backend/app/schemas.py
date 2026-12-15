@@ -294,6 +294,7 @@ class AssistantTurn(BaseModel):
 
 
 class AssistantChatIn(BaseModel):
+    request_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{16,64}$")
     message: str = Field(max_length=4000)
     sheet_id: str | None = Field(default=None, max_length=36)  # the sheet the estimator has open; preferred in search
     history: list[AssistantTurn] = Field(default_factory=list, max_length=40)

@@ -10,6 +10,19 @@ Code: `backend/app/routers/assistant.py` (HTTP), `services/ai/qto_assistant.py` 
 fixed replies), `services/context/semantic.py` (meaning search). Frontend: `frontend/components/assistant/QtoAssistant.tsx`,
 `frontend/lib/assistant.ts`.
 
+Reliability safeguards: chat has a configurable `ASSISTANT_TIMEOUT_S` (default 60, maximum 75 seconds); the
+browser aborts fetch at 90 seconds. Within chat, uncertain transport failures are not automatically retried.
+The optional `request_id` (16–64 letters, digits, `_` or `-`) deduplicates identical retries for five minutes in
+Redis after project/sheet permission checks. Pending duplicates return 429, a changed payload with the same ID
+returns 409, and transient unavailable replies release their lease. The frontend reuses the original ID, sheet
+and history for its retry button. Redis failure returns a safe unavailable error rather than duplicating paid work.
+
+Only cited evidence can support an answer's numbers and material claims; wall-specific checks keep values with
+their source wall. Conflicting source values must be listed without guessing. Partial indexing is disclosed in the
+welcome. Meaning search rejects old model/dimension/text caches and incomplete pages; unchanged pages keep their
+embeddings. Vectors are streamed into float32 arrays, and height candidates use a fixed three queries per project.
+These checks reduce errors; estimator-labelled drawing/question evaluations remain necessary for real accuracy claims.
+
 ## Provider
 
 | Setting | Meaning |

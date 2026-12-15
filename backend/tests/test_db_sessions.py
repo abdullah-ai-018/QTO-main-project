@@ -26,7 +26,7 @@ def test_session_options_are_milliseconds_and_all_three_limits():
 
 def test_postgres_urls_get_the_options_and_other_databases_get_none():
     args = pg_session.connect_args_for(PG, idle_in_transaction_s=60, statement_s=120, lock_s=5)
-    assert args == {"options": EXPECTED}
+    assert args == {"connect_timeout": 4, "options": EXPECTED}
     assert pg_session.connect_args_for("sqlite://", idle_in_transaction_s=60, statement_s=120, lock_s=5) == {}
 
 
