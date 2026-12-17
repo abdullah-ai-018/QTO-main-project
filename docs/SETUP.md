@@ -8,11 +8,7 @@
 
 ## First start
 
-1. Copy `.env.example` to `.env` and set a secret of at least 32 characters:
-   ```powershell
-   python -c "import secrets; print(secrets.token_urlsafe(48))"
-   ```
-   Put it in `JWT_SECRET`.
+1. Copy `.env.example` to `.env`.
 2. Add the keys you have to `.env`:
 
    | Key | Used for |
@@ -25,9 +21,9 @@
    Keep `AI_MOCK=false`. `.env` is git-ignored and is never pushed.
 3. Start everything:
    ```powershell
-   docker compose up -d --build
+   docker compose up -d --build --wait
    ```
-4. Open http://localhost:3000/login. The API is on http://localhost:8000 (interactive docs at `/docs`).
+4. Open http://localhost:3000 to start a project and upload a plan set. The API is on http://localhost:8000 (interactive docs at `/docs`).
 
 The database tables are created, and new columns added, when the backend starts (`core/migrate.py`).
 
@@ -37,24 +33,23 @@ The database tables are created, and new columns added, when the backend starts 
 |---|---|---|
 | `frontend` | 3000 | Next.js app |
 | `backend` | 8000 | FastAPI |
-| `worker` | none | Celery: renders pages, runs the analysis |
+| `worker` | none | Celery: runs wall analysis |
+| `renderer` | none | Celery: renders PDFs into sheets |
 | `indexer` | none | Celery: saves page text for the assistant and search (queue `indexing`), so it never delays analysis |
 | `db` | 5432 | PostgreSQL for the application data |
 | `context-db` | internal | A separate PostgreSQL for the saved page text |
 | `redis` | internal | Job queue |
 
-The backend and frontend folders are mounted into their containers, so edits to the code reload by themselves.
-The workers do not reload: restart them after a backend change (`docker compose restart worker indexer backend`).
+Restart the API and workers after changing the mounted backend code with
+`docker compose restart backend worker renderer indexer`. Rebuild the standalone frontend with `docker compose up -d --build frontend`.
+For frontend hot reload, run `npm ci` and `npm run dev` from `frontend` while the Docker frontend is stopped.
 Uploaded files live in the `storage` Docker volume (`/data/storage`).
 
-## Logins
+## No login
 
-- Create an account on the login page ("Create an account"). One account is one company; the first person is the
-  owner.
-- An owner can add up to three people to a project (an email and a password the owner chooses). Those people log in
-  with them and see only that project.
-- "Forgot password?" sends a link by email. Set the `SMTP_*` and `APP_URL` settings for real email; without
-  `SMTP_HOST` the link is written to the backend log (`docker compose logs backend`).
+The app has no login, register or password pages. Every request runs as one account, `demo@example.com`
+(`APP_USER_EMAIL` in `.env`), which the backend creates the first time it is needed, so a fresh database works at once.
+Addresses such as `/login` lead to the Projects page. Run it only on a machine or network you trust.
 
 ## Starting from nothing
 
@@ -86,13 +81,18 @@ All of them are in `.env.example`. The main ones:
 | `AI_DAILY_BUDGET_USD` | 0 | Stops new AI jobs after this daily spend (0 = no limit) |
 | `ASSISTANT_PROVIDER` | deepseek | `deepseek` or `gemini` for the chatbot |
 | `ENV` | dev | `production` refuses default passwords and mock AI |
+| `NEXT_PUBLIC_API_URL` | http://localhost:8000 | API address used by the browser, set at build time |
+| `QTO_BIND_HOST` | 127.0.0.1 | Host interface for published frontend and API ports |
 
 ## Running the checks
 
 ```powershell
 docker compose exec backend pip install -r requirements-dev.txt
 docker compose exec backend python -m pytest -q
-docker compose exec frontend npx tsc --noEmit
+docker compose exec backend sh tests/run_all.sh
+Set-Location frontend
+npm ci
+npm run typecheck
 ```
 
 Container commands lose `pip install` after a container is recreated, so install again before running tests.
@@ -103,7 +103,6 @@ Container commands lose `pip install` after a container is recreated, so install
 |---|---|
 | A changed `.env` value has no effect | `docker compose up -d --force-recreate backend worker indexer` (`restart` does not re-read `.env`) |
 | Analysis does not start after a code change | Restart the worker |
-| The login page or a stylesheet looks old | Hard refresh (Ctrl+Shift+R) or an incognito window |
+| A page or a stylesheet looks old | Hard refresh (Ctrl+Shift+R) or an incognito window |
 | "This PDF is password protected" / "could not be read" | The upload was refused on purpose; remove the password or re-export the PDF |
 | The plan canvas stays empty | Reload; the sheet may belong to a replaced upload (see [PIPELINE.md](PIPELINE.md)) |
-| No reset email | Without `SMTP_HOST` the link is in `docker compose logs backend` |

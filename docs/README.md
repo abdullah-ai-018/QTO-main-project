@@ -6,7 +6,7 @@ walls and get the materials counted. This folder is the up-to-date description o
 
 | Read this | When you want to |
 |---|---|
-| [SETUP.md](SETUP.md) | Run the project on a computer, reset it, create a login, fix a problem |
+| [SETUP.md](SETUP.md) | Run the project on a computer, reset it, fix a problem |
 | [USER_GUIDE.md](USER_GUIDE.md) | Learn the screens: projects, upload, the plan viewer, tracing, double-sided walls, exports, the chatbot |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Understand the parts of the system and how they fit together |
 | [PIPELINE.md](PIPELINE.md) | Follow what happens to a PDF from upload to marked tags, with timings and failure handling |
@@ -14,9 +14,6 @@ walls and get the materials counted. This folder is the up-to-date description o
 | [DEVELOPMENT.md](DEVELOPMENT.md) | Change the code: layout, tests, UI rules, branches and merging |
 | [DOCUMENT_CONTEXT.md](DOCUMENT_CONTEXT.md) | See how page text and entities are saved for the chatbot |
 | [PRODUCTION_CHECKLIST.md](PRODUCTION_CHECKLIST.md) | Prepare for real users |
-| [SYSTEM_REVIEW.md](SYSTEM_REVIEW.md) | See how the analysis and the chatbot work, the open risks, and what to build next |
-| [TEST_REPORT.md](TEST_REPORT.md) | See the latest full test: wall sides, tag marks, takeoff math, chatbot, on a real PDF |
-| [FLOWCHART.html](FLOWCHART.html) | Open the one-page picture of the workflow |
 
 ## Regression check
 

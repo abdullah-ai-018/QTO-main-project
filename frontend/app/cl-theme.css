@@ -8,7 +8,7 @@
 }
 
 /* ---------------------------------------------------------------- page and frame */
-body { background: #fafaf7; color: var(--cl-ink); font-family: var(--font-archivo), "Plus Jakarta Sans", Inter, sans-serif; }
+body { background: #fafaf7; color: var(--cl-ink); font-family: var(--font); }
 .shell { background: transparent; position: relative; isolation: isolate; }
 .shell::before, .shell::after { content: ""; position: fixed; z-index: -1; width: 60vmax; height: 60vmax; border-radius: 50%;
   filter: blur(110px); opacity: .55; pointer-events: none; }
@@ -87,7 +87,7 @@ h1 { font-size: 40px; line-height: 1.05; }
 .splash-logo { flex-direction: column; gap: 14px; animation: none; padding: 0; }
 .splash-logo .splash-cl-mark, .splash-logo .splash-cl-word { display: block; opacity: 0; transform: translateY(14px); }
 .splash-cl-mark { width: 86px; height: 86px; object-fit: contain; padding: 9px; border-radius: 50%; background: #fff; animation: cl-rise .45s cubic-bezier(.2, .8, .2, 1) .08s forwards; }
-.splash-cl-word { text-align: center; color: #fff; font: 500 28px/1.25 var(--font-archivo), "Plus Jakarta Sans", sans-serif; letter-spacing: .02em; white-space: nowrap;
+.splash-cl-word { text-align: center; color: #fff; font: 500 28px/1.25 var(--font); letter-spacing: .02em; white-space: nowrap;
   animation: cl-rise .5s cubic-bezier(.2, .8, .2, 1) .4s forwards; }
 .splash-cl-word b { font-weight: 800; }
 .splash-cl-word small { display: block; font-size: 11px; letter-spacing: .26em; text-transform: uppercase; color: #a1a1aa; }
@@ -132,3 +132,7 @@ html:root[data-theme] .qa-root .qa-retry:hover { background: rgba(255, 255, 255,
 .pj-scene { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; background: radial-gradient(620px 460px at 62% 46%, rgba(252, 224, 17, .13), transparent 70%), radial-gradient(520px 520px at 8% 92%, rgba(252, 224, 17, .07), transparent 70%), #09090b; animation: pj-scene-in 1s ease both; }
 .pj-scene .bp { position: absolute; inset: 0; width: 100%; height: 100%; }
 @keyframes pj-scene-in { from { opacity: 0; } to { opacity: 1; } }
+
+/* Still screens: the projects list and a project page show their layout without any moving background or entrance animation. */
+.shell::before, .shell::after, .pj-scene, .dx-bg, .dx-side, .dx-side *, .dx-add, .dx-add *, .dx-glass,
+.pj-card, .pj-proj .pj-sheets .sheet-card, .pj-proj .sheet-card img.thumb { animation: none !important; }

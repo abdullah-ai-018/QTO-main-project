@@ -1,5 +1,11 @@
 # Tests
 
+`test_ai_budget.py` covers capped concurrent requests, cross-project spend and unknown prices.
+`test_readiness.py` checks dependency failure reporting without leaking credentials.
+`frontend/tests/assistant.test.cjs` runs with `npm test`, using the existing TypeScript dependency and Node test runner.
+The local CI definition is `.github/workflows/verify.yml`; it runs the offline backend suite, golden fixtures,
+frontend transport tests, production build and typecheck without provider keys.
+
 The pytest suite includes a rendered PDF upload and AI wall workflow with mocked providers. The
 container integration scripts exercise the running API and seed their own demo projects. Use a test
 stack with the Jev key unset when running those scripts offline, since uploads queue analysis when
@@ -87,5 +93,4 @@ evaluate the live Jev, Gemini and Claude results.
 | `integration/training_data.py` | Review labels and the training export |
 | `integration/stuck_jobs.py` | Jobs a dead worker left running or queued are failed and can run again; failed AI jobs never re-run |
 | `integration/ai_costs.py` | Daily AI budget (402), no repeat of a job in progress (409), cost report; makes no AI calls |
-| `integration/session_cookie.py` | Browser login in an HttpOnly cookie: set, used, refused from other sites, cleared on logout |
 | `integration/revisions.py` | Upload a revised plan, compare it with the old sheet, flag affected takeoff |

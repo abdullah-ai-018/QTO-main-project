@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import AppShell from "@/components/layout/AppShell";
-import { api, useAuthedImage, useRequireAuth } from "@/lib/api";
+import { api, useApiImage } from "@/lib/api";
 import { formatFeet } from "@/lib/geometry";
 import type { Classification, Point, Sheet } from "@/lib/types";
 
@@ -23,7 +23,7 @@ function label(s: Sheet, all: Sheet[]) {
 
 /** Old vs new version of a drawing: removed linework red, added green, unchanged grey. */
 export default function ComparePage() {
-  const ready = useRequireAuth();
+  const ready = true;
   const { id } = useParams<{ id: string }>();
   const [sheets, setSheets] = useState<Sheet[]>([]);
   const [classes, setClasses] = useState<Classification[]>([]);
@@ -52,7 +52,7 @@ export default function ComparePage() {
       .catch((e) => setError(e.message));
   }, [ready, id]);
 
-  const image = useAuthedImage(res ? `/sheets/${oldId}/compare/${newId}/image` : null);
+  const image = useApiImage(res ? `/sheets/${oldId}/compare/${newId}/image` : null);
 
   async function run() {
     setBusy(true);

@@ -6,8 +6,8 @@ import uuid
 import fitz
 
 from app.core.db import SessionLocal
-from app.models import Project, Sheet, User
-from app.seed import DEMO_EXPECTED_LF, main as seed, sample_plan_pdf
+from app.models import Sheet
+from app.seed import DEMO_EXPECTED_LF, sample_plan_pdf, seed_demo as seed
 from app.services.detection.wall_detect import detect
 
 API = "http://localhost:8000"
@@ -80,32 +80,22 @@ sres = detect(sp, DPI, PPF)
 check(sres["stats"]["lines"] == 0 and not sres["walls"], "scanned page: no vectors, no walls")
 
 # ---- API ----
-seed()
+proj = seed()
 db = SessionLocal()
-user = db.query(User).filter(User.email == "demo@example.com").first()
-proj = db.query(Project).filter(Project.org_id == user.org_id).order_by(Project.created_at.desc()).first()
 sheets = db.query(Sheet).filter(Sheet.project_id == proj.id).order_by(Sheet.sort_order).all()
 db.close()
 plan = sheets[0]
 
-s, tok = call("POST", "/auth/login", {"email": "demo@example.com", "password": "demo12345"})
-tok = tok["token"]
+# There is no login: the server ignores the token, so it is empty.
+tok = ""
 s, _ = call("POST", f"/sheets/{plan.id}/detect-walls", {}, tok)
 check(s == 404, "legacy standalone wall detection endpoint is retired")
 s, workflow = call("GET", f"/sheets/{plan.id}/wall-workflow", token=tok)
 check(s == 200 and workflow["sheet_id"] == plan.id, "wall workflow is scoped to the selected sheet")
 
-s, r2 = call("POST", "/auth/register", {"email": f"wall-{uuid.uuid4().hex}@example.com",
-                                      "password": "testpass123", "company": "Other"})
-s, _ = call("GET", f"/sheets/{plan.id}/wall-workflow", token=r2["token"])
-check(s == 404, "another company cannot read this wall workflow")
-s, _ = call("POST", f"/sheets/{plan.id}/wall-workflow", {}, r2["token"])
-check(s == 404, "another company cannot start this wall workflow")
 s, hits = call("GET", f"/projects/{proj.id}/search?q=office%2010", token=tok)
 check(s == 200 and {h["text"] for h in hits} >= {"OFFICE 101", "OFFICE 102"} and all(h["sheet_id"] == plan.id for h in hits),
       f"text search finds room names on the plan ({len(hits)})")
 s, _ = call("GET", f"/projects/{proj.id}/search?q=a", token=tok)
 check(s == 400, "one-letter search refused")
-s, _ = call("GET", f"/projects/{proj.id}/search?q=office", token=r2["token"])
-check(s == 404, "other company cannot search")
 print("ALL GEOMETRY / WORKFLOW ACCESS TESTS PASSED")

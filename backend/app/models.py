@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -28,6 +29,9 @@ DEFAULT_PROJECT_SETTINGS = {
     "screws_per_sqft": 1.0,
     "tape_ft_per_1000_sqft": 380.0,
     "mud_buckets_per_1000_sqft": 3.0,
+    # The sheet an estimator takes cement backer board off in (3x5 ft); gypsum keeps the wall type's own sheet size.
+    "cement_board_width_ft": 3.0,
+    "cement_board_length_ft": 5.0,
 }
 
 
@@ -44,30 +48,9 @@ class User(Base):
     org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), index=True)
     email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     name: Mapped[str] = mapped_column(String(200), default="")
-    password_hash: Mapped[str] = mapped_column(String(255))
+    password_hash: Mapped[str] = mapped_column(String(255), default="")  # unused: there is no login
     # owner | admin | estimator | viewer, or member: a person a project's team added, who sees only that project
     role: Mapped[str] = mapped_column(String(20), default="owner")
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
-class PasswordReset(Base):
-    """A one-time link to choose a new password. Only a hash of the token is kept."""
-    __tablename__ = "password_resets"
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-
-
-class ProjectMember(Base):
-    """A person added to one project by its team. They log in with the email and password they were given."""
-    __tablename__ = "project_members"
-    __table_args__ = (UniqueConstraint("project_id", "user_id", name="uq_project_member"),)
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
-    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
-    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -89,6 +72,7 @@ class Project(Base):
 
 class PlanFile(Base):
     __tablename__ = "plan_files"
+    __table_args__ = (Index("ix_plan_files_project_sha256", "project_id", "sha256"),)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     filename: Mapped[str] = mapped_column(String(300))
@@ -331,4 +315,64 @@ class SheetMarkup(Base):
     data: Mapped[str | None] = mapped_column(Text, nullable=True)  # picture as a data URL (image only)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     created_by: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ProjectFact(Base):
+    """One thing known about a project (a floor height, a scale, a wall type's boards) with where it came from and who
+    confirmed it. The estimator's work is written here as it happens, so every feature, the assistant included, reads
+    the same facts. One current fact per (project, subject, key); earlier values stay in project_fact_events."""
+
+    __tablename__ = "project_facts"
+    __table_args__ = (UniqueConstraint("project_id", "subject_type", "subject_key", "key", name="uq_project_fact"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    subject_type: Mapped[str] = mapped_column(String(20))  # project | sheet | wall_type | wall_item
+    subject_key: Mapped[str] = mapped_column(String(100))  # sheet number, wall tag or item id (not a sheet id: survives re-upload)
+    key: Mapped[str] = mapped_column(String(60))  # height.floor | scale.sheet | wall_type.build | wall_item.height ...
+    value: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    source: Mapped[str] = mapped_column(String(20), default="estimator")  # estimator | pdf_text | legend_ai | section_measure
+    status: Mapped[str] = mapped_column(String(12), default="confirmed")  # proposed | confirmed | stale
+    confirmed_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    evidence: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class ProjectFactEvent(Base):
+    """Append-only history of the facts: what changed, from what, by whom."""
+
+    __tablename__ = "project_fact_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    fact_id: Mapped[str] = mapped_column(String(36), index=True)
+    subject_type: Mapped[str] = mapped_column(String(20))
+    subject_key: Mapped[str] = mapped_column(String(100))
+    key: Mapped[str] = mapped_column(String(60))
+    old: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    new: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class OpenQuestion(Base):
+    """Something the system could not decide and a person has to: asked once, answered with one click, and the answer
+    becomes a fact. The list is rebuilt from the project's real state, so a question closes by itself once answered."""
+
+    __tablename__ = "open_questions"
+    __table_args__ = (UniqueConstraint("project_id", "dedupe_key", name="uq_open_question"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(24))  # height_missing | scale_unverified | wall_input | rated_not_deck
+    subject_type: Mapped[str] = mapped_column(String(20))
+    subject_key: Mapped[str] = mapped_column(String(100))
+    sheet_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    prompt: Mapped[str] = mapped_column(String(400))
+    options: Mapped[list | None] = mapped_column(JSON, nullable=True)  # [{"label", "value"}] suggestions, never auto-applied
+    dedupe_key: Mapped[str] = mapped_column(String(160))
+    status: Mapped[str] = mapped_column(String(12), default="open")  # open | resolved | dismissed | closed
+    resolved_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

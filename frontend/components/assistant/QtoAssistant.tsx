@@ -143,8 +143,14 @@ export default function QtoAssistant({ embedded = false }: { embedded?: boolean 
   const sheetId = first(params?.sheetId);
   const router = useRouter();
 
-  const [open, setOpen] = useState(embedded);
-  const [shown, setShown] = useState(embedded); // Keep drafts and scroll when the panel is embedded in the inspector.
+  const [open, setOpen] = useState(false);
+  const [shown, setShown] = useState(false); // The panel is built on the first open and then kept, so drafts and scroll survive.
+  // Other parts of the page (the viewer's AI Assistant tab) open the panel with this event.
+  useEffect(() => {
+    const show = () => { setShown(true); setOpen(true); };
+    window.addEventListener("qa:open", show);
+    return () => window.removeEventListener("qa:open", show);
+  }, []);
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   const [hydrated, setHydrated] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -249,16 +255,16 @@ export default function QtoAssistant({ embedded = false }: { embedded?: boolean 
     setDraft("");
   };
 
-  const send = useCallback(async (raw: string, base?: AssistantMessage[]) => {
+  const send = useCallback(async (raw: string, base?: AssistantMessage[], previous?: AssistantMessage["retryRequest"]) => {
     const message = raw.trim().slice(0, MAX_QUESTION_LENGTH);
     if (!message || busy || !projectId) return;
-    const history = historyFor(base ?? messages);
+    const attempt = previous ?? { id: crypto.randomUUID(), sheetId, history: historyFor(base ?? messages) };
     const token = ++requestRef.current;
     setMessages((prev) => [...(base ?? prev), { id: messageId(), role: "user", content: message }]);
     setDraft("");
     setBusy(true);
     try {
-      const reply = await askAssistant(projectId, message, sheetId, history);
+      const reply = await askAssistant(projectId, message, attempt.sheetId, attempt.history, attempt.id);
       if (token !== requestRef.current) return;
       setMessages((prev) => [...prev, {
         id: messageId(), role: "assistant", content: reply.answer, status: reply.status,
@@ -270,7 +276,7 @@ export default function QtoAssistant({ embedded = false }: { embedded?: boolean 
       const failure = describeFailure(error);
       setMessages((prev) => [...prev, {
         id: messageId(), role: "assistant", content: failure.message, status: "unavailable",
-        retry: failure.kind === "session" ? undefined : message,
+        retry: message, retryRequest: attempt,
       }]);
     } finally {
       if (token === requestRef.current) setBusy(false);
@@ -281,7 +287,7 @@ export default function QtoAssistant({ embedded = false }: { embedded?: boolean 
   const retry = (failed: AssistantMessage) => {
     if (!failed.retry) return;
     const index = messages.findIndex((m) => m.id === failed.id);
-    void send(failed.retry, messages.slice(0, Math.max(index - 1, 0)));
+    void send(failed.retry, messages.slice(0, Math.max(index - 1, 0)), failed.retryRequest);
   };
 
   const openCitation = (c: AssistantCitation) => {

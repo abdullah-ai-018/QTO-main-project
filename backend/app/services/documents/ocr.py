@@ -173,17 +173,51 @@ def _crashed(name: str) -> bool:
     return attempt is not None and name in attempt.crashed
 
 
+def _hard_limit(call, seconds: float):
+    """Run one engine call, but give up on it after `seconds` no matter what it is doing.
+
+    The page's time limit is only checked between tiles, so one engine call that hangs (a parser stuck in a native
+    call) used to stall the whole OCR pass for as long as it hung. The call runs on its own thread here; when it runs
+    out of time the page is given up (OcrTimeout), and the engine is discarded so its next call starts clean. The thread
+    itself is left to finish in the background, and its answer is thrown away."""
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+
+    deadline = getattr(_limit, "deadline", None)
+
+    def on_its_thread():
+        _limit.deadline = deadline  # the page's time limit is per thread: hand it to the thread that does the work
+        return call()
+
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ocr-call")
+    future = pool.submit(on_its_thread)
+    try:
+        return future.result(timeout=max(1.0, seconds))
+    except FutureTimeout as exc:
+        raise OcrTimeout("OCR ran out of time on this page") from exc
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
 def _run(name: str, img: np.ndarray) -> list[dict]:
     """Call one engine, noting it on disk first so a crash that kills this process is not repeated."""
     _check_time()
     attempt = ocr_attempts.current()
     with attempt.running(name) if attempt is not None else nullcontext():
         if name == "paddle":
-            words = paddle_image(img)
+            try:
+                words = _hard_limit(lambda: paddle_image(img), settings.ocr_paddle_budget_s + 60)
+            except OcrTimeout:
+                _release_paddle()
+                raise
         else:
             from app.services.documents import ocria
 
-            words = ocria.ocr_image(img)
+            left = _seconds_left()
+            try:
+                words = _hard_limit(lambda: ocria.ocr_image(img), left if left is not None else settings.ocr_ocria_timeout_s)
+            except OcrTimeout:
+                ocria.abandon()
+                raise
     _limit.engine = name
     return words
 

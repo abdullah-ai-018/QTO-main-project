@@ -2,22 +2,18 @@
 
 The screens in the order you meet them. Everything uses one blue (`#1e4d78`) with white surfaces.
 
-## 1. Log in
+## 1. Open the app
 
-The login page is a single screen with a site photo behind the card. "Forgot password?" asks for your email and
-sends a link to choose a new one. "Create an account" makes a company and its first (owner) login.
+There is no login. Opening the address goes straight to the Projects page.
 
 ## 2. Projects
 
-After login the **Projects** page lists every project you can open as a small card (name, client or address,
-status, number of sheets, bid date). The top blue bar has the logo (click it to come back here), your initials and
-log out.
+The **Projects** page lists every project as a small card (name, client or address,
+status, number of sheets, bid date). The top bar has the logo (click it to come back here).
 
-- **New project** opens a form: name, client, site address, bid due date, and optionally up to three people (an
-  email and a password you choose for each). The people see only this project.
+- **New project** opens a form: name, client, site address, bid due date.
 - The pills show how many projects, open bids and sheets you have. Search and the Open / All / Closed switch
   narrow the list.
-- A person added to a single project lands straight inside it.
 
 ## 3. A project
 
@@ -28,14 +24,12 @@ Four tabs:
 | **Sheets** | Upload box, the PDFs of the project, text search over all sheets, and one thumbnail per page |
 | **Wall types & conditions** | The wall types read from the legends and their settings |
 | **Quantities & export** | Totals for the whole project |
-| **People** | Who can open this project (owner and up to three added people) |
 
 ### Uploading a PDF
 
 Drop the PDF on the upload box or press **Choose files**. A popup in the middle of the screen shows each step:
 rendering the pages, saving the text of every page, reading each page and its type, reading the wall legends and
-marking the wall tags. When it is finished it says the project is ready. Other people of the project see a slim
-notice instead of the popup. The preparation runs once for everyone; when it is done every teammate can work.
+marking the wall tags. When it is finished it says the project is ready. The preparation runs once per PDF.
 
 - A password-protected, damaged or empty PDF is refused at once with a plain message.
 - If one page of a big PDF cannot be read, the rest is kept and the PDF row names the page that was left out.
@@ -70,7 +64,7 @@ several plans at any time. The tabs are kept while you stay in this browser tab.
   line and writes a comment. *QA check* already answers what the system can see: unverified scales, walls with no
   length or height, board material not chosen, wall types with no tag.
 
-**Light and dark theme:** the sun / moon button in the top bar (and on the login page) switches between blue and
+**Light and dark theme:** the sun / moon button in the top bar switches between blue and
 white, and black, dark yellow and white. The choice is remembered. When the app opens, a short loading screen shows
 the Protake logo moving to the middle (blue in the light theme, black with a yellow logo in the dark theme).
 
@@ -174,11 +168,6 @@ Board GWB, gypsum board, "GYP. BD.", G.W.B. and cement board are read, with thei
 the room is not closed it says so; trace a wall across the gap and fill again. On a wall or a line it looks a little
 beside the point.
 
-### Working with other people
-
-Everyone sees the same sheet: the viewer refreshes the items every few seconds, so a wall traced by a teammate
-appears on your screen.
-
 ## 5. The chatbot
 
 The round blue button in the corner opens the QTO Assistant; press it again to close it. It answers only from the
@@ -196,7 +185,3 @@ and with the same kind of unit (a length, an area, inches). An answer that fails
 assistant says it is not sure. Each question's AI cost counts in the daily AI budget; when the budget is used up the
 assistant says so instead of answering.
 
-## 6. People
-
-On the project's **People** tab the owner can add or remove people (up to three) and see who has access. People
-added to a project cannot create or delete projects or change the team.

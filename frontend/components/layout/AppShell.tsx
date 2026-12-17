@@ -1,17 +1,14 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useState } from "react";
+import Brand from "@/components/layout/Brand";
+import TestSignOut from "@/components/layout/TestSignOut";
+import ThemeToggle from "@/components/layout/ThemeToggle";
 import { api } from "@/lib/api";
 import type { User } from "@/lib/types";
 import "./shell-light.css";
 
-/** Brand mark: kept for any caller importing Logo. */
-export function Logo({ size = 26 }: { size?: number; light?: boolean }) {
-  return <img src="/assistant-logo-cl.png" alt="Contractors List" height={size} style={{ display: "block", height: size, width: "auto" }} />;
-}
-
-/** App frame: clean white/black/yellow topbar with ContractorsList brand and logout. */
+/** App frame: dark left rail with navigation and account, page content on the right. */
 export default function AppShell({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   useEffect(() => {
@@ -31,20 +28,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="shell cl-light">
       <header className="topbar">
-        <Link href="/" className="topbar-brand" title="New project" aria-label="Contractors List, new project">
-          <img className="brand-mark" src="/assistant-logo-cl.png" alt="" />
-          <span className="brand-name">CONTRACTORS<b>LIST</b><small>AI Quantity Takeoff</small></span>
-        </Link>
-        <nav className="topbar-nav" aria-label="Main">
-          <Link href="/">New project</Link>
-        </nav>
+        <Brand href="/home" />
         <span className="spacer" />
-        {user && (
-          <>
-            <span className="avatar" title={`${user.name || ""} ${user.email}`.trim()}>{initials}</span>
-            <button type="button" className="topbar-logout" onClick={logout}>Log out</button>
-          </>
-        )}
+        <ThemeToggle />
+        {user && <span className="avatar" title={`${user.name || ""} ${user.email}`.trim()}>{initials}</span>}
+        <TestSignOut />
       </header>
       <div className="main">{children}</div>
     </div>

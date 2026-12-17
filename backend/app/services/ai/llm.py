@@ -3,8 +3,13 @@
 import base64
 import io
 import json
+import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
+from time import monotonic
 
 import anthropic
+import httpx
 from PIL import Image
 
 from app.core.config import settings
@@ -14,6 +19,46 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 class AIError(Exception):
     """A user-facing AI failure (bad key, rate limit, refusal...)."""
+
+
+_REQUEST_DEADLINE: ContextVar[float | None] = ContextVar("ai_request_deadline", default=None)
+
+
+@contextmanager
+def request_deadline(seconds: float):
+    deadline = monotonic() + seconds
+    previous = _REQUEST_DEADLINE.get()
+    token = _REQUEST_DEADLINE.set(min(previous, deadline) if previous is not None else deadline)
+    try:
+        yield
+    finally:
+        _REQUEST_DEADLINE.reset(token)
+
+
+def remaining_time() -> float | None:
+    deadline = _REQUEST_DEADLINE.get()
+    if deadline is None:
+        return None
+    remaining = deadline - monotonic()
+    if remaining <= 0:
+        raise AIError("The assistant request timed out.")
+    return remaining
+
+
+def http_post(url: str, **kwargs) -> httpx.Response:
+    """Keep legacy transports unchanged; assistant requests have a real wall-clock deadline."""
+    remaining = remaining_time()
+    if remaining is None:
+        return httpx.post(url, **kwargs)
+
+    async def bounded():
+        async with asyncio.timeout(remaining):
+            async with httpx.AsyncClient() as client:
+                return await client.post(url, **kwargs)
+    try:
+        return asyncio.run(bounded())
+    except TimeoutError as exc:
+        raise AIError("The assistant request timed out.") from exc
 
 
 def api_key() -> str:
@@ -49,6 +94,8 @@ def extract_json(system: str, content: list[dict], schema: dict, max_tokens: int
                  model: str | None = None) -> tuple[dict, dict]:
     """Ask Claude for JSON matching `schema`. Returns (data, usage). `model` overrides CLAUDE_MODEL."""
     model = model or settings.claude_model
+    from app.services.ai.budget import require_priced
+    require_priced("claude", model)
     if settings.ai_mock:
         raise AIError("Turn off AI mock mode to run live Claude verification.")
     if not api_key():

@@ -17,6 +17,7 @@ from typing import Callable
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.services.units import feet_inches
 from app.core.config import settings
 from app.models import AiRun, SectionHeightResult, Sheet
 from app.services.ai import vision_providers as vp
@@ -33,7 +34,11 @@ from app.services.documents.pdf_processing import printed_scales
 log = logging.getLogger(__name__)
 
 MAX_PAGES = 3                   # cost control: pages looked at per wall type
-MAX_MODEL_CALLS = 1             # cost and time control: image measurements per request
+# Cost and time control: image measurements per request. Pages are tried in ranked order and the first one that
+# actually shows the wall wins, so the common case still costs one call; this only pays for a second or third call
+# when the best-ranked candidate turns out not to be a real drawing of the wall (a notes page that merely mentions
+# the tag, for example), which would otherwise waste the request's one measurement and report no height at all.
+MAX_MODEL_CALLS = MAX_PAGES
 MIN_HEIGHT_FT, MAX_HEIGHT_FT = 3.0, 60.0
 NEAR_TAG_IN = 3.0               # printed text this close (paper inches) to the tag belongs to its wall
 TITLE_NEAR_IN = 12.0            # a drawing title this close to the tag names the drawing the tag sits in
@@ -56,6 +61,12 @@ TOP_WORDS = {"deck": "Floor to deck", "ceiling": "Floor to ceiling", "partial": 
              "unknown": "Height"}
 METHOD_RANK = {"printed": 0, "computed": 1, "measured": 2}
 SECTION_TITLE = re.compile(r"(?<![A-Za-z])(?:WALL\s+SECTIONS?|SECTIONS?|DETAILS?)(?![A-Za-z])", re.I)
+# A building code citation ("SECTION BC 1022", "SEE SECTION 406.1", "SHALL COMPLY WITH SECTIONS 1023.9.2") reads as a
+# drawing title to SECTION_TITLE alone: it names a code section, not a section or detail drawing. These notes-page
+# sentences are common on a general notes or special-inspections sheet, right beside a wall type mentioned in passing,
+# so without this filter such a sheet outranks the real section drawing and wastes the one measurement the system takes.
+CODE_CITATION = re.compile(r"\bSECTIONS?\s+(?:BC\s*)?\d{3,4}(?:\.\d+)*\b|\b(?:SEE|PER|COMPLYING?\s+WITH|SHALL\s+COMPLY|"
+                           r"IN\s+ACCORDANCE\s+WITH)\b", re.I)
 BUILDING_SECTION = re.compile(r"(?<![A-Za-z])SECTIONS?(?![A-Za-z])", re.I)
 # Level marks printed on building sections: "T.O. SLAB 71'-8\"", "B.O. CEILING 79'-8\"", "B.O. STEEL 80'-7 1/2\"".
 FLOOR_MARK = re.compile(
@@ -83,12 +94,6 @@ Ask = Callable[[str, str, dict, list], tuple[dict, dict]]
 
 # ------------------------------------------------------------------ small helpers
 
-def feet_inches(feet: float) -> str:
-    """8.0 -> 8'-0"; 8.9583 -> 8'-11 1/2" (to the nearest half inch, the way a drawing prints it)."""
-    half_inches = round(feet * 24)
-    whole, rest = divmod(half_inches, 24)
-    inches, half = divmod(rest, 2)
-    return f"{whole}'-{inches}{' 1/2' if half else ''}\""
 
 
 def _tag_pattern(tag: str) -> re.Pattern:
@@ -265,7 +270,8 @@ def candidate_pages(db: Session, context: Session, project_id: str, sheet: Sheet
     for page in pages:
         lines = _lines(context, page.id)
         tag_rows = [row for row in lines if pattern.search(row["text"])]
-        titles = [row for row in lines if len(row["text"]) <= 80 and SECTION_TITLE.search(row["text"])]
+        titles = [row for row in lines if len(row["text"]) <= 80 and SECTION_TITLE.search(row["text"])
+                  and not CODE_CITATION.search(row["text"])]
         near = any(_is_near(t["box"], [r["box"] for r in titles], TITLE_NEAR_IN * (page.dpi or 100))
                    for t in tag_rows) if titles else False
         score, reason = 0, ""
@@ -534,14 +540,21 @@ def find_section_heights(db: Session, context: Session, project_id: str, sheet: 
         if ask is None:
             warnings.extend(f"{label}: shows the wall with no printed height; the model was not used" for _, label in named)
         else:
+            matched = False
+            tried = 0
             for item, label in named[:MAX_MODEL_CALLS]:
+                tried += 1
                 measured = measure_page(item, tag, ask, load_image, usage, warnings, label)
                 page = item["page"]
-                found += [{**variant, "sheet": page.sheet_number, "page": page.page_number}
-                          for variant in _believable(measured, limits, warnings, label)]
-            others = ", ".join(label for _, label in named[MAX_MODEL_CALLS:])
+                believable = _believable(measured, limits, warnings, label)
+                found += [{**variant, "sheet": page.sheet_number, "page": page.page_number} for variant in believable]
+                if believable:  # the best-ranked page that actually shows the wall: stop paying for more calls
+                    matched = True
+                    break
+            others = ", ".join(label for _, label in named[tried:])
             if others:
-                warnings.append(f"Only one section is measured per check. Also showing the wall: {others}.")
+                warnings.append((f"Also showing the wall: {others}." if matched else
+                                 f"Only one section is measured per check. Also showing the wall: {others}."))
     if not result["pages"]:
         warnings.append("No section or wall section of this set shows this wall type.")
     if not found:

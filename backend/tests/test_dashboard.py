@@ -1,4 +1,4 @@
-"""The dashboard's numbers come from the saved rows, and a member sees only the project they were added to."""
+"""The dashboard's numbers come from the saved rows."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -11,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.auth import get_current_user
 from app.core.db import Base, get_db
-from app.models import (Classification, Organization, PlanFile, Project, ProjectMember, Sheet, TakeoffItem, User,
+from app.models import (Classification, Organization, PlanFile, Project, Sheet, TakeoffItem, User,
                         WallPage)
 from app.routers import dashboard
 
@@ -35,7 +35,6 @@ def world():
         db.add(TakeoffItem(id="t", sheet_id="s0", classification_id="c", kind="linear", points=[], quantity=12.5))
         db.add(Classification(id="seg", project_id="a", name="Segment", kind="linear", layers=0))
         db.add(TakeoffItem(id="g", sheet_id="s0", classification_id="seg", kind="linear", points=[], quantity=40.0))
-        db.add(ProjectMember(project_id="b", user_id="m"))
         db.commit()
     app = FastAPI()
     app.include_router(dashboard.router)
@@ -61,10 +60,3 @@ def test_totals_activity_and_attention_come_from_the_saved_rows(world):
                               "walls": 1, "length_ft": 12.5, "pdfs": 1}
     assert len(data["activity"]) == dashboard.DAYS and data["week"]["walls"] == 1 and data["week"]["sheets"] == 2
     assert [(item["name"], item["kind"]) for item in data["attention"]] == [("Beta", "due"), ("Alpha", "scale")]
-
-
-def test_a_member_sees_only_their_project(world):
-    app, client = world
-    _as(app, "member", "m")
-    data = client.get("/dashboard").json()
-    assert [p["name"] for p in data["projects"]] == ["Beta"] and data["totals"]["sheets"] == 0

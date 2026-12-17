@@ -8,9 +8,7 @@ import cv2
 import fitz
 import numpy as np
 
-from app.core.db import SessionLocal
-from app.models import Project, User
-from app.seed import DEMO_EXPECTED_LF, main as seed, sample_plan_pdf
+from app.seed import DEMO_EXPECTED_LF, sample_plan_pdf, seed_demo as seed
 from app.services.detection.raster_walls import detect_raster, estimate_skew, refine_skew
 from app.services.detection.rooms import rectify
 
@@ -82,13 +80,9 @@ diag = rectify([[0, 0], [100, 100], [100, 200], [0, 200]])
 check(abs(diag[1][0] - 100) < 1e-6 and abs(diag[1][1] - 100) < 1e-6, "diagonal edges keep their direction")
 
 # ---------------- API: scanned upload with OCR
-seed()
-_, tok = call("POST", "/auth/login", {"email": "demo@example.com", "password": "demo12345"})
-tok = tok["token"]
-db = SessionLocal()
-user = db.query(User).filter(User.email == "demo@example.com").first()
-proj = db.query(Project).filter(Project.org_id == user.org_id).order_by(Project.created_at.desc()).first()
-db.close()
+proj = seed()
+# There is no login: the server ignores the token, so it is empty.
+tok = ""
 call("POST", f"/projects/{proj.id}/classifications", {"name": "A1 partition", "kind": "linear", "tag": "A1"}, tok)
 call("POST", f"/projects/{proj.id}/classifications", {"name": "B1 furring", "kind": "linear", "tag": "B1", "sides": 1}, tok)
 
@@ -127,8 +121,8 @@ check(sum("OFFICE" in n for n in names) >= 8 and any("CORRIDOR" in n for n in na
 check(not any("A1" in n.split() for n in names), "wall tags kept out of room names")
 
 # ---------------- areas with Shapely
-_, classes = call("GET", f"/projects/{proj.id}/classifications", token=tok)
-area_c = next(c for c in classes if c["kind"] == "area")
+s, area_c = call("POST", f"/projects/{proj.id}/classifications", {"name": "Ceiling", "kind": "area"}, tok)
+check(s == 201, "manual area condition created")
 s, bad = call("POST", f"/sheets/{scan['id']}/items", {"classification_id": area_c["id"], "points": [[0, 0], [400, 400], [400, 0], [0, 400]]}, tok)
 check(s == 400 and "crosses itself" in bad, "self-crossing outline refused")
 s, it = call("POST", f"/sheets/{scan['id']}/items", {"classification_id": area_c["id"], "points": [[0, 0], [750, 0], [750, 750], [0, 750]]}, tok)

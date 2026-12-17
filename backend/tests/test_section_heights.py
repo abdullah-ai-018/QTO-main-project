@@ -290,7 +290,8 @@ def test_the_model_is_asked_at_most_once_however_many_sections_show_the_wall(wor
               "reason": "r"}
     result = world.find(ask=stub(answer, calls), load_image=blank_image)
     assert len(calls) == 1 and result["usage"]["calls"] == 1
-    assert any("Only one section is measured" in w for w in result["warnings"])
+    # The first measured page already showed the wall, so the others are listed but no second call is spent on them.
+    assert any("Also showing the wall" in w for w in result["warnings"])
 
 
 # ---------- choosing pages ----------
@@ -418,11 +419,8 @@ def test_the_budget_stops_the_model_but_not_the_printed_numbers(api, monkeypatch
     assert api.calls == [] and any("budget" in w for w in body["warnings"])
 
 
-def test_auth_signed_out_viewer_and_other_company(api):
+def test_auth_viewer_and_other_company(api):
     url = f"/sheets/{api.world.plan.id}/section-heights"
-    api.app.dependency_overrides.pop(get_current_user)
-    assert api.client.post(url, json={"tag": "A3"}).status_code == 401
-    assert api.client.get(url, params={"tag": "A3"}).status_code == 401
     viewer = User(id="v", org_id="org", email="v@example.test", password_hash="x", role="viewer")
     api.app.dependency_overrides[get_current_user] = lambda: viewer
     assert api.client.post(url, json={"tag": "A3"}).status_code == 403

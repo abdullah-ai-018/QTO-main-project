@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Icon from "@/components/layout/Icon";
-import { useAuthedImage } from "@/lib/api";
+import { API_URL } from "@/lib/api";
 import { usePopup } from "@/lib/popup";
 import type { Sheet } from "@/lib/types";
 import { addTab } from "./SheetTabs";
@@ -18,7 +18,7 @@ export default function PlanGallery({ sheets, currentId, projectId, onClose }: {
   useEffect(() => {
     const away = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
-      if (!box.current?.contains(target) && !target?.closest?.(".toolrail, .zoombar, .mb")) onClose();
+      if (!box.current?.contains(target) && !target?.closest?.(".vb, .mb")) onClose();
     };
     window.addEventListener("pointerdown", away);
     return () => window.removeEventListener("pointerdown", away);
@@ -48,15 +48,6 @@ export default function PlanGallery({ sheets, currentId, projectId, onClose }: {
 
 function Thumb({ sheet, order, on, href, onOpen }: { sheet: Sheet; order: number; on: boolean; href: string; onOpen: () => void }) {
   const ref = useRef<HTMLAnchorElement>(null);
-  const [near, setNear] = useState(false); // a picture is fetched only when its card is about to be seen
-  const url = useAuthedImage(near ? `/sheets/${sheet.id}/thumbnail` : null);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el || near) return;
-    const seen = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) setNear(true); }, { rootMargin: "200px" });
-    seen.observe(el);
-    return () => seen.disconnect();
-  }, [near]);
   // Bring the plan on screen into view by scrolling the list only (scrollIntoView would move the whole viewer too).
   useEffect(() => {
     const el = ref.current, list = el?.parentElement;
@@ -65,7 +56,7 @@ function Thumb({ sheet, order, on, href, onOpen }: { sheet: Sheet; order: number
   return (
     <a ref={ref} href={href} onClick={onOpen} className={on ? "on" : ""} aria-current={on ? "page" : undefined}
       title={`${sheet.number} ${sheet.title}`} style={{ animationDelay: `${Math.min(order, 24) * 35}ms` }}>
-      {url ? <img src={url} alt="" /> : <span className="ph" />}
+      <img src={`${API_URL}/sheets/${sheet.id}/thumbnail`} alt="" loading="lazy" decoding="async" />
       <span className="lbl">{sheet.number}</span>
       <span className="gl-title">{sheet.title}</span>
       <span className="gl-meta">{[words(sheet.sheet_type), sheet.scale_text].filter(Boolean).join(" · ")}</span>

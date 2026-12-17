@@ -3,7 +3,6 @@
 import type Konva from "konva";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Circle, Group, Image as KImage, Label, Layer, Line, Rect, Shape, Stage, Tag, Text } from "react-konva";
-import Icon from "@/components/layout/Icon";
 import PlanLoading from "@/components/viewer/PlanLoading";
 import { dist, formatQty, offsetPolyline, polygonArea, polylineLength, SIDE_COLORS } from "@/lib/geometry";
 import { floodRoom } from "@/lib/floorfill";
@@ -11,7 +10,7 @@ import { keysBelongToPopup } from "@/lib/keyboard";
 import type { Classification, Point, SheetMarkup, TakeoffItem } from "@/lib/types";
 
 /** segment: lines that are measured but are not walls. pen, highlight, note: markups on the plan (no quantity). */
-export type Tool = "select" | "pan" | "zoom" | "linear" | "area" | "rect" | "count" | "calibrate" | "cutout" | "fill" | "measure"
+export type Tool = "select" | "pan" | "zoom" | "linear" | "area" | "rect" | "count" | "calibrate" | "cutout" | "fill" | "measure" | "angle"
   | "segment" | "pen" | "highlight" | "note";
 
 /** The markup kinds the markup tools make. */
@@ -59,8 +58,14 @@ interface Props {
   /** near: the point is on a wall or a line, so try just beside it. */
   fillAt?: { n: number; at: Point; near?: boolean } | null;
   /** Zoom buttons and menu: each change of n zooms by factor around the middle of the sheet. */
-  zoomSignal?: { n: number; factor: number } | null;
+  zoomSignal?: { n: number; factor?: number; to?: number } | null;
+  /** The pointer on the sheet (image pixels), or null when it leaves. */
+  onCursor?: (p: Point | null) => void;
+  /** The zoom of the sheet (1 = one image pixel per screen pixel), each time it changes. */
+  onZoom?: (scale: number) => void;
   imageUrl: string | null;
+  /** Fit to this box (x0, y0, x1, y1 in image pixels) instead of the whole sheet: the plan alone in the clean view. */
+  fitBox?: [number, number, number, number] | null;
   /** The plan image could not be fetched. */
   imageFailed?: boolean;
   width: number;
@@ -80,12 +85,17 @@ interface Props {
   fitSignal: number;
   /** Straight-line lock from the tool bar: every new segment is horizontal or vertical, as if Shift were held. */
   ortho?: boolean;
+  /** Snap to the corners of what is already drawn (on unless the tool bar turns it off). */
+  snapPoints?: boolean;
+  /** Show a grid on the sheet: every 5 ft when the scale is known, else every 100 pixels. */
+  grid?: boolean;
+  /** Snap new points to that grid. */
+  snapGrid?: boolean;
   wallOverlays: WallOverlay[];
   showDetections: boolean;
   showAnnotations: boolean;
   selectedWallId: string | null;
   selectWall?: (id: string | null) => void;
-  focusWall?: { at: Point } | null;
   /** A point to highlight, e.g. where a wall's tag was found (proof). */
   marker?: Point | null;
   /** Select tool: drag corners, drag a mid-point to add a corner, Alt+click a corner to remove it. */
@@ -126,6 +136,13 @@ function isTyping() {
 type Press = Konva.KonvaEventObject<MouseEvent | TouchEvent>;
 const isLeft = (evt: MouseEvent | TouchEvent) => !("button" in evt) || evt.button === 0;
 
+/** The angle at b between the lines to a and to c, in degrees. */
+const degrees = (a: Point, b: Point, c: Point) => {
+  const v1 = [a[0] - b[0], a[1] - b[1]], v2 = [c[0] - b[0], c[1] - b[1]];
+  const cos = (v1[0] * v2[0] + v1[1] * v2[1]) / (Math.hypot(v1[0], v1[1]) * Math.hypot(v2[0], v2[1]) || 1);
+  return (Math.acos(Math.max(-1, Math.min(1, cos))) * 180) / Math.PI;
+};
+
 const TAP_SLOP_PX = 12; // a finger that moved further than this was scrolling, not tapping
 const LONG_PRESS_MS = 700; // held longer than this it is a long press (the menu), not a tap
 
@@ -141,6 +158,7 @@ export default function Viewer(props: Props) {
   const [shift, setShift] = useState(false);
   const [space, setSpace] = useState(false);
   const [ruler, setRuler] = useState<[Point, Point] | null>(null); // the Measure tool's last distance
+  const [angle, setAngle] = useState<[Point, Point, Point] | null>(null); // the Angle tool's last reading
 
   const classMap = useMemo(() => new Map(classifications.map((c) => [c.id, c])), [classifications]);
   // Live corner drag: the item's points while dragging; saved on drop.
@@ -185,9 +203,11 @@ export default function Viewer(props: Props) {
 
   const fit = useCallback(() => {
     if (!width || !height || !size.w) return;
-    const s = Math.min(size.w / width, size.h / height) * 0.96;
-    setView({ scale: s, x: (size.w - width * s) / 2, y: (size.h - height * s) / 2 });
-  }, [width, height, size.w, size.h]);
+    const [bx0, by0, bx1, by1] = props.fitBox || [0, 0, width, height];
+    const bw = Math.max(1, bx1 - bx0), bh = Math.max(1, by1 - by0);
+    const s = Math.min(size.w / bw, size.h / bh) * 0.96;
+    setView({ scale: s, x: (size.w - bw * s) / 2 - bx0 * s, y: (size.h - bh * s) / 2 - by0 * s });
+  }, [width, height, size.w, size.h, props.fitBox]);
 
   // Fit once when the image first appears, and whenever the parent asks.
   const fitted = useRef(false);
@@ -208,18 +228,11 @@ export default function Viewer(props: Props) {
     setView({ scale: s, x: size.w / 2 - props.marker[0] * s, y: size.h / 2 - props.marker[1] * s });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.marker, img, size.w]);
-  useEffect(() => {
-    if (!props.focusWall || !img || !width || !size.w) return;
-    const [x, y] = props.focusWall.at;
-    const s = Math.max(view.scale, Math.min(size.w / width, size.h / height) * 2.5);
-    setView({ scale: s, x: size.w / 2 - x * s, y: size.h / 2 - y * s });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.focusWall, img]);
 
   // Drop the unfinished shape when the tool changes.
-  useEffect(() => { setDraft([]); setRuler(null); }, [tool, active?.id]);
+  useEffect(() => { setDraft([]); setRuler(null); setAngle(null); }, [tool, active?.id]);
 
-  const drawing = tool === "linear" || tool === "area" || tool === "rect" || tool === "calibrate" || tool === "cutout" || tool === "measure"
+  const drawing = tool === "linear" || tool === "area" || tool === "rect" || tool === "calibrate" || tool === "cutout" || tool === "measure" || tool === "angle"
     || tool === "segment" || tool === "pen" || tool === "highlight";
   const polyTool = tool === "area" || tool === "cutout";
   const lineTool = tool === "linear" || tool === "segment" || tool === "pen"; // a polyline, finished by double-click or Enter
@@ -303,6 +316,16 @@ export default function Viewer(props: Props) {
     return v;
   }, [items]);
 
+  const gridStep = ppf ? ppf * 5 : 100;
+  const toGrid = (pt: Point): Point => [Math.round(pt[0] / gridStep) * gridStep, Math.round(pt[1] / gridStep) * gridStep];
+  const gridLines = useMemo(() => {
+    if (!props.grid || !width || !height) return [] as number[][];
+    const out: number[][] = [];
+    for (let x = 0; x <= width; x += gridStep) out.push([x, 0, x, height]);
+    for (let y = 0; y <= height; y += gridStep) out.push([0, y, width, y]);
+    return out;
+  }, [props.grid, width, height, gridStep]);
+
   /** Pointer position in image pixels, with ortho (Shift) and vertex snapping. */
   const pointerToImage = (stage: Konva.Stage): Point | null => {
     const p = stage.getPointerPosition();
@@ -315,6 +338,7 @@ export default function Viewer(props: Props) {
       pt = dx > dy ? [pt[0], last[1]] : [last[0], pt[1]];
       return pt;
     }
+    if (props.snapPoints === false) return props.snapGrid ? toGrid(pt) : pt;
     const snapDist = SNAP_PX / view.scale;
     let best: Point | null = null;
     let bestD = snapDist;
@@ -325,8 +349,18 @@ export default function Viewer(props: Props) {
         bestD = d;
       }
     }
-    return best ? [best[0], best[1]] : pt;
+    if (best) return [best[0], best[1]];
+    return props.snapGrid ? toGrid(pt) : pt;
   };
+
+  /** Zoom to an exact scale around the middle of the canvas. */
+  const zoomTo = (target: number) => {
+    const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, target));
+    const cx = size.w / 2, cy = size.h / 2;
+    const mx = (cx - view.x) / view.scale, my = (cy - view.y) / view.scale;
+    setView({ scale, x: cx - mx * scale, y: cy - my * scale });
+  };
+  useEffect(() => { props.onZoom?.(view.scale); }, [view.scale]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Zoom around the middle of the canvas (buttons). */
   const zoomBy = (factor: number) => {
@@ -379,7 +413,8 @@ export default function Viewer(props: Props) {
   useEffect(() => {
     if (props.zoomSignal && props.zoomSignal.n !== zoomSeen.current) {
       zoomSeen.current = props.zoomSignal.n;
-      zoomBy(props.zoomSignal.factor);
+      if (props.zoomSignal.to) zoomTo(props.zoomSignal.to);
+      else zoomBy(props.zoomSignal.factor || 1);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.zoomSignal]);
@@ -439,6 +474,16 @@ export default function Viewer(props: Props) {
       props.onMarkup?.("note", [pt]);
       return;
     }
+    if (tool === "angle") {
+      if (draft.length === 0) setAngle(null);
+      if (draft.length < 2) setDraft([...draft, pt]);
+      else {
+        const [a, b] = draft;
+        setDraft([]);
+        if (dist(a, b) > 1 && dist(b, pt) > 1) setAngle([a, b, pt]);
+      }
+      return;
+    }
     if (tool === "measure") {
       if (draft.length === 0) { setRuler(null); setDraft([pt]); }
       else {
@@ -483,6 +528,7 @@ export default function Viewer(props: Props) {
   const onMouseMove = (e: Konva.KonvaEventObject<MouseEvent>) => {
     const stage = e.target.getStage();
     if (stage && drawing) setCursor(pointerToImage(stage));
+    if (stage) props.onCursor?.(pointerToImage(stage));
   };
 
   const sw = (px: number) => px / view.scale; // constant on-screen stroke width
@@ -520,7 +566,13 @@ export default function Viewer(props: Props) {
   } else if (tool === "rect") {
     hud = draft.length ? `Area: ${ppf && preview.length >= 4 ? formatQty("area", polygonArea(preview) / ppf ** 2) : ""}  ·  Click the opposite corner` : "Rectangle: click one corner, then the opposite corner";
   } else if (tool === "fill") hud = "Fill floor: click inside a room whose walls are closed all round";
-  else if (tool === "measure") {
+  else if (tool === "angle") {
+    const pts = draft.length && cursor ? [...draft, cursor] : draft;
+    hud = pts.length === 3 ? `Angle: ${degrees(pts[0], pts[1], pts[2]).toFixed(1)}°  ·  Click the end of the second arm`
+      : draft.length === 1 ? "Angle: click the corner (the point where the two lines meet)"
+      : draft.length === 2 ? "Angle: click the end of the second arm"
+      : angle ? `Angle: ${degrees(angle[0], angle[1], angle[2]).toFixed(1)}°  ·  Click to measure another` : "Angle: click the end of the first arm";
+  } else if (tool === "measure") {
     hud = draft.length ? `Distance: ${ppf && preview.length >= 2 ? formatQty("linear", dist(preview[0], preview[preview.length - 1]) / ppf) : ""}  ·  Click the second point`
       : ruler && ppf ? `Distance: ${formatQty("linear", dist(ruler[0], ruler[1]) / ppf)}  ·  Click to measure again` : "Measure: click two points to see the distance (nothing is saved)";
   } else if (tool === "zoom") hud = "Click to zoom in · Alt+click to zoom out";
@@ -531,7 +583,7 @@ export default function Viewer(props: Props) {
   const selected = items.find((i) => i.id === selectedId);
   const cursorStyle = space || tool === "pan" ? "grab" : tool === "select" ? "default" : tool === "zoom" ? "zoom-in" : "crosshair";
   const markTool = tool === "pen" || tool === "highlight" || tool === "note";
-  const color = tool === "calibrate" || tool === "measure" ? "#ef4444" : tool === "cutout" ? "#111827"
+  const color = tool === "calibrate" || tool === "measure" || tool === "angle" ? "#ef4444" : tool === "cutout" ? "#111827"
     : markTool ? props.markColor || "#dc2626" : tool === "segment" ? SEGMENT_COLOR : active?.color || "#2563eb";
   const selectOverlay = (id: string) => (e: Press) => {
     if (!props.selectWall || tool !== "select" || space || !isLeft(e.evt)) return;
@@ -564,13 +616,16 @@ export default function Viewer(props: Props) {
         onTap={tap(onClick)}
         onContextMenu={onStageMenu}
         onMouseMove={onMouseMove}
-        onMouseLeave={() => setCursor(null)}
+        onMouseLeave={() => { setCursor(null); props.onCursor?.(null); }}
       >
         <Layer listening={false}>
           {img && <KImage image={img} width={width} height={height} />}
           {overlayImg && props.overlay && (
             <KImage image={overlayImg} width={props.overlay.width} height={props.overlay.height} opacity={props.overlay.opacity} />
           )}
+          {gridLines.map((l, i) => (
+            <Line key={i} points={l} stroke="#3b82f6" opacity={0.35} strokeWidth={1 / view.scale} />
+          ))}
         </Layer>
 
         <Layer>
@@ -806,6 +861,13 @@ export default function Viewer(props: Props) {
               fill={tool === "area" || rectTool ? `${color}30` : tool === "cutout" ? "#ffffffaa" : undefined}
               dash={[sw(8), sw(5)]} lineCap="round" lineJoin="round" />
           )}
+          {angle && (
+            <Group listening={false}>
+              <Line points={[...angle[0], ...angle[1], ...angle[2]]} stroke="#ef4444" strokeWidth={sw(2)} dash={[sw(6), sw(4)]} />
+              <Text x={angle[1][0] + sw(10)} y={angle[1][1] - sw(20)} text={`${degrees(angle[0], angle[1], angle[2]).toFixed(1)}°`}
+                fontSize={sw(14)} fontStyle="bold" fill="#b91c1c" stroke="#fff" strokeWidth={sw(0.4)} />
+            </Group>
+          )}
           {ruler && (
             <>
               <Line points={ruler.flat()} stroke="#ef4444" strokeWidth={sw(2)} dash={[sw(6), sw(4)]} />
@@ -832,7 +894,6 @@ export default function Viewer(props: Props) {
       )}
       <div className="hud">{hud}</div>
       {/* Zoom in, zoom out and fit are in the tool sidebar; the sheet only shows how far it is zoomed. */}
-      <div className="zoompct" aria-live="polite" title="Zoom (scroll, + and - keys, or the sidebar)">{Math.round(view.scale * 100)}%</div>
     </div>
   );
 }

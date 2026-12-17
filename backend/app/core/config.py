@@ -1,8 +1,9 @@
 from pydantic_settings import BaseSettings
+import math
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
 
 ENVS = {"dev", "staging", "production"}
-PLACEHOLDER_SECRETS = {"change-me", "change-me-to-a-long-random-string"}
-DEV_DB_PASSWORD = ":drywall@"  # the docker-compose default, fine on a laptop only
 
 
 class Settings(BaseSettings):
@@ -10,11 +11,8 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://drywall:drywall@db:5432/drywall"
     context_database_url: str = ""
     redis_url: str = "redis://redis:6379/0"
-    jwt_secret: str = ""  # required (see startup_problems): signs every login token
-    # Open access: when set to an account's e-mail, the app opens straight in as that account (no login page). Empty
-    # (the default) keeps the login page. Only for a machine that only its owner can reach.
-    open_access_email: str = ""
-    jwt_expire_minutes: int = 60 * 24 * 7
+    # The app has no login: every request acts as this one account. It is created on first use.
+    app_user_email: str = "demo@example.com"  # the one account the app runs as (no login)
     cors_origins: str = "http://localhost:3000"
     storage_dir: str = "/data/storage"
     render_dpi: int = 150
@@ -42,15 +40,6 @@ class Settings(BaseSettings):
     kreo_api_key: str = ""  # only for scripts/kreo_probe.py, an evaluation tool; the app does not call Kreo
     deepseek_model: str = "deepseek-flash"
     deepseek_base_url: str = "https://api.deepseek.com"
-    # Password-reset email. Without smtp_host nothing is sent (in dev the link is written to the log instead).
-    app_url: str = "http://localhost:3000"  # where the reset link points
-    smtp_host: str = ""
-    smtp_port: int = 587
-    smtp_user: str = ""
-    smtp_password: str = ""
-    smtp_from: str = ""  # defaults to smtp_user
-    smtp_starttls: bool = True  # false with port 465 means SSL from the start
-    password_reset_minutes: int = 60
     assistant_provider: str = "deepseek"  # deepseek | gemini: which model answers the QTO Assistant's questions
     assistant_gemini_model: str = ""  # a small, cheap Gemini model for the assistant; empty uses GEMINI_MODEL
     gemini_page_model: str = ""  # a small, cheap Gemini model that reads what each page is; empty uses the assistant model, then GEMINI_MODEL
@@ -60,6 +49,7 @@ class Settings(BaseSettings):
     assistant_max_question_chars: int = 600
     assistant_evidence_chars: int = 24000  # PDF text handed to the model with each question
     assistant_history_turns: int = 6  # earlier chat turns kept for follow-up questions
+    assistant_timeout_s: float = 60.0  # all chat/embedding calls share this deadline, below the browser's 90s
     # Spending guard. 0 = no daily limit. Counted per company, per UTC day.
     ai_daily_budget_usd: float = 0.0
     # OCR for scanned sheets (PaddleOCR, runs in the worker when a scanned PDF is uploaded)
@@ -133,17 +123,29 @@ def ai_mode(s: Settings) -> str:
 
 
 def startup_problems(s: Settings) -> list[str]:
-    """Settings that make logins forgeable or fake AI answers in production. Checked here rather than in a
+    """Settings that make production answers fake or the app unsafe in production. Checked here rather than in a
     pydantic validator because pydantic's error prints every input value, API keys included."""
     problems = []
     if s.env not in ENVS:
         problems.append(f"ENV must be one of {sorted(ENVS)}, not {s.env!r}")
-    if s.jwt_secret in PLACEHOLDER_SECRETS or len(s.jwt_secret) < 32:
-        problems.append("JWT_SECRET must be set to a random string of at least 32 characters, e.g. the output "
-                        "of python -c 'import secrets; print(secrets.token_urlsafe(48))'")
+    if not math.isfinite(s.assistant_timeout_s) or not 0 < s.assistant_timeout_s <= 75:
+        problems.append("ASSISTANT_TIMEOUT_S must be positive and at most 75 seconds (the browser waits 90 seconds)")
+    if not math.isfinite(s.ai_daily_budget_usd) or s.ai_daily_budget_usd < 0:
+        problems.append("AI_DAILY_BUDGET_USD must be finite and non-negative (0 means unlimited)")
     if s.env == "production":
-        if DEV_DB_PASSWORD in s.database_url:
-            problems.append("DATABASE_URL still uses the default 'drywall' password; set a real one")
+        for name, value, default in (
+            ("DATABASE_URL", s.database_url, "drywall"),
+            ("CONTEXT_DATABASE_URL", s.context_database_url, "drywall_context"),
+        ):
+            if name == "CONTEXT_DATABASE_URL" and not value:
+                continue
+            try:
+                url = make_url(value)
+            except (ArgumentError, ValueError):
+                problems.append(f"{name} is not a valid database URL")
+                continue
+            if url.password == default:
+                problems.append(f"{name} still uses its default password; set a real one")
         if s.ai_mock:
             problems.append("AI_MOCK=true gives canned AI answers; it is not allowed with ENV=production")
     return problems

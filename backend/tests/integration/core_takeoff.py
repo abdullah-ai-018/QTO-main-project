@@ -54,21 +54,20 @@ def check(cond, msg):
         raise SystemExit(1)
 
 
-email = f"test{uuid.uuid4().hex[:6]}@example.com"
-s, r = call("POST", "/auth/register", {"email": email, "password": "testpass123", "name": "T", "company": "Test Co"})
-check(s == 201, f"register {s}")
-tok = r["token"]
-s, _ = call("GET", "/projects", token=None)
-check(s == 401, "unauthenticated request blocked")
+tok = ""  # there is no login: the server ignores the token
 
 s, p = call("POST", "/projects", {"name": "Test Office"}, tok)
 check(s == 201, "create project")
 pid = p["id"]
-s, classes = call("GET", f"/projects/{pid}/classifications", token=tok)
-check(len(classes) == 6, "default conditions seeded")
-wall = next(c for c in classes if c["name"].startswith("Wall A"))
-ceil_ = next(c for c in classes if c["name"] == "GWB Ceiling")
-door = next(c for c in classes if c["kind"] == "count")
+def condition(name, kind, **values):
+    status, result = call("POST", f"/projects/{pid}/classifications", {"name": name, "kind": kind, **values}, tok)
+    check(status == 201, f"create {name} condition")
+    return result
+
+
+wall = condition("Wall A", "linear")
+ceil_ = condition("GWB Ceiling", "area", sides=1, include_framing=False)
+door = condition("Door", "count", layers=0, include_framing=False)
 
 s, bad = call("POST", f"/projects/{pid}/files", token=tok, files=("x.pdf", b"not a pdf"))
 check(s == 400, "non-PDF rejected")
@@ -149,15 +148,6 @@ conn.endheaders()
 conn.send(b"x" * 1024)
 resp = conn.getresponse()
 check(resp.status == 413 and b"larger than" in resp.read(), "400 MB upload refused before reading it")
-
-# Another company cannot see this project
-s, r2 = call("POST", "/auth/register", {"email": "o" + email, "password": "testpass123", "company": "Other"})
-s, _ = call("GET", f"/projects/{pid}", token=r2["token"])
-check(s == 404, "other company blocked from project")
-s, _ = call("GET", f"/sheets/{sh['id']}/image", token=r2["token"])
-check(s == 404, "other company blocked from sheet image")
-s, _ = call("GET", f"/projects/{pid}/export.pdf", token=r2["token"])
-check(s == 404, "other company blocked from marked-up PDF")
 
 s, _ = call("DELETE", f"/projects/{pid}", token=tok)
 check(s == 204, "delete project")

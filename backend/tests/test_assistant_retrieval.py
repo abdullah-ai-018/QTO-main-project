@@ -9,6 +9,24 @@ from app.services.ai import assistant_retrieval as ar
 from app.services.context import store
 
 
+def test_failed_meaning_search_still_books_usage_and_keeps_keyword_search_available(monkeypatch):
+    from app.services.context import semantic
+    from app.services.ai import llm, qto_assistant
+    usage = {"provider": "gemini", "model": "gemini-embedding-2", "input_tokens": 15, "output_tokens": 0}
+    failure = llm.AIError("The embedding response has invalid dimensions")
+    failure.usage = usage
+    seen = []
+    monkeypatch.setattr(semantic, "configured", lambda: True)
+    monkeypatch.setattr(semantic, "snapshot", lambda *a: {})
+    monkeypatch.setattr(semantic, "missing", lambda *a, **kw: [])
+    def fail(*a, **kw):
+        raise failure
+    monkeypatch.setattr(semantic, "search", fail)
+    monkeypatch.setattr(qto_assistant, "_log_usage", lambda step, value: seen.append(value))
+    assert ar._meaning_hits(None, ["file"], "wall height") == {}
+    assert seen == [usage]
+
+
 @pytest.fixture
 def db():
     engine = create_engine("sqlite://")

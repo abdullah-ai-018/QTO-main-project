@@ -16,6 +16,7 @@ from app.schemas import ClassificationOut, ItemOut, Point, WallHeightsIn, WallPa
 from app.services.ai import wall_workflow
 from app.services.ai.wall_pipeline_providers import tag_key
 from app.services.documents.pdf_processing import require_processed
+from app.services.facts import store as facts
 from app.services.takeoff import wall_runs
 from app.services.takeoff.materials import build_of
 from app.services.takeoff.geometry import compute_quantity, validate_points
@@ -142,6 +143,10 @@ def create_wall_run(sheet_id: str, body: WallRunIn, db: Session = Depends(get_db
                   "approved_by": user.email, "approved_at": now,
                   "history": [{"at": now, "by": user.email, "action": f"traced as wall type {condition.tag}"}]})
     db.add(item)
+    db.flush()
+    facts.record(db, sheet.project_id, "wall_item", item.id, "height.wall",
+                 {"height_ft": float(height), "label": (body.height_label or "").strip()[:120], "tag": condition.tag,
+                  "sheet": facts.sheet_key(sheet)}, by=user.email)
     db.commit()
     return {"item": ItemOut.model_validate(item), "classification": ClassificationOut.model_validate(condition),
             "takeoff": wall_runs.sheet_takeoff(db, sheet, project.settings or {})}
@@ -192,6 +197,13 @@ def set_wall_build(item_id: str, body: BuildIn, db: Session = Depends(get_db), u
         action = "materials set for this wall only"
     evidence["history"] = [*evidence.get("history", []), {"at": now, "by": user.email, "action": action}]
     item.evidence = evidence
+    chosen = {"sides": sides, "include_framing": body.include_framing, "stud_spacing_in": body.stud_spacing_in}
+    if body.scope == "type":
+        facts.record(db, sheet.project_id, "wall_type", condition.tag or condition.name, "wall_type.build", chosen,
+                     by=user.email)
+    else:
+        facts.record(db, sheet.project_id, "wall_item", item.id, "wall_item.build",
+                     {**chosen, "tag": condition.tag}, by=user.email)
     db.commit()
     return {"item": ItemOut.model_validate(item), "classification": ClassificationOut.model_validate(condition),
             "takeoff": wall_runs.sheet_takeoff(db, sheet, project.settings or {})}
@@ -222,6 +234,13 @@ def _save_heights(db: Session, item: TakeoffItem, user: User, parts: list[dict] 
         if target is item:
             evidence["history"] = [*evidence.get("history", []), {"at": now, "by": user.email, "action": action}]
         target.evidence = evidence
+    if parts:
+        facts.record(db, sheet.project_id, "wall_item", item.id, "height.wall",
+                     {"parts": parts, "tag": condition.tag, "sheet": facts.sheet_key(sheet)}, by=user.email)
+    else:
+        floor = (item.evidence or {}).get("height_ft")
+        facts.record(db, sheet.project_id, "wall_item", item.id, "height.wall",
+                     {"height_ft": floor, "tag": condition.tag, "sheet": facts.sheet_key(sheet)}, by=user.email)
     db.commit()
     return {"item": ItemOut.model_validate(item), "classification": ClassificationOut.model_validate(condition),
             "takeoff": wall_runs.sheet_takeoff(db, sheet, project.settings or {})}

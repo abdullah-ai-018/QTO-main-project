@@ -1,20 +1,20 @@
-fastapi==0.115.6
+fastapi==0.168.0
+starlette==1.10.0
 uvicorn[standard]==0.32.1
 sqlalchemy==2.0.36
 psycopg[binary]==3.2.3
 pydantic==2.10.3
 pydantic-settings==2.6.1
-email-validator==2.2.0
-bcrypt==4.2.1
-PyJWT==2.10.1
-python-multipart==0.0.19
+python-multipart==0.0.31
 celery==5.4.0
 redis==6.2.0
 packaging==24.2
 PyMuPDF==1.25.1
 openpyxl==3.1.5
-Pillow==11.0.0
+Pillow==13.0.0
 anthropic==2.8.0
+httpx==0.28.1
 numpy==2.2.6
-opencv-python-headless==4.12.0.88
+# Match PaddleX so the image installs only one wheel providing cv2.
+opencv-contrib-python==4.10.0.84
 shapely==2.1.1

@@ -19,6 +19,7 @@ Results go to the same `<sheet>_ocr.json` cache as scans (`ocr.sheet_ocr`), so a
 
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
@@ -200,12 +201,17 @@ def _elapsed(started: float) -> float:
     return round(time.monotonic() - started, 1)
 
 
-def read_pages(sheets: list, budget: OcrBudget) -> OcrOutcome:
+def read_pages(sheets: list, budget: OcrBudget, on_page: "Callable[[Sheet, dict], None] | None" = None) -> OcrOutcome:
     """OCR the given sheets (in priority order), one page at a time, within the budget (no limit by default). Never
     raises for a page that cannot be read.
 
     A page already in the cache is free. The others are read one after another; with a cap, the first `budget.left()`
-    of them are read and the rest get the skipped status. Every sheet given gets a state in the outcome."""
+    of them are read and the rest get the skipped status. Every sheet given gets a state in the outcome.
+
+    `on_page`, when given, is called right after each sheet gets its state (cached, read, failed, timed out or
+    skipped) - even one page a run strictly serial reads one at a time, so this is the only way the caller sees
+    progress while the batch is still working. A page can take 10s of seconds, so the caller uses this to prove the
+    job is still alive (a heartbeat) rather than only reporting once the whole batch is done."""
     outcome = OcrOutcome()
     todo = []
     for sheet in sheets:
@@ -216,12 +222,16 @@ def read_pages(sheets: list, budget: OcrBudget) -> OcrOutcome:
         if cached:
             outcome.read.append(sheet.id)
             outcome.states[sheet.id] = read_state(CACHED, engine=ocr.cached_engine(sheet.image_path))
+            if on_page:
+                on_page(sheet, outcome.states[sheet.id])
         else:
             todo.append(sheet)
     if todo and not ocr_enabled():
         for sheet in todo:
             outcome.failed[sheet.id] = "OCR is turned off on this server"
             outcome.states[sheet.id] = read_state(FAILED, outcome.failed[sheet.id])
+            if on_page:
+                on_page(sheet, outcome.states[sheet.id])
         return outcome
     left = budget.left()
     chosen, rest = (todo, []) if left is None else (todo[:left], todo[left:])
@@ -230,6 +240,8 @@ def read_pages(sheets: list, budget: OcrBudget) -> OcrOutcome:
     for sheet in rest:
         outcome.states[sheet.id] = read_state(SKIPPED, f"the limit of {settings.ocr_max_pages_per_pdf} OCR pages per PDF "
                                                        "was reached")
+        if on_page:
+            on_page(sheet, outcome.states[sheet.id])
 
     for sheet in chosen:  # strictly one page after another: a stuck page only holds up itself until its time limit
         started = time.monotonic()
@@ -253,6 +265,8 @@ def read_pages(sheets: list, budget: OcrBudget) -> OcrOutcome:
             outcome.read.append(sheet.id)
         else:
             outcome.failed[sheet.id] = state["reason"] or state["status"]
+        if on_page:  # heartbeat: lets the caller prove to a watchdog that this (slow, serial) page just finished
+            on_page(sheet, state)
     return outcome
 
 

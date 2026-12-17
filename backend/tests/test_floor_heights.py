@@ -5,6 +5,7 @@ callouts of its own drawing."""
 import itertools
 
 import pytest
+from sqlalchemy import event
 
 from app.services.ai import assistant_retrieval as retrieval
 from app.services.ai import qto_assistant
@@ -32,6 +33,23 @@ def world():
 def listed(world, sheet):
     found = retrieval.floor_height_list(world.db, world.context, "project", sheet)
     return found, [(h["group"], h["value"], h["from"]) for h in found["heights"]]
+
+
+def test_height_options_use_a_fixed_number_of_queries_for_many_pages(world):
+    for i in range(20):
+        world.page(f"S-{i}", "BUILDING SECTION", [line("SECTION")], entities=[
+            storey("10'-0\"", "FIRST FLOOR", "SECOND FLOOR")])
+    queries = []
+    engine = world.context.get_bind()
+    def capture(*args):
+        queries.append(args[2])
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        options, dropped = retrieval.document_options(world.context, ["file"])
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert len(options) == 20 and dropped == 0
+    assert len(queries) == 3
 
 
 def sections(world):

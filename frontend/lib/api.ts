@@ -1,18 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-
-/** The login lives in an HttpOnly cookie the API sets; page scripts never see the token.
- *  Older builds kept it in localStorage, so drop any copy left there. */
-function forgetOldToken() {
-  try {
-    localStorage.removeItem("dw_token");
-  } catch {
-    /* storage blocked: nothing to remove */
-  }
-}
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -20,7 +10,7 @@ export class ApiError extends Error {
   }
 }
 
-type Opts = { method?: string; body?: unknown; form?: FormData };
+type Opts = { method?: string; body?: unknown; form?: FormData; signal?: AbortSignal };
 
 async function request(path: string, opts: Opts = {}): Promise<Response> {
   const headers: Record<string, string> = {};
@@ -30,20 +20,14 @@ async function request(path: string, opts: Opts = {}): Promise<Response> {
     headers["Content-Type"] = "application/json";
     body = JSON.stringify(opts.body);
   }
-  const send = () => fetch(API_URL + path, {
-    method: opts.method || (body ? "POST" : "GET"), headers, body, credentials: "include",
+  const res = await fetch(API_URL + path, {
+    method: opts.method || (body ? "POST" : "GET"), headers, body, signal: opts.signal,
   });
-  let res = await send();
-  if (res.status === 401 && !path.startsWith("/auth/")) {
-    // The open-access session lapsed: open it again and repeat the request once. The login page is never shown.
-    const opened = await fetch(API_URL + "/auth/open", { method: "POST", credentials: "include" });
-    if (opened.ok) res = await send();
-  }
   if (!res.ok) {
-    let msg = res.statusText;
+    let msg = res.statusText || `Request failed (HTTP ${res.status}).`;
     try {
       const j = await res.json();
-      msg = typeof j.detail === "string" ? j.detail : j.detail?.[0]?.msg || JSON.stringify(j.detail);
+      msg = typeof j.detail === "string" ? j.detail : j.detail?.[0]?.msg || msg;
     } catch {
       /* keep status text */
     }
@@ -58,10 +42,6 @@ export async function api<T = unknown>(path: string, opts: Opts = {}): Promise<T
   return res.json();
 }
 
-export async function apiBlob(path: string): Promise<Blob> {
-  return (await request(path)).blob();
-}
-
 export async function downloadFile(path: string, fallbackName: string) {
   const res = await request(path);
   const cd = res.headers.get("Content-Disposition") || "";
@@ -74,68 +54,51 @@ export async function downloadFile(path: string, fallbackName: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** Loads an authenticated image as an object URL (keeps the token out of URLs). */
-export function useAuthedImage(path: string | null, onError?: () => void): string | null {
-  const [url, setUrl] = useState<string | null>(null);
+/** Loads a full-size image and releases it when the requested image changes. */
+export function useApiImage(path: string | null, onError?: () => void): string | null {
+  const [image, setImage] = useState<{ path: string; url: string; signal: AbortSignal } | null>(null);
+  const onErrorRef = useRef(onError);
+  useEffect(() => { onErrorRef.current = onError; }, [onError]);
   useEffect(() => {
     if (!path) return;
+    const controller = new AbortController();
     let objectUrl: string | null = null;
-    let cancelled = false;
-    apiBlob(path)
+    request(path, { signal: controller.signal })
+      .then((response) => response.blob())
       .then((b) => {
-        if (cancelled) return;
+        if (controller.signal.aborted) return;
         objectUrl = URL.createObjectURL(b);
-        setUrl(objectUrl);
+        setImage({ path, url: objectUrl, signal: controller.signal });
       })
       .catch(() => {
-        setUrl(null);
-        if (!cancelled) onError?.();
+        if (!controller.signal.aborted) onErrorRef.current?.();
       });
     return () => {
-      cancelled = true;
+      controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-    // Only a new path loads again; a new callback alone does not.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [path]);
-  return url;
+  return image?.path === path && !image.signal.aborted ? image.url : null;
 }
 
-/** Checks session (or open-access if configured); otherwise sends unauthenticated users to /login. */
-export function useRequireAuth(): boolean {
-  const [ok, setOk] = useState(false);
-  useEffect(() => {
-    forgetOldToken();
-    api("/auth/me")
-      .then(() => setOk(true))
-      .catch(() =>
-        api("/auth/open", { method: "POST" })
-          .then(() => setOk(true))
-          .catch(() => {
-            setOk(false);
-            if (!window.location.pathname.startsWith("/login")) {
-              window.location.replace("/login");
-            }
-          }),
-      );
-  }, []);
-  return ok;
-}
-
-/** A file upload that reports how much has been sent (fetch cannot), signed in like every other call. */
+/** A file upload that reports how much has been sent (fetch cannot). */
 export function uploadWithProgress<T>(path: string, form: FormData, onProgress: (percent: number) => void): Promise<T> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", API_URL + path);
-    xhr.withCredentials = true;
     xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress((e.loaded / e.total) * 100); };
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
-        onProgress(100);
-        resolve(JSON.parse(xhr.responseText) as T);
+        try {
+          const result = JSON.parse(xhr.responseText) as T;
+          onProgress(100);
+          resolve(result);
+        } catch {
+          reject(new ApiError(xhr.status, "The server returned an unreadable upload response."));
+        }
         return;
       }
-      let message = xhr.statusText;
+      let message = xhr.statusText || `Upload failed (HTTP ${xhr.status}).`;
       try {
         const detail = JSON.parse(xhr.responseText).detail;
         message = typeof detail === "string" ? detail : detail?.[0]?.msg || message;
@@ -143,6 +106,7 @@ export function uploadWithProgress<T>(path: string, form: FormData, onProgress: 
       reject(new ApiError(xhr.status, message));
     };
     xhr.onerror = () => reject(new ApiError(0, "The upload was interrupted. Check your connection and try again."));
+    xhr.onabort = xhr.onerror;
     xhr.send(form);
   });
 }

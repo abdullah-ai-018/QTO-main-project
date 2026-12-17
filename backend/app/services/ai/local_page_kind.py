@@ -49,7 +49,8 @@ NOT_A_TITLE = re.compile(r"^[A-Z]{1,2}-\d{3}|\b(?:REFER|SEE|NOTES?)\b|[():;,]")
 # A drawing title has its scale printed beside it: 1/8" = 1'-0", SCALE: ..., N.T.S., 1:100.
 SCALE_TEXT = re.compile(r"\bSCALE\b|\d\s*\"?\s*=\s*\d+\s*['’]|\bN\.?T\.?S\b|\bNOT\s+TO\s+SCALE\b|\b1\s*:\s*\d{2,4}\b", re.I)
 # Sheets of other trades: a plan on them is a mechanical, electrical, plumbing, structural or site plan.
-OTHER_TRADE_SHEET = re.compile(r"^(?:E|M|P|S|F|FA|FP|C|L|G|T|LP|EL|ME|PL|MP|EG|LS)[-.\s]?\d", re.I)  # EG: egress, LS: life safety
+OTHER_TRADE_SHEET = re.compile(r"^(?:FAD|FA|FP|E|M|P|S|F|C|L|G|T|LP|EL|ME|PL|MP|EG|LS)[-.\s]?\d", re.I)  # EG: egress,
+# LS: life safety, FA/FAD: fire alarm (and fire alarm drawings), FP: fire protection
 # The title block says the sheet is notes, details, sections, schedules ...: a "plan" named on it is a mention.
 NOT_A_PLAN_SHEET = re.compile(r"\b(?:NOTES?|DETAILS?|SECTIONS?|ELEVATIONS?|SCHEDULES?|SPECIFICATIONS?|ANALYSIS|DIAGRAMS?|"
                               r"LEGEND|INDEX|COVER|MATRIX|SYMBOLS|ABBREVIATIONS)\b", re.I)
@@ -77,6 +78,21 @@ def require_printed_scale(classification: dict, lines: list[dict]) -> dict:
 
 # A sheet whose title block names an egress or life safety drawing: its plans show exit paths, not the walls to be built.
 SAFETY_SHEET = re.compile(r"\b(?:EGRESS|LIFE\s+SAFETY)\b", re.I)
+
+
+def demote_other_trade_sheet(classification: dict, number: str | None) -> dict:
+    """The rule for every way a page can be classified: the sheet's own number says what trade it belongs to.
+
+    An electrical, fire alarm, mechanical, plumbing or structural sheet (E-102, FA-101, FAD-101, M-100 ...) is not an
+    architectural floor plan of walls, whoever (Jev, Gemini or a text rule) decided it was. These sheets are read for
+    their own content, not a wall layout, so a vision model that is fooled by their plan-like line work is overruled
+    by the sheet number itself, which is printed evidence and never ambiguous."""
+    if classification.get("kind") != "floor_plan" or not number or not OTHER_TRADE_SHEET.match(number.strip()):
+        return classification
+    return {**classification, "kind": "other", "has_wall_types": False,
+            "reason": f"The sheet number ({number.strip()}) names another trade, not an architectural floor plan.",
+            "evidence": {**(classification.get("evidence") or {}), "was": "floor_plan",
+                         "was_decided_by": classification.get("model") or "page text", "sheet_number": number.strip()[:20]}}
 
 
 # What a sheet title names when its plan is not the plan of the walls: a finish plan, or a drawing of an object that

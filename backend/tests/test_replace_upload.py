@@ -47,10 +47,12 @@ def test_same_content_or_same_name_archives_the_old_copy():
     assert archive_replaced(db, again) == 1
 
 
-def test_replace_pdf_archives_the_picked_pdf_only_when_the_new_one_is_ready(monkeypatch):
+def test_replace_pdf_archives_the_picked_pdf_only_when_the_new_one_is_ready(monkeypatch, tmp_path):
     """"Replace PDF" with a different file: the old PDF stays in use while the new one is read, and if the new one
     fails the old one is kept. Only a ready replacement hides it."""
     from app.services.documents import pdf_processing as pp
+
+    monkeypatch.setattr(pp.settings, "storage_dir", str(tmp_path))
 
     db = _db()
     _plan(db, "old", "plans-v1.pdf", "h1")

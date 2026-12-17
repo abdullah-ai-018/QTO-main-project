@@ -20,10 +20,9 @@ from app.services.takeoff.geometry import compute_quantity
 def earlier_copy(db: Session, project_id: str, sha256: str) -> PlanFile | None:
     """The earlier upload of exactly this PDF in this project that was read completely: the one in use first, else the
     most recent archived one (deleted or replaced)."""
-    copies = (db.query(PlanFile).filter(PlanFile.project_id == project_id, PlanFile.sha256 == sha256,
-                                        PlanFile.status == "ready")
-              .order_by(PlanFile.created_at.desc()).all())
-    return next((plan for plan in copies if plan.archived_at is None), copies[0] if copies else None)
+    return (db.query(PlanFile).filter(PlanFile.project_id == project_id, PlanFile.sha256 == sha256,
+                                     PlanFile.status == "ready")
+            .order_by(PlanFile.archived_at.is_not(None), PlanFile.created_at.desc()).first())
 
 
 def archive(db: Session, plan: PlanFile, when: datetime | None = None) -> None:

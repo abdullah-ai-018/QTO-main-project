@@ -132,10 +132,14 @@ export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, on
 
   useEffect(() => search.current?.focus(), []);
 
+  const heightStep = useRef<HTMLDivElement>(null);
+
   function pick(t: WallTakeoffTag) {
     setMine(false);
     setTag(t.tag);
     setColor(t.color || color || freeColor);
+    // Step 3 (the height) is below the list: bring it into view so the estimator sees what is still missing before Save.
+    requestAnimationFrame(() => heightStep.current?.scrollIntoView({ block: "nearest" }));
   }
 
   async function save() {
@@ -206,7 +210,7 @@ export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, on
         </ul>
       </div>
 
-      <div className="tp-sec">
+      <div className="tp-sec" ref={heightStep}>
         <span className="xs muted">3. How high does this wall go?</span>
         {hint === "deck" || hint === "ceiling" ? (
           <p className="tp-auto" role="note">
@@ -244,8 +248,17 @@ export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, on
           </div>
         ))}
         <div className="tp-typed">
-          <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={`Or type it, for example 10'-0"`}
-            aria-label="Wall height typed" />
+          <input value={typed} placeholder={`Or type it, for example 10'-0"`}
+            // A height that reads as a height is used at once: the estimator should not have to press Use before Save works.
+            onChange={(e) => {
+              const text = e.target.value;
+              setTyped(text);
+              const feet = parseFeet(text);
+              if (feet) { chosenByHand.current = true; setHeight({ feet, label: `Typed: ${text.trim()}` }); }
+            }}
+            aria-label="Wall height typed"
+            onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); const feet = parseFeet(typed); if (feet) { chosenByHand.current = true; setHeight({ feet, label: `Typed: ${typed.trim()}` }); } } }} />
+          {typed.trim() && parseFeet(typed) === null && <span className="xs" style={{ color: "#ef4444" }}>Not a height. Try 10'-0" or 10.5</span>}
           <button type="button" className="small" disabled={!typed.trim() || parseFeet(typed) === null}
             title={typed.trim() && parseFeet(typed) === null ? `Type a height like 10'-0" or 10.5` : "Type a height first"}
             onClick={() => { const feet = parseFeet(typed); if (feet) { chosenByHand.current = true; setHeight({ feet, label: `Typed: ${typed.trim()}` }); } }}>Use</button>

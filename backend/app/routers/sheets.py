@@ -1,4 +1,5 @@
 import json
+import threading
 import os
 from datetime import datetime, timezone
 
@@ -13,10 +14,12 @@ from app.core.db import get_db
 from app.core.deps import get_project, get_sheet
 from app.models import PlanFile, Sheet, TakeoffItem, User
 from app.schemas import SheetOut, SheetPatch
+from app.services.documents import clean_view
 from app.services.documents.compare import affected_items, compare
 from app.services.documents.pdf_processing import require_processed
 from app.services.documents.scale_verification import recalculate_quantities
 from app.services.documents.search import search_sheets
+from app.services.facts import store as facts
 
 router = APIRouter(tags=["sheets"])
 IMAGE_HEADERS = {"Cache-Control": "private, max-age=86400"}
@@ -82,40 +85,63 @@ def update_sheet(sheet_id: str, body: SheetPatch, db: Session = Depends(get_db),
         s.scale_verification = None
     if scale_changed:
         recalculate_quantities(db, s)
+    _record_facts(db, s, data, verified, user)
     db.commit()
     return s
 
 
-@router.post("/sheets/{sheet_id}/duplicate", response_model=SheetOut, status_code=201)
-def duplicate_sheet(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)):
-    """A copy of this drawing as a new plan of the project: the same PDF page, image, scale and wall height. The copy
-    starts with no measurements, walls or markups of its own, so the two plans can be taken off separately. Its number
-    gets " copy" so it is easy to tell apart; rename it like any other drawing."""
-    source = get_sheet(db, sheet_id, user)
-    require_processed(db, source)
-    last = db.query(func.max(Sheet.sort_order)).filter(Sheet.project_id == source.project_id).scalar() or 0
-    copy = Sheet(
-        project_id=source.project_id, file_id=source.file_id, page_index=source.page_index,
-        number=f"{source.number} copy"[:50], title=source.title,
-        image_path=source.image_path, thumb_path=source.thumb_path,
-        width=source.width, height=source.height, dpi=source.dpi,
-        scale_text=source.scale_text, pixels_per_foot=source.pixels_per_foot, scale_source=source.scale_source,
-        scale_verified=source.scale_verified, scale_verified_by=source.scale_verified_by,
-        scale_verified_at=source.scale_verified_at, scale_verification=source.scale_verification,
-        sort_order=last + 1, discipline=source.discipline, sheet_type=source.sheet_type,
-        wall_height_ft=source.wall_height_ft, wall_height_note=source.wall_height_note,
-    )
-    db.add(copy)
-    db.commit()
-    db.refresh(copy)
-    return copy
+def _record_facts(db: Session, s: Sheet, data: dict, verified, user: User) -> None:
+    """What the estimator just set on this sheet becomes a project fact (floor height, confirmed scale)."""
+    if "wall_height_ft" in data:
+        if s.wall_height_ft:
+            facts.record(db, s.project_id, "sheet", facts.sheet_key(s), "height.floor",
+                         {"height_ft": s.wall_height_ft, "note": s.wall_height_note}, by=user.email)
+        else:
+            facts.clear(db, s.project_id, "sheet", facts.sheet_key(s), "height.floor", by=user.email)
+    if verified is True:
+        facts.record(db, s.project_id, "sheet", facts.sheet_key(s), "scale.sheet",
+                     {"label": s.scale_text, "pixels_per_foot": s.pixels_per_foot, "source": s.scale_source},
+                     by=user.email)
+    elif verified is False:
+        facts.clear(db, s.project_id, "sheet", facts.sheet_key(s), "scale.sheet", by=user.email)
+
+
+_clean_lock = threading.Lock()  # two requests for the same sheet at once make the picture once, not twice
+
+
+def _clean_files(s: Sheet) -> tuple[str, str]:
+    """The cleaned picture of a sheet and its plan box, made once and kept next to the sheet image (images never change)."""
+    base = os.path.splitext(s.image_path)[0] + "_clean"
+    with _clean_lock:
+        if not (os.path.exists(base + ".png") and os.path.exists(base + ".json")):
+            img = cv2.imread(s.image_path)
+            if img is None:
+                raise HTTPException(409, "The sheet image is missing")
+            out, box = clean_view.clean(img)
+            cv2.imwrite(base + ".tmp.png", out, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+            os.replace(base + ".tmp.png", base + ".png")
+            with open(base + ".json", "w") as fh:
+                json.dump({"box": [int(v) for v in box], "width": int(img.shape[1]), "height": int(img.shape[0])}, fh)
+    return base + ".png", base + ".json"
 
 
 @router.get("/sheets/{sheet_id}/image")
-def sheet_image(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def sheet_image(sheet_id: str, clean: bool = False, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """The sheet picture; clean=true gives the plan alone on white (no title block, side notes or paper tint)."""
     s = get_sheet(db, sheet_id, user)
     require_processed(db, s)  # 409 until the PDF's processing is done
+    if clean:
+        return FileResponse(_clean_files(s)[0], media_type="image/png", headers={"Cache-Control": "no-cache"})
     return FileResponse(s.image_path, media_type="image/png", headers=IMAGE_HEADERS)
+
+
+@router.get("/sheets/{sheet_id}/clean-box")
+def sheet_clean_box(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Where the plan sits on the sheet, in sheet pixels: {box: [x0, y0, x1, y1], width, height}."""
+    s = get_sheet(db, sheet_id, user)
+    require_processed(db, s)
+    with open(_clean_files(s)[1]) as fh:
+        return json.load(fh)
 
 
 @router.get("/sheets/{sheet_id}/thumbnail")

@@ -6,8 +6,8 @@ import urllib.request
 from sqlalchemy import text
 
 from app.core.db import SessionLocal
-from app.models import AiRun, Project, User
-from app.seed import main as seed
+from app.models import AiRun
+from app.seed import seed_demo as seed
 from app.services.ai.ai_tasks import run_ai_job
 
 API = "http://localhost:8000"
@@ -31,13 +31,9 @@ def call(method, path, body=None, token=None):
         return e.code, e.read().decode()
 
 
-seed()
-tok = json.loads(urllib.request.urlopen(urllib.request.Request(
-    API + "/auth/login", data=json.dumps({"email": "demo@example.com", "password": "demo12345"}).encode(),
-    headers={"Content-Type": "application/json"})).read())["token"]
+proj = seed()
+tok = ""  # there is no login: the server ignores the token
 db = SessionLocal()
-user = db.query(User).filter(User.email == "demo@example.com").first()
-proj = db.query(Project).filter(Project.org_id == user.org_id).order_by(Project.created_at.desc()).first()
 _, sheets = call("GET", f"/projects/{proj.id}/sheets", token=tok)
 plan = sheets[0]["id"]
 

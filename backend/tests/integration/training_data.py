@@ -7,8 +7,8 @@ import zipfile
 from PIL import Image
 
 from app.core.db import SessionLocal
-from app.models import AiRun, Project, Sheet, TakeoffItem, User, WallLabel, uid
-from app.seed import main as seed
+from app.models import AiRun, Sheet, TakeoffItem, WallLabel, uid
+from app.seed import seed_demo as seed
 
 API = "http://localhost:8000"
 
@@ -33,17 +33,15 @@ def call(method, path, body=None, token=None, raw=False):
         return e.code, e.read().decode()
 
 
-seed()
+proj = seed()
 db = SessionLocal()
-user = db.query(User).filter(User.email == "demo@example.com").first()
-proj = db.query(Project).filter(Project.org_id == user.org_id).order_by(Project.created_at.desc()).first()
 plan = db.query(Sheet).filter(Sheet.project_id == proj.id).order_by(Sheet.sort_order).first()
 db.close()
 
-_, tok = call("POST", "/auth/login", {"email": "demo@example.com", "password": "demo12345"})
-tok = tok["token"]
-_, classes = call("GET", f"/projects/{proj.id}/classifications", token=tok)
-wall = next(c for c in classes if c["kind"] == "linear")
+# There is no login: the server ignores the token, so it is empty.
+tok = ""
+s, wall = call("POST", f"/projects/{proj.id}/classifications", {"name": "Wall", "kind": "linear"}, tok)
+check(s == 201, "manual wall condition created")
 
 s, st0 = call("GET", f"/projects/{proj.id}/training/stats", token=tok)
 check(s == 200 and st0["sheets_labeled"] == 0, f"fresh project has no labels {st0}")
@@ -98,10 +96,5 @@ check(mask.getpixel((round(mx), round(my))) == 255, "mask has a detected wall")
 frac = sum(1 for v in mask.getdata() if v) / (mask.size[0] * mask.size[1])
 check(0.001 < frac < 0.2, f"wall pixels {frac:.3%} of sheet")
 
-s, other = call("POST", "/auth/register", {"email": f"t{id(z)}@example.com", "password": "testpass123", "company": "Other"})
-s, _ = call("GET", f"/projects/{proj.id}/training/export.zip", token=other["token"])
-check(s == 404, "other company cannot export")
-s, _ = call("GET", f"/projects/{proj.id}/training/stats", token=other["token"])
-check(s == 404, "other company cannot read stats")
 
 print("ALL TRAINING TESTS PASSED")

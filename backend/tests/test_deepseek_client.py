@@ -92,3 +92,47 @@ def test_empty_or_malformed_choices_are_rejected(monkeypatch, data):
     monkeypatch.setattr(vp, "_post", lambda *_: data)
     with pytest.raises(llm.AIError, match="DeepSeek returned no answer"):
         vp.ask_deepseek("json", "q")
+
+
+
+def test_assistant_deadline_cancels_slow_network_request(monkeypatch):
+    import asyncio
+    import time
+    real_client = httpx.AsyncClient
+    sent = []
+    async def respond(request):
+        sent.append(request.url.host)
+        await asyncio.sleep(2)
+        return httpx.Response(200, json={"ok": True})
+    transport = httpx.MockTransport(respond)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(transport=transport, **kwargs))
+    started = time.monotonic()
+    with llm.request_deadline(.05):
+        with pytest.raises(llm.AIError, match="timed out"):
+            vp._post("test provider", "https://provider.invalid/v1", {}, {})
+    assert time.monotonic() - started < 1
+    assert sent == ["provider.invalid"]
+    assert llm.remaining_time() is None
+
+
+def test_assistant_deadline_does_not_retry_an_uncertain_paid_request(monkeypatch):
+    real_client = httpx.AsyncClient
+    sent = []
+    async def respond(request):
+        sent.append(request.url.host)
+        return httpx.Response(503, json={"error": "temporarily unavailable"})
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: real_client(transport=httpx.MockTransport(respond), **kwargs))
+    monkeypatch.setattr(vp, "sleep", lambda *args: pytest.fail("Assistant requests must not retry transport calls"))
+    with llm.request_deadline(1):
+        with pytest.raises(llm.AIError, match="503"):
+            vp._post("test provider", "https://provider.invalid/v1", {}, {})
+    assert len(sent) == 1
+
+
+def test_expired_request_is_rejected_before_network_and_nested_deadlines_do_not_extend_it(monkeypatch):
+    monkeypatch.setattr(httpx, "post", lambda *args, **kwargs: pytest.fail("No network after deadline"))
+    with llm.request_deadline(-1):
+        with llm.request_deadline(60):
+            with pytest.raises(llm.AIError, match="timed out"):
+                vp._post("test provider", "https://provider.invalid/v1", {}, {})
+    assert llm.remaining_time() is None

@@ -7,8 +7,8 @@ import fitz
 import numpy as np
 
 from app.core.db import SessionLocal
-from app.models import Project, Sheet, User
-from app.seed import DEMO_DOORS, main as seed, sample_plan_pdf
+from app.models import Sheet
+from app.seed import DEMO_DOORS, sample_plan_pdf, seed_demo as seed
 from app.services.detection.raster_walls import detect_raster
 from app.services.detection.rooms import detect_rooms
 
@@ -62,16 +62,17 @@ check(abs(rr["stats"]["total_sqft"] - rv["stats"]["total_sqft"]) < rv["stats"]["
       f"scanned total {rr['stats']['total_sqft']} vs vector {rv['stats']['total_sqft']} sf")
 
 # ---------------- API
-seed()
-_, tok = call("POST", "/auth/login", {"email": "demo@example.com", "password": "demo12345"})
-tok = tok["token"]
+proj = seed()
+# There is no login: the server ignores the token, so it is empty.
+tok = ""
 db = SessionLocal()
-user = db.query(User).filter(User.email == "demo@example.com").first()
-proj = db.query(Project).filter(Project.org_id == user.org_id).order_by(Project.created_at.desc()).first()
 plan = db.query(Sheet).filter(Sheet.project_id == proj.id).order_by(Sheet.sort_order).first()
 db.close()
-_, classes = call("GET", f"/projects/{proj.id}/classifications", token=tok)
-ceiling = next(c for c in classes if c["kind"] == "area")
+s, ceiling = call("POST", f"/projects/{proj.id}/classifications",
+                  {"name": "Ceiling", "kind": "area", "sides": 1, "include_framing": False}, tok)
+check(s == 201, "manual ceiling condition created")
+s, wall_c = call("POST", f"/projects/{proj.id}/classifications", {"name": "Wall", "kind": "linear"}, tok)
+check(s == 201, "manual wall condition created")
 
 s, run = call("POST", f"/sheets/{plan.id}/detect-rooms", {}, tok)
 check(s == 201 and run["status"] == "done" and len(run["result"]["rooms"]) == 13, f"detect-rooms API: 13 rooms ({s})")
@@ -80,7 +81,7 @@ rooms = [{"index": i, "points": r["points"], "classification_id": ceiling["id"]}
 s, items = call("POST", f"/ai/runs/{run['id']}/apply-rooms", {"rooms": rooms}, tok)
 check(s == 201 and len(items) == 13 and all(i["kind"] == "area" for i in items), "13 ceiling areas added")
 check(items[0]["evidence"]["room_name"] and items[0]["evidence"]["geometry"]["area_sqft"], "room proof has name and area")
-s, _ = call("POST", f"/ai/runs/{run['id']}/apply-rooms", {"rooms": [{**rooms[0], "classification_id": next(c for c in classes if c['kind'] == 'linear')['id']}]}, tok)
+s, _ = call("POST", f"/ai/runs/{run['id']}/apply-rooms", {"rooms": [{**rooms[0], "classification_id": wall_c["id"]}]}, tok)
 check(s == 400, "rooms need an area condition")
 
 s, _ = call("POST", f"/sheets/{plan.id}/detect-doors", {}, tok)
@@ -104,7 +105,6 @@ check(row["quantity"] == 12, "summary counts 12 doors")
 
 # Wall takeoff lines end at each door gap. The estimator's rule: doors and windows are not cut out of the board, and no
 # header board is added above them, so the wall area is taken whole and each opening is counted once (as a count).
-wall_c = next(c for c in classes if c["kind"] == "linear")
 for w in vec["walls"]:
     s, _ = call("POST", f"/sheets/{plan.id}/items", {"points": w["points"], "classification_id": wall_c["id"]}, tok)
     check(s == 201, "wall takeoff line saved")
@@ -147,9 +147,4 @@ s, rest = call("POST", f"/items/{room['id']}/restore", token=tok)
 check(s == 200 and rest["id"] == room["id"] and rest["evidence"]["history"][-1]["action"] == "restored", "restore brings back the same item with history")
 s, lst = call("GET", f"/sheets/{plan.id}/items", token=tok)
 check(room["id"] in {i["id"] for i in lst}, "restored item is back on the sheet")
-s, other = call("POST", "/auth/register", {"email": f"rd{id(lst)}@example.com", "password": "testpass123", "company": "Other"})
-s, _ = call("POST", f"/items/{room['id']}/restore", token=other["token"])
-check(s == 404, "other company cannot restore")
-s, _ = call("POST", f"/sheets/{plan.id}/detect-rooms", {}, other["token"])
-check(s == 404, "other company cannot detect rooms")
 print("ALL ROOMS/DOORS/UNDO TESTS PASSED")

@@ -21,5 +21,5 @@ def connect_args_for(url: str, *, idle_in_transaction_s: float, statement_s: flo
     """SQLAlchemy connect_args that apply the session limits to a Postgres URL; {} for any other database."""
     if make_url(url).get_backend_name() != "postgresql":
         return {}
-    return {"options": session_options(idle_in_transaction_s=idle_in_transaction_s, statement_s=statement_s,
+    return {"connect_timeout": 4, "options": session_options(idle_in_transaction_s=idle_in_transaction_s, statement_s=statement_s,
                                        lock_s=lock_s)}

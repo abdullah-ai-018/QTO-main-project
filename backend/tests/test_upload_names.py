@@ -1,6 +1,5 @@
 """A valid PDF uploads whatever its file name is, and the status a client sees while its pages are read is accurate."""
 
-import asyncio
 import io
 
 import fitz
@@ -62,7 +61,25 @@ def _upload(db, data: bytes, filename: str, monkeypatch):
     monkeypatch.setattr(files.process_file_task, "delay", lambda *a, **k: None)
     user = db.get(User, "u")
     upload = files.UploadFile(file=io.BytesIO(data), filename=filename)
-    return asyncio.run(files.upload_file("p", upload, None, db, user))
+    return files.upload_file("p", upload, None, db, user)
+
+
+def test_upload_reports_dispatch_failure_and_can_be_retried(tmp_path, monkeypatch):
+    monkeypatch.setattr(files.settings, "storage_dir", str(tmp_path))
+    db = _db()
+    data = _pdf_bytes()
+
+    def unavailable(*_):
+        raise files.BrokerError("broker unavailable")
+
+    monkeypatch.setattr(files.process_file_task, "delay", unavailable)
+    with pytest.raises(files.HTTPException) as error:
+        files.upload_file("p", files.UploadFile(file=io.BytesIO(data), filename="plans.pdf"), None, db, db.get(User, "u"))
+    assert error.value.status_code == 503
+    failed = db.query(PlanFile).one()
+    assert failed.status == "failed" and failed.error == error.value.detail
+    retried = _upload(db, data, "plans.pdf", monkeypatch)
+    assert retried.status == "uploaded" and retried.id != failed.id
 
 
 def test_upload_from_a_windows_path_with_commas_and_dots_is_stored_by_its_name(tmp_path, monkeypatch):

@@ -1,6 +1,6 @@
 /**
  * The loading screen when the app opens: the Contractors List mark draws its ring, the helmet rises into it, the ring
- * breaks into a soft pulse, and the name "CONTRACTORSLIST" with its line "AI-vetted construction O.S" is written out.
+ * breaks into a soft pulse, and the name "CONTRACTORSLIST" with its line "AI Construction Takeoff" is written out.
  * Pure CSS (theme.css + cl-theme.css), so it plays before any script has loaded. It plays once per browser session.
  */
 export default function Splash() {
@@ -15,8 +15,8 @@ export default function Splash() {
         <div className="splash-logo">
           <img className="splash-cl-mark" src="/assistant-logo-cl.png" alt="" />
           <span className="splash-cl-word">
-            <span>CONTRACTORS<b>LIST</b></span>
-            <small>AI-vetted construction O.S</small>
+            <span>CONTRACTORLIST <b>PRO</b></span>
+            <small>AI Construction Takeoff</small>
           </span>
         </div>
       </div>

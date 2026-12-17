@@ -347,19 +347,20 @@ def test_a_page_paddle_cannot_finish_in_its_budget_goes_to_ocria(engines, monkey
 
 
 def test_paddle_stops_after_one_tile_when_its_pace_cannot_finish_the_page(monkeypatch):
-    import time as clock
-
     calls = []
+    now = 0.0
+    monkeypatch.setattr(ocr, "time", SimpleNamespace(monotonic=lambda: now))
 
     class Slow:
         def predict(self, tile):
+            nonlocal now
             calls.append(tile.shape)
-            clock.sleep(0.05)
+            now += 5
             return [{"rec_texts": [], "rec_scores": [], "rec_boxes": []}]
 
     monkeypatch.setattr(ocr, "_get_engine", lambda: Slow())
     sheet = np.zeros((1500, 5000, 3), np.uint8)  # three tiles of drawing, no blank paper
-    with ocr.time_limit(0.07), pytest.raises(ocr.OcrTimeout):
+    with ocr.time_limit(7), pytest.raises(ocr.OcrTimeout, match="would not finish"):
         ocr.paddle_image(sheet)
     assert len(calls) == 1  # it did not wait for the other two tiles
 

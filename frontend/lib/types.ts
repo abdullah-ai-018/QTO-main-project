@@ -398,6 +398,7 @@ export interface AssistantMessage {
   greeting?: boolean;
   /** The question to send again when this message is a failure notice. */
   retry?: string;
+  retryRequest?: { id: string; sheetId?: string; history: AssistantHistoryTurn[] };
 }
 
 /** A wall type from the project's legend, with the colour already chosen for it (null until its first wall is traced). */
@@ -534,10 +535,9 @@ export interface WallBuild {
   framing: { include: boolean; spacing_in: number };
 }
 
-/** The materials this project's wall types print (offered first), then the standard boards. */
+/** The materials this project's wall types print: the only ones the materials popup offers. */
 export interface MaterialOptions {
   boards: string[];
-  standard_boards: string[];
   studs: string[];
   layers: number[];
 }
@@ -555,3 +555,10 @@ export interface SheetSummary {
   title: string;
   rows: (SummaryRow & { tag: string })[];
 }
+
+/** A thing the system could not settle (a missing height, an unverified scale, a face with no material) and the answers it offers. */
+export type OpenQuestion = {
+  id: string; kind: "height_missing" | "scale_unverified" | "wall_input" | "rated_not_deck";
+  subject_type: string; subject_key: string; sheet_id: string | null; prompt: string;
+  options: { label: string; value: Record<string, unknown> }[]; status: string;
+};

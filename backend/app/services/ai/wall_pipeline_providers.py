@@ -233,9 +233,13 @@ DIMENSION_NOTE = re.compile(r"^(?:MAX|MIN)\b", re.I)
 SIZE_TAG = re.compile(r"^\d{1,2}\s*[xX×]\s*\d{1,2}$")  # "6x8", "2X4": a nominal size, read as a digit-letter-digit tag
 # The letters I and O are left out of lettering systems (they read as 1 and 0), so "1I" or "2O" is not a type letter.
 CONFUSABLE_SUFFIX = re.compile(r"^\d[IO]$", re.I)
-# A schedule row about an opening or a fitting (door, access panel, hardware, jamb, hatch, window, louver) is not a wall
-# type, even when it names a board ("ACCESS PANEL, GYPSUM BOARD"), unless the row also describes a wall or its framing.
-OPENING_ROW = re.compile(r"\b(?:access\s+panels?|doors?|hardware|hatch(?:es)?|windows?|glazing|hinges?|louvers?|grilles?)\b", re.I)
+# A schedule row about an opening or a fitting (door, access panel, hardware, jamb, hatch, window, louver, light
+# fixture, ceiling suspension system, clamp or hanger) is not a wall type, even when it names a board ("ACCESS PANEL,
+# GYPSUM BOARD") or a wall material it attaches to ("CLAMPS TO BE ATTACHED TO CMU BLOCK"), unless the row also
+# describes a wall or its framing.
+OPENING_ROW = re.compile(r"\b(?:access\s+panels?|doors?|hardware|hatch(?:es)?|windows?|glazing|hinges?|louvers?|grilles?|"
+                         r"light\s+fixtures?|fixtures?|suspension(?:\s+systems?)?|ceiling\s+(?:grids?|systems?)|"
+                         r"clamps?|hangers?|mounting)\b", re.I)
 WALL_SUBJECT = re.compile(r"\b(?:walls?|partitions?|studs?|shaft|chase|furr(?:ed|ing)|cmu|masonry)\b", re.I)
 
 

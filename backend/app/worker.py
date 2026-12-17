@@ -8,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.config import ai_mode, ocr_task_limits, settings
 
 celery_app = Celery("drywall", broker=settings.redis_url)
+celery_app.conf.broker_connection_retry_on_startup = True
 celery_app.conf.task_acks_late = True
 celery_app.conf.worker_prefetch_multiplier = 1
 # Reading a PDF's text for the assistant can OCR pages for many minutes. It has its own queue, served by its own

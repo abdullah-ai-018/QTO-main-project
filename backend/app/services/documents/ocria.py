@@ -64,6 +64,19 @@ def _close_at_exit(engine) -> None:
         pass
 
 
+def abandon() -> None:
+    """Drop the current parser after a call that ran out of time, so a stuck parse cannot block the next page."""
+    global _engine
+    with _load_lock:
+        engine, _engine = _engine, None
+    close = getattr(engine, "close", None)
+    if close is not None:
+        try:
+            close()
+        except Exception:  # noqa: BLE001 - a parser that will not close is dropped all the same
+            pass
+
+
 def _discard(engine) -> None:
     """Stop a parser whose parse did not finish normally, so its child can never answer for the next page."""
     global _engine

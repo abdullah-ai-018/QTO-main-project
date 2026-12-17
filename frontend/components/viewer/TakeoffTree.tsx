@@ -7,6 +7,8 @@ import type { Classification, Sheet, SheetSummary, TakeoffItem, WallTakeoff, Wal
 import { materials, WallDetail, type RunActions } from "./TakeoffPanel";
 
 interface Props extends RunActions {
+  /** "floors": the floor plans with their traced walls and totals. "legend": only the legend wall types. Default: both. */
+  part?: "floors" | "legend";
   sheets: Sheet[];
   floors: SheetSummary[] | null;
   classes: Classification[];
@@ -42,7 +44,7 @@ const FALLBACK = ["#ef4444", "#f97316", "#fce011", "#22c55e", "#06b6d4", "#3b82f
  */
 export default function TakeoffTree(props: Props) {
   const { sheets, floors, classes, currentId, takeoff, items, scaleVerified, hidden, onShow, onColor, onDraw, onTraceTag,
-    onRescan, rescanning, onOpenPlan, open, onToggle, selectedId } = props;
+    onRescan, rescanning, onOpenPlan, open, onToggle, selectedId, part } = props;
   const [picking, setPicking] = useState<string | null>(null); // "sheet:type" whose colours are showing
   const byId = new Map(classes.map((c) => [c.id, c]));
   const quantities = new Map((floors || []).map((f) => [f.sheet_id, f.rows]));
@@ -76,6 +78,50 @@ export default function TakeoffTree(props: Props) {
     return (takeoff?.tags || []).filter((t) => !traced.has(t.tag.toLowerCase()));
   };
 
+  /** The legend wall types still to trace on the open plan, with the search that reads the wall tags again. */
+  const legendBlock = (sheetId: string, legend: WallTakeoffTag[]) => {
+    const legendOpen = open[`${sheetId}:legend`] ?? true;
+    return (
+      <div className="tt-legend">
+  <div className="tt-row">
+    <button type="button" className="tt-name" aria-expanded={legendOpen} onClick={() => onToggle(`${sheetId}:legend`, !legendOpen)}>
+      <i className="tt-chev" aria-hidden="true" /><span>Legend wall types</span>
+    </button>
+    {scaleVerified && <em>{legend.length}</em>}
+    <button type="button" className="tt-ib" disabled={!scaleVerified || rescanning} onClick={onRescan}
+      title={scaleVerified ? "Search this plan for its wall tags again" : "Verify the scale first"} aria-label="Search for wall tags again">
+      <Icon name="search" size={13} />
+    </button>
+  </div>
+  {legendOpen && (!scaleVerified ? (
+    <p className="tt-empty">Verify the scale above. The wall tags then show on the plan and here.</p>
+  ) : !takeoff ? (
+    <p className="tt-empty">Reading the legend…</p>
+  ) : takeoff.tags.length === 0 ? (
+    <p className="tt-empty">No wall types were read from the legend yet.</p>
+  ) : (
+    <ul>
+      {legend.map((t) => (
+        <li key={t.tag}>
+          <i style={{ background: t.color || "transparent" }} aria-hidden="true" />
+          <span title={t.description || t.tag}><b>{t.tag}</b> {t.description}</span>
+          <button type="button" className="tt-ib tt-add" onClick={() => onTraceTag(t.tag)} title={`Trace ${t.tag}`} aria-label={`Trace a ${t.tag} wall`}>
+            <Icon name="plus" size={13} />
+          </button>
+        </li>
+      ))}
+    </ul>
+  ))}
+</div>
+    );
+  };
+
+  // Only the legend wall types: the Takeoff section shows them, the Walls section shows the floor plans with their traced walls.
+  if (part === "legend") {
+    const rows = quantities.get(currentId) || [];
+    return <div className="tt" role="tree" aria-label="Legend wall types">{legendBlock(currentId, toTrace(rows))}</div>;
+  }
+
   return (
     <div className="tt" role="tree" aria-label="Floor plans and their walls">
       <div className="tt-row tt-root">
@@ -96,7 +142,6 @@ export default function TakeoffTree(props: Props) {
         const isOpen = open[s.id] ?? (here || rows.length > 0);
         const name = `${s.number} ${s.title && s.title !== s.number ? s.title : ""}`.trim();
         const legend = here ? toTrace(rows) : [];
-        const legendOpen = open[`${s.id}:legend`] ?? true;
         return (
           <div key={s.id} className="tt-plan" role="treeitem" aria-expanded={isOpen} aria-selected={here}>
             <div className={`tt-row ${here ? "here" : ""}`}>
@@ -181,39 +226,7 @@ export default function TakeoffTree(props: Props) {
                 {here && takeoff && takeoff.rows.length > 0 && (
                   <p className="tk-total"><b>Floor total</b>{materials(takeoff.totals.floor)}</p>
                 )}
-                {here && (
-                  <div className="tt-legend">
-                    <div className="tt-row">
-                      <button type="button" className="tt-name" aria-expanded={legendOpen} onClick={() => onToggle(`${s.id}:legend`, !legendOpen)}>
-                        <i className="tt-chev" aria-hidden="true" /><span>Legend wall types</span>
-                      </button>
-                      {scaleVerified && <em>{legend.length}</em>}
-                      <button type="button" className="tt-ib" disabled={!scaleVerified || rescanning} onClick={onRescan}
-                        title={scaleVerified ? "Search this plan for its wall tags again" : "Verify the scale first"} aria-label="Search for wall tags again">
-                        <Icon name="search" size={13} />
-                      </button>
-                    </div>
-                    {legendOpen && (!scaleVerified ? (
-                      <p className="tt-empty">Verify the scale above. The wall tags then show on the plan and here.</p>
-                    ) : !takeoff ? (
-                      <p className="tt-empty">Reading the legend…</p>
-                    ) : takeoff.tags.length === 0 ? (
-                      <p className="tt-empty">No wall types were read from the legend yet.</p>
-                    ) : (
-                      <ul>
-                        {legend.map((t) => (
-                          <li key={t.tag}>
-                            <i style={{ background: t.color || "transparent" }} aria-hidden="true" />
-                            <span title={t.description || t.tag}><b>{t.tag}</b> {t.description}</span>
-                            <button type="button" className="tt-ib tt-add" onClick={() => onTraceTag(t.tag)} title={`Trace ${t.tag}`} aria-label={`Trace a ${t.tag} wall`}>
-                              <Icon name="plus" size={13} />
-                            </button>
-                          </li>
-                        ))}
-                      </ul>
-                    ))}
-                  </div>
-                )}
+                {here && part !== "floors" && legendBlock(s.id, legend)}
               </div>
             )}
           </div>

@@ -1,3 +1,4 @@
+from app.services.takeoff.markup_pdf import DEFAULT_THICKNESS_IN  # walls drawn by hand have no measured thickness
 """Phase 4 training data: review decisions saved during wall detection, exported as image + mask pairs."""
 
 import io
@@ -22,7 +23,6 @@ from app.schemas import TrainingStatsOut
 
 router = APIRouter(tags=["training"])
 
-DEFAULT_THICKNESS_IN = 5.0  # for walls drawn by hand, which have no measured thickness
 
 README = """Wall training data (Phase 4)
 

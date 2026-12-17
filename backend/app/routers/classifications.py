@@ -8,6 +8,7 @@ from app.core.db import get_db
 from app.core.deps import get_classification, get_project
 from app.models import Classification, User
 from app.schemas import ClassificationIn, ClassificationOut, ClassificationPatch
+from app.services.facts import store as facts
 
 router = APIRouter(tags=["classifications"])
 
@@ -53,6 +54,8 @@ def update_classification(cid: str, body: ClassificationPatch, db: Session = Dep
                                  "at": datetime.now(timezone.utc).isoformat()}
     for k, v in data.items():
         setattr(c, k, v)
+    if "is_drywall" in data and c.tag:
+        facts.record(db, c.project_id, "wall_type", c.tag, "wall_type.drywall", {"is_drywall": c.is_drywall}, by=user.email)
     db.commit()
     return c
 

@@ -22,12 +22,6 @@ body:has(.shell.night) { background: #09090b; }
 .shell.night .topbar .avatar { background: #fce011; color: #09090b; }
 /* the same logo as the dashboard's side panel; a click goes back to the dashboard */
 .shell.night .topbar { height: 60px; padding: 0 20px; }
-.shell.night .topbar-brand { color: var(--ink); text-decoration: none; padding: 4px; }
-.shell.night .topbar-brand .brand-mark { width: 36px; height: auto !important; padding: 3px; border-radius: 11px; background: #fff; transition: transform .2s; }
-.shell.night .topbar-brand:hover .brand-mark { transform: scale(1.08); }
-.brand-name { font-size: 12.5px; font-weight: 500; letter-spacing: .02em; line-height: 1.2; white-space: nowrap; }
-.brand-name b { font-weight: 800; }
-.brand-name small { display: block; font-size: 9.5px; color: var(--faint); letter-spacing: .03em; }
 
 .shell.night .panel, .shell.night .search, .shell.night .seg, .shell.night .empty, .shell.night .card, .shell.night .tp, .shell.night .po,
 .shell.night .po-card, .shell.night .tp-card { background: var(--surface); border-color: var(--rule); box-shadow: none; }
