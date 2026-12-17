@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Brand from "@/components/layout/Brand";
+import TestSignOut from "@/components/layout/TestSignOut";
 import Icon from "@/components/layout/Icon";
 import { useProcessing } from "@/components/project/ProcessingPopup";
 import { api } from "@/lib/api";
@@ -84,6 +85,7 @@ export default function ViewerHeader({ projectId, tabs, onSearch, onHelp }: {
           aria-label={user ? `Account: ${user.name || user.email}` : "Account"}>
           {initials(user)}
         </span>
+        <TestSignOut />
       </div>
     </header>
   );

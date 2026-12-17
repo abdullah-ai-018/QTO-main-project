@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
 import type { User } from "@/lib/types";
 import Brand from "@/components/layout/Brand";
+import TestSignOut from "@/components/layout/TestSignOut";
 import DashIcon from "./Icons";
 import NewProject from "./NewProject";
 import "./dashboard.css";
@@ -103,6 +104,7 @@ export default function HomeShell({ active, title, processing = 0, query, onQuer
             {processing > 0 && <em>{processing}</em>}
           </span>
           <span className="ph-avatar" title={user?.email || ""}>{name.slice(0, 1).toUpperCase()}</span>
+          <TestSignOut />
         </header>
 
         <div className={`ph-body ${over ? "over" : ""}`}

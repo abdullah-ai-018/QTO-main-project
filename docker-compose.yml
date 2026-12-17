@@ -143,6 +143,11 @@ services:
     command: nice -n 10 celery -A app.worker.celery_app worker --loglevel=info --concurrency=1 -Q indexing -n indexer@%h
 
   frontend:
+    environment:
+      TEST_LOGIN_ENABLED: ${TEST_LOGIN_ENABLED:-false}
+      TEST_LOGIN_USERNAME: ${TEST_LOGIN_USERNAME:-}
+      TEST_LOGIN_PASSWORD: ${TEST_LOGIN_PASSWORD:-}
+      TEST_LOGIN_SECRET: ${TEST_LOGIN_SECRET:-}
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]

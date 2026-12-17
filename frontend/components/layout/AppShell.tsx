@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Brand from "@/components/layout/Brand";
+import TestSignOut from "@/components/layout/TestSignOut";
 import ThemeToggle from "@/components/layout/ThemeToggle";
 import { api } from "@/lib/api";
 import type { User } from "@/lib/types";
@@ -21,6 +22,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         <span className="spacer" />
         <ThemeToggle />
         {user && <span className="avatar" title={`${user.name || ""} ${user.email}`.trim()}>{initials}</span>}
+        <TestSignOut />
       </header>
       <div className="main">{children}</div>
     </div>
