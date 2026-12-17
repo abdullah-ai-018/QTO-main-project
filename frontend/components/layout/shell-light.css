@@ -1,0 +1,716 @@
+/* Clean White, Black & restrained ContractorsList Yellow styling for AppShell and Project pages. */
+.shell.cl-light {
+  color-scheme: light;
+  --vellum: #f8f9fb;
+  --surface: #ffffff;
+  --sunken: #f4f4f5;
+  --rule: #e4e4e7;
+  --rule-strong: #d4d4d8;
+  --ink: #09090b;
+  --graphite: #52525b;
+  --faint: #71717a;
+  --cyan: #09090b;
+  --cyan-hover: #18181b;
+  --cyan-wash: rgba(252, 224, 17, 0.14);
+  --mark: #fce011;
+  --mark-wash: rgba(252, 224, 17, 0.16);
+  --danger: #dc2626;
+  --danger-wash: #fef2f2;
+  --ok: #15803d;
+  --ok-wash: #f0fdf4;
+  --warn: #b45309;
+  --warn-wash: #fffbeb;
+  --cl-ink-2: #09090b;
+  --cl-muted: #52525b;
+  --cl-line: #e4e4e7;
+  min-height: 100vh;
+  background: var(--vellum);
+  color: var(--ink);
+}
+
+body:has(.shell.cl-light) {
+  background: #f8f9fb;
+}
+
+.shell.cl-light::before,
+.shell.cl-light::after {
+  display: none;
+}
+
+.shell.cl-light .topbar {
+  height: 60px;
+  padding: 0 24px;
+  background: #ffffff !important;
+  color: var(--ink) !important;
+  border-bottom: 1px solid var(--rule);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.shell.cl-light .topbar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.shell.cl-light .topbar-brand .brand-mark {
+  width: 34px;
+  height: 34px !important;
+  object-fit: contain;
+  padding: 3px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid var(--rule);
+}
+
+.shell.cl-light .brand-name {
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.shell.cl-light .brand-name b {
+  font-weight: 800;
+}
+
+.shell.cl-light .brand-name small {
+  display: block;
+  font-size: 9.5px;
+  color: var(--faint);
+  letter-spacing: 0.03em;
+}
+
+.shell.cl-light .topbar-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 12px;
+}
+
+.shell.cl-light .topbar-nav a {
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--graphite);
+  text-decoration: none;
+  background: #f4f4f5;
+  color: var(--ink);
+}
+
+.shell.cl-light .topbar .avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: #09090b;
+  color: #fce011;
+  font-size: 12px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+}
+
+.shell.cl-light .topbar-logout {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--rule);
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.shell.cl-light .topbar-logout:hover {
+  background: #f4f4f5;
+}
+
+.shell.cl-light .pj-proj {
+  max-width: 1360px;
+  padding: 20px 24px 48px;
+}
+
+.shell.cl-light .crumbs a {
+  color: var(--graphite);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.shell.cl-light .crumbs a:hover {
+  color: var(--ink);
+}
+
+.shell.cl-light .pj-title {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin: 8px 0 18px;
+}
+
+.shell.cl-light .pj-title > .pj-folder {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: 12px;
+  background: #fce011;
+  color: #09090b;
+}
+
+.shell.cl-light .pj-title > div:not(.pj-acts) {
+  flex: 1;
+  min-width: 200px;
+}
+
+.shell.cl-light .pj-title h1 {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.shell.cl-light .pj-meta {
+  color: var(--graphite);
+  font-size: 12.5px;
+  margin-top: 2px;
+}
+
+.shell.cl-light .pj-acts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.shell.cl-light .pj-acts button.primary {
+  background: #09090b !important;
+  color: #ffffff !important;
+  border-bottom: 3px solid #fce011 !important;
+  border-radius: 10px;
+  height: 38px;
+  padding: 0 16px;
+  font-weight: 700;
+  box-shadow: 0 8px 18px -10px rgba(9, 9, 11, 0.35);
+}
+
+.shell.cl-light .pj-acts button.primary:hover:not(:disabled) {
+  background: #18181b !important;
+}
+
+.shell.cl-light .pj-acts select,
+.shell.cl-light .pj-acts button.ghost {
+  height: 38px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid var(--rule);
+  color: var(--ink);
+}
+
+.shell.cl-light .pj-acts button.ghost.danger {
+  color: var(--danger);
+}
+
+/* A focused sheet picker: the sheet itself is the main action. */
+.shell.cl-light .cl-sheet-home {
+  max-width: 1360px;
+  min-height: calc(100vh - 58px);
+  padding: clamp(28px, 5vw, 64px) 24px 72px;
+}
+
+.shell.cl-light .cl-sheet-home-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  margin: 0 0 30px;
+  padding: 0 0 24px;
+  border-bottom: 1px solid var(--rule);
+}
+
+.shell.cl-light .cl-sheet-home-eyebrow {
+  color: #71717a;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .12em;
+}
+
+.shell.cl-light .cl-sheet-home-header h1 {
+  margin: 6px 0 5px;
+  color: #09090b;
+  font-size: clamp(26px, 3.2vw, 36px);
+  font-weight: 850;
+  letter-spacing: -.035em;
+}
+
+.shell.cl-light .cl-sheet-home-header p {
+  margin: 0;
+  color: #71717a;
+  font-size: 14px;
+}
+
+.shell.cl-light .cl-sheet-home-dashboard {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 42px;
+  padding: 0 16px;
+  border: 0;
+  border-bottom: 3px solid #fce011;
+  border-radius: 10px;
+  background: #09090b;
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 750;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background .15s ease, transform .15s ease;
+}
+
+.shell.cl-light .cl-sheet-home-dashboard:hover:not(:disabled) {
+  background: #27272a;
+  transform: translateY(-1px);
+}
+
+.shell.cl-light .cl-sheet-home-dashboard:disabled { opacity: .65; cursor: wait; }
+
+.shell.cl-light .cl-sheet-home-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 320px));
+  gap: 18px;
+}
+
+.shell.cl-light .cl-sheet-home-card {
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: #fff;
+  color: #09090b;
+  text-decoration: none;
+  transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease;
+}
+
+.shell.cl-light .cl-sheet-home-card:hover {
+  transform: translateY(-3px);
+  border-color: #a1a1aa;
+  box-shadow: 0 16px 32px -24px rgba(9, 9, 11, .4);
+}
+
+.shell.cl-light .cl-sheet-home-thumb {
+  display: block;
+  width: 100%;
+  height: 260px;
+  object-fit: contain;
+  background: #f4f4f5;
+  border-bottom: 1px solid #e4e4e7;
+}
+
+.shell.cl-light .cl-sheet-home-loading {
+  background: linear-gradient(100deg, #f4f4f5 25%, #fafafa 40%, #f4f4f5 60%);
+  background-size: 200% 100%;
+  animation: cl-sheet-shimmer 1.3s ease-in-out infinite;
+}
+
+@keyframes cl-sheet-shimmer { to { background-position-x: -200%; } }
+
+.shell.cl-light .cl-sheet-home-card-info {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 6px 12px;
+  padding: 14px;
+}
+
+.shell.cl-light .cl-sheet-home-number {
+  justify-self: start;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #fce011;
+  color: #09090b;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.shell.cl-light .cl-sheet-home-card-info strong {
+  grid-column: 1 / -1;
+  overflow: hidden;
+  color: #09090b;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shell.cl-light .cl-sheet-home-type {
+  color: #71717a;
+  font-size: 12px;
+}
+
+.shell.cl-light .cl-sheet-home-card-action {
+  display: inline-flex;
+  gap: 5px;
+  color: #09090b;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.shell.cl-light .cl-sheet-home-state {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 600px;
+  padding: 22px 24px;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  background: #fff;
+  color: #52525b;
+  font-size: 13px;
+}
+
+.shell.cl-light .cl-sheet-home-state strong { color: #09090b; font-size: 16px; }
+
+@media (max-width: 640px) {
+  .shell.cl-light .cl-sheet-home { padding: 24px 16px 48px; }
+  .shell.cl-light .cl-sheet-home-header { align-items: flex-start; flex-direction: column; margin-bottom: 22px; }
+  .shell.cl-light .cl-sheet-home-grid { grid-template-columns: 1fr; }
+  .shell.cl-light .cl-sheet-home-thumb { height: 230px; }
+}
+
+/* Tabs */
+.shell.cl-light .tabs {
+  display: flex;
+  gap: 6px;
+  border-bottom: 1px solid var(--rule);
+  padding-bottom: 10px;
+  margin-bottom: 18px;
+  flex-wrap: wrap;
+}
+
+.shell.cl-light .tabs button {
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--graphite);
+  font-weight: 700;
+}
+
+.shell.cl-light .tabs button:hover {
+  background: #ffffff;
+  border-color: var(--rule);
+  color: var(--ink);
+}
+
+.shell.cl-light .tabs button.active {
+  background: #09090b;
+  color: #ffffff;
+  border-color: #09090b;
+}
+
+.shell.cl-light .tabs button.active .count {
+  background: #fce011;
+  color: #09090b;
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 11px;
+  margin-left: 6px;
+}
+
+/* Two-column Drawing Sets + Sheets workspace */
+.cl-drawings-layout {
+  display: grid;
+  grid-template-columns: 270px minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.cl-sets-panel {
+  background: #ffffff;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.cl-sets-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--rule);
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.cl-sets-add {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--rule);
+  background: #ffffff;
+  color: var(--ink);
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.cl-sets-add:hover {
+  background: #fce011;
+  border-color: #fce011;
+}
+
+.cl-sets-list {
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+  gap: 4px;
+}
+
+.cl-set-item {
+  width: 100%;
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  color: var(--ink);
+}
+
+.cl-set-item:hover {
+  background: #f8f9fb;
+}
+
+.cl-set-item.active {
+  background: #09090b;
+  color: #ffffff;
+}
+
+.cl-set-item.active small {
+  color: #d4d4d8;
+}
+
+.cl-set-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: #22c55e;
+}
+
+.cl-set-dot.busy {
+  background: #eab308;
+}
+
+.cl-set-dot.failed {
+  background: #ef4444;
+}
+
+.cl-set-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.cl-set-meta b {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cl-set-meta small {
+  display: block;
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.cl-set-count {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #f4f4f5;
+  color: #3f3f46;
+}
+
+.cl-set-item.active .cl-set-count {
+  background: #fce011;
+  color: #09090b;
+}
+
+.cl-sheets-main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.cl-ai-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid #bbf7d0;
+  background: #f0fdf4;
+  color: #166534;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.cl-ai-banner.busy {
+  border-color: #fde68a;
+  background: #fffbeb;
+  color: #854d0e;
+}
+
+.cl-view-toggle {
+  display: inline-flex;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: #ffffff;
+  overflow: hidden;
+}
+
+.cl-view-toggle button {
+  height: 36px;
+  padding: 0 11px;
+  border: 0;
+  background: transparent;
+  color: var(--graphite);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cl-view-toggle button.active {
+  background: #09090b;
+  color: #ffffff;
+}
+
+/* Crisp sheet cards */
+.shell.cl-light .pj-sheets {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 14px;
+}
+
+.shell.cl-light .sheet-card {
+  background: #ffffff;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  overflow: hidden;
+  color: var(--ink);
+  transition: border-color 0.15s, transform 0.15s, box-shadow 0.15s;
+}
+
+.shell.cl-light .sheet-card:hover {
+  border-color: #09090b;
+  transform: translateY(-2px);
+  box-shadow: 0 14px 28px -18px rgba(9, 9, 11, 0.25);
+}
+
+.shell.cl-light .thumb {
+  background: #ffffff;
+  border-bottom: 1px solid #f4f4f5;
+}
+
+.shell.cl-light .sheet-card .meta {
+  padding: 10px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shell.cl-light .cl-num-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: #09090b;
+  color: #fce011;
+  font-size: 11.5px;
+  font-weight: 800;
+}
+
+.shell.cl-light .cl-sheets-list-view {
+  background: #ffffff;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  overflow: hidden;
+}
+
+.shell.cl-light .cl-sheet-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-bottom: 1px solid #f4f4f5;
+  text-decoration: none;
+  color: var(--ink);
+}
+
+.shell.cl-light .cl-sheet-row:last-child {
+  border-bottom: 0;
+}
+
+.shell.cl-light .cl-sheet-row:hover {
+  background: #f8f9fb;
+}
+
+.shell.cl-light .panel,
+.shell.cl-light .empty,
+.shell.cl-light .search,
+.shell.cl-light .seg,
+.shell.cl-light .card {
+  background: #ffffff;
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  box-shadow: none;
+}
+
+.shell.cl-light .seg button.active {
+  background: #09090b !important;
+  color: #ffffff !important;
+}
+
+.shell.cl-light .empty .primary {
+  background: #09090b !important;
+  color: #ffffff !important;
+  border-bottom: 3px solid #fce011;
+}
+
+.shell.cl-light .pj-proj.over {
+  outline: 2px dashed #09090b;
+  outline-offset: -10px;
+  border-radius: 16px;
+}
+
+@media (max-width: 900px) {
+  .cl-drawings-layout {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,0 +1,191 @@
+/* Simple, high-contrast white/black/yellow login card with ContractorsList branding. */
+.cl-auth {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  background:
+    radial-gradient(680px 360px at 50% 0%, rgba(252, 224, 17, 0.12), transparent 65%),
+    #f8f9fb;
+  color: #09090b;
+}
+
+.cl-auth-wrap {
+  width: 100%;
+  max-width: 410px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+}
+
+.cl-auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-decoration: none;
+  color: #09090b;
+}
+
+.cl-auth-brand img {
+  width: 42px;
+  height: 42px;
+  object-fit: contain;
+  padding: 4px;
+  border-radius: 12px;
+  background: #ffffff;
+  border: 1px solid #e4e4e7;
+  box-shadow: 0 6px 18px -8px rgba(9, 9, 11, 0.18);
+}
+
+.cl-auth-brand-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.15;
+}
+
+.cl-auth-brand-text span {
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: #09090b;
+}
+
+.cl-auth-brand-text b {
+  font-weight: 800;
+}
+
+.cl-auth-brand-text small {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #71717a;
+  letter-spacing: 0.04em;
+  margin-top: 2px;
+}
+
+.cl-auth-card {
+  width: 100%;
+  background: #ffffff;
+  border: 1px solid #e4e4e7;
+  border-radius: 18px;
+  padding: 28px 26px;
+  box-shadow: 0 18px 42px -24px rgba(9, 9, 11, 0.18);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.cl-auth-head h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 800;
+  color: #09090b;
+  letter-spacing: -0.02em;
+}
+
+.cl-auth-head p {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: #52525b;
+  line-height: 1.45;
+}
+
+.cl-auth-card .field {
+  display: grid;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #18181b;
+}
+
+.cl-auth-card .field input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 1px solid #d4d4d8;
+  background: #ffffff;
+  color: #09090b;
+  font-size: 13.5px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.cl-auth-card .field input:focus {
+  outline: none;
+  border-color: #09090b;
+  box-shadow: 0 0 0 3px rgba(252, 224, 17, 0.45);
+}
+
+.cl-auth-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -4px;
+}
+
+.cl-auth-link {
+  color: #09090b;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: #fce011;
+  text-underline-offset: 3px;
+}
+
+.cl-auth-link:hover {
+  text-decoration-color: #09090b;
+}
+
+.cl-auth-submit {
+  width: 100%;
+  height: 42px;
+  border: 0;
+  border-radius: 10px;
+  background: #09090b;
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-bottom: 3px solid #fce011;
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+
+.cl-auth-submit:hover:not(:disabled) {
+  background: #18181b;
+  transform: translateY(-1px);
+}
+
+.cl-auth-submit:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.cl-auth-foot {
+  margin: 0;
+  text-align: center;
+  font-size: 13px;
+  color: #52525b;
+}
+
+.cl-auth-card .error {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.cl-auth-card .notice {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #bbf7d0;
+  background: #f0fdf4;
+  color: #166534;
+  font-size: 12.5px;
+  font-weight: 600;
+}

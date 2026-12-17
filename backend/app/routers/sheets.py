@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import cv2
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.auth import get_current_user, require_editor
@@ -83,6 +84,31 @@ def update_sheet(sheet_id: str, body: SheetPatch, db: Session = Depends(get_db),
         recalculate_quantities(db, s)
     db.commit()
     return s
+
+
+@router.post("/sheets/{sheet_id}/duplicate", response_model=SheetOut, status_code=201)
+def duplicate_sheet(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)):
+    """A copy of this drawing as a new plan of the project: the same PDF page, image, scale and wall height. The copy
+    starts with no measurements, walls or markups of its own, so the two plans can be taken off separately. Its number
+    gets " copy" so it is easy to tell apart; rename it like any other drawing."""
+    source = get_sheet(db, sheet_id, user)
+    require_processed(db, source)
+    last = db.query(func.max(Sheet.sort_order)).filter(Sheet.project_id == source.project_id).scalar() or 0
+    copy = Sheet(
+        project_id=source.project_id, file_id=source.file_id, page_index=source.page_index,
+        number=f"{source.number} copy"[:50], title=source.title,
+        image_path=source.image_path, thumb_path=source.thumb_path,
+        width=source.width, height=source.height, dpi=source.dpi,
+        scale_text=source.scale_text, pixels_per_foot=source.pixels_per_foot, scale_source=source.scale_source,
+        scale_verified=source.scale_verified, scale_verified_by=source.scale_verified_by,
+        scale_verified_at=source.scale_verified_at, scale_verification=source.scale_verification,
+        sort_order=last + 1, discipline=source.discipline, sheet_type=source.sheet_type,
+        wall_height_ft=source.wall_height_ft, wall_height_note=source.wall_height_note,
+    )
+    db.add(copy)
+    db.commit()
+    db.refresh(copy)
+    return copy
 
 
 @router.get("/sheets/{sheet_id}/image")

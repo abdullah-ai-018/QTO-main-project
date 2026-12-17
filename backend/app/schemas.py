@@ -297,6 +297,7 @@ class ItemPatch(BaseModel):
     classification_id: str | None = None
     points: list[Point] | None = Field(default=None, min_length=1, max_length=5000)
     holes: list[list[Point]] | None = Field(default=None, max_length=200)  # area cutouts; [] removes all
+    quantity_verified: bool | None = None
 
 
 class ItemOut(ORM):

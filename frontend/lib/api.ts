@@ -101,16 +101,23 @@ export function useAuthedImage(path: string | null, onError?: () => void): strin
   return url;
 }
 
-/** Opens the app as the open-access account (no login page). Returns true once the session is there. */
+/** Checks session (or open-access if configured); otherwise sends unauthenticated users to /login. */
 export function useRequireAuth(): boolean {
   const [ok, setOk] = useState(false);
   useEffect(() => {
     forgetOldToken();
-    // No login page: the app opens as the open-access account when the server has one (see /auth/open); otherwise the
-    // login page is shown as before.
     api("/auth/me")
       .then(() => setOk(true))
-      .catch(() => api("/auth/open", { method: "POST" }).then(() => setOk(true)).catch(() => setOk(false)));
+      .catch(() =>
+        api("/auth/open", { method: "POST" })
+          .then(() => setOk(true))
+          .catch(() => {
+            setOk(false);
+            if (!window.location.pathname.startsWith("/login")) {
+              window.location.replace("/login");
+            }
+          }),
+      );
   }, []);
   return ok;
 }

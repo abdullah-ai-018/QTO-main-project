@@ -101,6 +101,22 @@ def update_item(item_id: str, body: ItemPatch, db: Session = Depends(get_db),
         if it.quantity != old and it.kind != "count":
             changes.append(f"{old or 0:.1f} -> {it.quantity or 0:.1f}")
         _log(it, user, "; ".join(changes))
+        evidence = dict(it.evidence or {})
+        if evidence.get("quantity_review", {}).get("verified"):
+            now = _now()
+            evidence["quantity_review"] = {"verified": False, "by": user.email, "at": now}
+            evidence["history"] = list(evidence.get("history", [])) + [
+                {"at": now, "by": user.email, "action": "quantity verification cleared after measurement edit"}
+            ]
+            it.evidence = evidence
+    if body.quantity_verified is not None:
+        evidence = dict(it.evidence or {"source": "unknown"})
+        now = _now()
+        evidence["quantity_review"] = {"verified": body.quantity_verified, "by": user.email, "at": now}
+        evidence["history"] = list(evidence.get("history", [])) + [
+            {"at": now, "by": user.email, "action": "quantity verified" if body.quantity_verified else "quantity verification cleared"}
+        ]
+        it.evidence = evidence
     db.commit()
     return it
 

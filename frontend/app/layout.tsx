@@ -21,7 +21,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {/* The saved theme is applied before the first paint. */}
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOT }} />
       </head>
-      <body>
+      <body suppressHydrationWarning>
         <Splash />
         <GlassLight />
         {children}

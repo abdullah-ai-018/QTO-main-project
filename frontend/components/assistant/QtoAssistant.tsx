@@ -136,15 +136,15 @@ function Bubble({ m, last, busy, onPick, onOpen, onRetry }: {
 }
 
 /** Corner assistant for a project: closed until the estimator opens it, answers only from the project's saved PDF context. */
-export default function QtoAssistant() {
+export default function QtoAssistant({ embedded = false }: { embedded?: boolean } = {}) {
   const params = useParams<{ id?: string | string[]; sheetId?: string | string[] }>();
   const first = (v?: string | string[]) => (Array.isArray(v) ? v[0] : v);
   const projectId = first(params?.id);
   const sheetId = first(params?.sheetId);
   const router = useRouter();
 
-  const [open, setOpen] = useState(false);
-  const [shown, setShown] = useState(false); // The panel is built on the first open and then kept, so drafts and scroll survive.
+  const [open, setOpen] = useState(embedded);
+  const [shown, setShown] = useState(embedded); // Keep drafts and scroll when the panel is embedded in the inspector.
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   const [hydrated, setHydrated] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -363,10 +363,10 @@ export default function QtoAssistant() {
   const nearLimit = draft.length >= MAX_QUESTION_LENGTH * 0.8;
 
   return (
-    <div className="qa-root">
+    <div className={`qa-root${embedded ? " qa-embedded" : ""}`}>
       {shown && (
-        <section id="qto-assistant-panel" className="qa-panel" role="dialog" aria-label={ASSISTANT_NAME}
-          aria-modal="false" hidden={!open} onKeyDown={onKeyDown} style={pos ? panelPlace(pos) : undefined}>
+        <section id="qto-assistant-panel" className={`qa-panel${embedded ? " qa-embedded-panel" : ""}`} role="dialog" aria-label={ASSISTANT_NAME}
+          aria-modal="false" hidden={!open} onKeyDown={onKeyDown} style={!embedded && pos ? panelPlace(pos) : undefined}>
           <header className="qa-head">
             <Logo className="qa-head-logo" size={38} />
             <div className="qa-head-text">
@@ -377,9 +377,9 @@ export default function QtoAssistant() {
               onClick={clear} disabled={busy || messages.length === 0}>
               <Icon name="trash" size={16} />
             </button>
-            <button type="button" className="qa-icon-btn" aria-label="Close assistant" title="Close" onClick={close}>
+            {!embedded && <button type="button" className="qa-icon-btn" aria-label="Close assistant" title="Close" onClick={close}>
               <Icon name="close" size={16} />
-            </button>
+            </button>}
           </header>
 
           {!online && (
@@ -427,13 +427,13 @@ export default function QtoAssistant() {
         </section>
       )}
 
-      <button ref={launcherRef} type="button" className={`qa-launcher${open ? " is-open" : ""}`}
+      {!embedded && <button ref={launcherRef} type="button" className={`qa-launcher${open ? " is-open" : ""}`}
         aria-label={open ? "Close QTO Assistant" : "Open QTO Assistant"} aria-expanded={open}
         aria-controls="qto-assistant-panel" title={`${ASSISTANT_NAME} (drag to move)`} onClick={onLauncherClick}
         onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
         style={pos ? { left: pos.x, top: pos.y, right: "auto", bottom: "auto" } : undefined}>
         <Logo size={LAUNCHER} />
-      </button>
+      </button>}
     </div>
   );
 }

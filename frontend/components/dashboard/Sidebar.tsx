@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
+import { api } from "@/lib/api";
 import { dueText, STATUS } from "@/lib/format";
 import type { Project, User } from "@/lib/types";
 import DashIcon from "./Icons";
@@ -17,7 +18,6 @@ export const FILTERS = [
 
 interface Props {
   user: User | null;
-  /** The projects of the chosen filter and search, in order. null while they load. */
   projects: Project[] | null;
   counts: Record<string, number>;
   filter: string;
@@ -27,17 +27,12 @@ interface Props {
   processing: number;
   canCreate: boolean;
   onNew: () => void;
-  /** On a narrow screen the panel slides in over the page. */
   open: boolean;
   onClose: () => void;
 }
 
 const FOLDED_KEY = "cl-sidebar-folded";
 
-/**
- * The floating glass panel: the one place the projects are listed. Search and filters sit above the list; it folds into
- * a slim rail of folders and opens again.
- */
 export default function Sidebar(props: Props) {
   const { user, projects, counts, filter, onFilter, query, onQuery, processing, canCreate, onNew, open, onClose } = props;
   const [folded, setFolded] = useState(false);
@@ -65,32 +60,56 @@ export default function Sidebar(props: Props) {
 
   const name = user?.name || user?.email?.split("@")[0] || "";
 
+  async function logout() {
+    try {
+      await api("/auth/logout", { method: "POST" });
+    } catch {
+      /* clear and redirect anyway */
+    }
+    window.location.href = "/login";
+  }
+
   return (
     <>
       <div className={`dx-scrim ${open ? "on" : ""}`} onClick={onClose} aria-hidden="true" />
-      <aside className={`dx-side dx-glass ${folded ? "folded" : ""} ${open ? "open" : ""}`} aria-label="Projects">
-        <div className="dx-brand">
-          <img className="dx-mark" src="/assistant-logo-cl.png" alt="Contractors List" />
-          <span className="dx-label dx-brandname">CONTRACTORS<b>LIST</b><small>AI-vetted construction O.S</small></span>
-          <button type="button" className="dx-fold" onClick={() => fold(!folded)}
-            aria-label={folded ? "Open the panel" : "Fold the panel"} aria-expanded={!folded}>
-            <DashIcon name="chevron" size={14} />
-          </button>
+      <aside className={`dx-side-compact ${folded ? "folded" : ""} ${open ? "open" : ""}`} aria-label="Projects">
+        <div className="dx-side-top">
+          <img className="dx-compact-logo" src="/assistant-logo-cl.png" alt="Contractors List" />
+          
+          <nav className="dx-compact-nav">
+            <button type="button" className="dx-nav-item" title="Home">
+              <DashIcon name="home" size={20} />
+            </button>
+            <button type="button" className="dx-nav-item active" title="Projects">
+              <DashIcon name="projects" size={20} />
+            </button>
+            <button type="button" className="dx-nav-item" title="Search" onClick={() => search.current?.focus()}>
+              <DashIcon name="search" size={20} />
+            </button>
+          </nav>
+
+          {canCreate && (
+            <button type="button" className="dx-compact-add" onClick={() => { onNew(); onClose(); }} title="New project">
+              <DashIcon name="plus" size={20} />
+            </button>
+          )}
         </div>
 
-        <label className="dx-search" title="Search projects (Ctrl K)" onClick={() => folded && fold(false)}>
-          <DashIcon name="search" size={15} />
-          <input ref={search} className="dx-label" value={query} placeholder="Search name, client, address"
-            aria-label="Search projects" onChange={(e) => onQuery(e.target.value)} />
-          <kbd className="dx-label">Ctrl K</kbd>
-        </label>
+        <div className="dx-side-bottom">
+          {user && (
+            <button type="button" className="dx-compact-avatar" onClick={logout} title={`${name}\nClick to logout`}>
+              {name.substring(0, 2).toUpperCase()}
+            </button>
+          )}
+        </div>
+      </aside>
 
-        {canCreate && (
-          <button type="button" className="dx-new" onClick={() => { onNew(); onClose(); }} title="New project">
-            <DashIcon name="plus" size={16} /><span className="dx-label">New project</span>
-          </button>
-        )}
-
+      {/* Hidden search input for Ctrl+K */}
+      <input ref={search} type="text" value={query} onChange={(e) => onQuery(e.target.value)} 
+        placeholder="Search projects" aria-label="Search projects" style={{ position: 'absolute', left: '-9999px' }} />
+      
+      {/* Old sidebar kept hidden for filter logic */}
+      <div style={{ display: 'none' }}>
         <div className="dx-chips" role="group" aria-label="Filter">
           {FILTERS.map((f) => (
             <button key={f.id} type="button" className={filter === f.id ? "on" : ""} aria-pressed={filter === f.id}
@@ -119,7 +138,7 @@ export default function Sidebar(props: Props) {
               </Link>
             );
           })}
-          {projects?.length === 0 && <p className="dx-none dx-label">No projects match.</p>}
+          {projects?.length === 0 && <p className="dx-none dx-label">No projects yet.</p>}
         </nav>
 
         <div className="dx-sync dx-label">
@@ -130,8 +149,17 @@ export default function Sidebar(props: Props) {
         <div className="dx-user">
           <span className="dx-avatar">{(name || "?").slice(0, 1).toUpperCase()}</span>
           <span className="dx-label dx-who"><b>{name}</b><small>{user?.email}</small></span>
+          {user && (
+            <button type="button" className="dx-out dx-label" onClick={logout} title="Log out" aria-label="Log out">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                <polyline points="16 17 21 12 16 7" />
+                <line x1="21" y1="12" x2="9" y2="12" />
+              </svg>
+            </button>
+          )}
         </div>
-      </aside>
+      </div>
     </>
   );
 }

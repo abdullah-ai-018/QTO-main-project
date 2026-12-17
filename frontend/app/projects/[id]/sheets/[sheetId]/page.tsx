@@ -6,6 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MarkupKind, Tool, WallOverlay } from "@/components/viewer/Viewer";
 import Icon from "@/components/layout/Icon";
+import QtoAssistant from "@/components/assistant/QtoAssistant";
 import ThemeToggle, { flipTheme, useTheme } from "@/components/layout/ThemeToggle";
 import PlanLoading from "@/components/viewer/PlanLoading";
 import ContextMenu, { type MenuEntry } from "@/components/viewer/ContextMenu";
@@ -14,6 +15,7 @@ import { MenuBar, QuickTools, type RibbonAction, type RibbonTab } from "@/compon
 import PlanGallery from "@/components/viewer/PlanGallery";
 import TakeoffTree from "@/components/viewer/TakeoffTree";
 import QuantityDrawer from "@/components/viewer/QuantityDrawer";
+import QuantityCharts from "@/components/viewer/QuantityCharts";
 import ValuePrompt from "@/components/viewer/ValuePrompt";
 import SheetTabs, { addTab, readTabs, writeTabs, type OpenTab } from "@/components/viewer/SheetTabs";
 import HeightPanel from "@/components/viewer/HeightPanel";
@@ -30,6 +32,7 @@ import { usePopup } from "@/lib/popup";
 import type { Classification, Kind, Point, Sheet, SheetMarkup, TakeoffItem, WallBuildReply, WallPart, WallReviewAction, WallRunReply, SheetSummary, WallTakeoff, WallWorkflow, WorkflowWall } from "@/lib/types";
 import "@/components/viewer/viewer-night.css";
 import "@/components/viewer/viewer-studio.css";
+import "@/components/viewer/qto-workbench.css";
 
 const Viewer = dynamic(() => import("@/components/viewer/Viewer"), {
   ssr: false,
@@ -144,6 +147,9 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const [floors, setFloors] = useState<SheetSummary[] | null>(null);
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [folders, setFolders] = useState<Record<string, boolean>>({});
+  const [leftTab, setLeftTab] = useState<"pages" | "layers" | "elements">("layers");
+  const [rightTab, setRightTab] = useState<"ai" | "properties" | "insights">("ai");
+  const [elementSearch, setElementSearch] = useState("");
   const [listOpen, setListOpen] = useState(false);
   const viewKey = `cl-view:${projectId}`;
   const viewLoaded = useRef(false);
@@ -211,7 +217,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     const back = await Promise.all(ids.map((id) => api<TakeoffItem>(`/items/${id}/restore`, { method: "POST" })));
     setItems((xs) => byOrder([...xs.filter((x) => !ids.includes(x.id)), ...back]));
   };
-  const patchItem = async (id: string, body: Partial<Snapshot>) => {
+  const patchItem = async (id: string, body: Partial<Snapshot> & { quantity_verified?: boolean }) => {
     const it = await api<TakeoffItem>(`/items/${id}`, { method: "PATCH", body });
     setItems((xs) => xs.map((x) => (x.id === id ? it : x)));
     return it;
@@ -289,6 +295,21 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     } catch (e) {
       setError((e as Error).message);
       setItems((xs) => xs.map((x) => (x.id === id ? before : x)));
+    }
+  }
+
+  async function verifyQuantity(id: string, verified: boolean) {
+    const before = items.find((item) => item.id === id);
+    if (!before || before.quantity === null) return;
+    setItems((all) => all.map((item) => item.id === id ? {
+      ...item,
+      evidence: { ...(item.evidence || { source: "manual" }), quantity_review: { verified, by: "You", at: new Date().toISOString() } },
+    } : item));
+    try {
+      await patchItem(id, { quantity_verified: verified });
+    } catch (e) {
+      setItems((all) => all.map((item) => item.id === id ? before : item));
+      setError((e as Error).message);
     }
   }
 
@@ -1241,10 +1262,15 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       <div className="viewer-toolbar" role="toolbar" aria-label="Menus">
         <Link href={`/projects/${projectId}`} className="vt-brand" title="Back to the project" aria-label="Back to the project">
           <img className="brand-mark" src="/assistant-logo-cl.png" alt="" />
-          <span className="brand-name">CONTRACTORS<b>LIST</b><small>AI-vetted construction O.S</small></span>
+          <span className="brand-name">CONTRACTORS<b>LIST PRO</b><small>AI CONSTRUCTION TAKEOFF</small></span>
         </Link>
         <MenuBar tabs={menus} />
-        <QuickTools actions={quickTools} />
+        <nav className="qto-primary-nav" aria-label="Takeoff workspaces">
+          <button type="button" className="active" onClick={() => setRightTab("ai")}>Takeoff</button>
+          <button type="button" onClick={() => setListOpen(true)}>Quantities</button>
+          <button type="button" onClick={() => void download(`/projects/${projectId}/export.xlsx`, "bill-of-quantities.xlsx")}>BOQ</button>
+          <button type="button" onClick={() => setRightTab("insights")}>Reports</button>
+        </nav>
         <form className="vt-search" role="search" onSubmit={(e) => { e.preventDefault(); findPlan(query); }}>
           <Icon name="search" size={15} />
           <input type="search" aria-label="Search plans" placeholder="Search plans" value={query}
@@ -1260,6 +1286,28 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       </div>
 
       <SheetTabs projectId={projectId} activeId={sheetId} tabs={tabs} onClose={closeTab} />
+      <div className="workbench-ribbon" role="toolbar" aria-label="PlanSwift takeoff tools">
+        <div className="ribbon-tool-group" role="group" aria-label="Draw and edit">
+          {ALL_TOOLS.filter((t) => ["select", "pan", "linear", "rect", "area", "fill", "count", "cutout"].includes(t.id)).map((t) => (
+            <button type="button" key={t.id} className={`ribbon-tool ${tool === t.id ? "on" : ""}`} disabled={locked && t.id === "calibrate"}
+              aria-pressed={tool === t.id} title={`${t.hint} · ${t.key.toUpperCase()}`} onClick={() => chooseTool(t.id)}>
+              <Icon name={t.icon} size={15} /><span>{t.id === "linear" ? "Line / Wall" : t.id === "rect" ? "Rectangle" : t.id === "area" ? "Area" : t.label}</span>
+            </button>
+          ))}
+          <button type="button" className={`ribbon-tool ${["pen", "highlight", "note"].includes(tool) ? "on" : ""}`} title="Draw an annotation" onClick={() => chooseTool("pen")}>
+            <Icon name="pen" size={15} /><span>Annotate</span>
+          </button>
+        </div>
+        <QuickTools actions={quickTools} />
+        <div className="ribbon-ai-group" role="group" aria-label="AI takeoff actions">
+          <button type="button" disabled={locked || finding} onClick={() => void findRooms()} title="Detect rooms on this sheet and review them before adding">
+            <Icon name="ai" size={15} /><span>{finding ? "Finding…" : "Find rooms"}</span>
+          </button>
+          <button type="button" disabled={busy || processing || locked || !sheet?.scale_verified} onClick={() => void runWallAction(`${workflowPath}/rescan`)} title="Run wall tag detection again">
+            <Icon name="walls" size={15} /><span>{busy ? "Scanning…" : "Scan tags"}</span>
+          </button>
+        </div>
+      </div>
 
       <input ref={imageInput} type="file" accept="image/*" hidden aria-hidden tabIndex={-1}
         onChange={(e) => { const f = e.target.files?.[0]; if (f) placePicture(f); e.target.value = ""; }} />
@@ -1531,33 +1579,134 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
           </div>
         )}
 
+        <nav className="qto-app-rail" aria-label="Project navigation">
+          <button type="button" onClick={() => router.push(`/projects/${projectId}`)} title="Project overview" aria-label="Project overview"><Icon name="back" size={17} /></button>
+          <button type="button" className={leftTab === "pages" ? "on" : ""} onClick={() => setLeftTab("pages")} title="Pages" aria-label="Pages"><Icon name="sheets" size={17} /></button>
+          <button type="button" className={leftTab === "layers" ? "on" : ""} onClick={() => setLeftTab("layers")} title="Layers" aria-label="Layers"><Icon name="layers" size={17} /></button>
+          <button type="button" className={leftTab === "elements" ? "on" : ""} onClick={() => setLeftTab("elements")} title="Elements" aria-label="Elements"><Icon name="list" size={17} /></button>
+          <button type="button" onClick={() => setListOpen(true)} title="Quantity grid" aria-label="Quantity grid"><Icon name="calc" size={17} /></button>
+        </nav>
+
+        <aside className="workspace-left" aria-label="Plan pages and layers">
+          <div className="workspace-left-heading"><b>{leftTab === "pages" ? "Pages" : leftTab === "layers" ? "Layers" : "Elements"}</b>
+            <span>{leftTab === "pages" ? `${sheets.length} sheets` : leftTab === "layers" ? `${classes.length} types` : `${items.length} items`}</span>
+          </div>
+          <div className="workspace-panel-tabs" role="tablist" aria-label="Project browser">
+            {([ ["pages", "Pages"], ["layers", "Layers"], ["elements", "Elements"] ] as const).map(([id, label]) => (
+              <button type="button" role="tab" aria-selected={leftTab === id} className={leftTab === id ? "on" : ""} key={id} onClick={() => setLeftTab(id)}>{label}</button>
+            ))}
+          </div>
+          <div className="workspace-left-body">
+            {leftTab === "pages" && <div className="workspace-pages" role="list" aria-label="Plan pages">
+              {sheets.map((page, pageIndex) => {
+                const pageRows = floors?.find((floor) => floor.sheet_id === page.id)?.rows || [];
+                const count = pageRows.reduce((sum, row) => sum + row.item_count, 0);
+                return <button type="button" role="listitem" key={page.id} className={`workspace-page-row ${page.id === sheetId ? "on" : ""}`} onClick={() => openPlan(page.id)}>
+                  <span className="workspace-page-icon"><Icon name="page" size={16} /></span>
+                  <span className="workspace-page-copy"><b>{page.number || `Page ${pageIndex + 1}`}</b><small>{page.title || page.sheet_type || "Plan sheet"}</small></span>
+                  <em>{count}</em>
+                </button>;
+              })}
+              <button type="button" className="workspace-add-page" onClick={() => setGalleryOpen(true)}><Icon name="plus" size={14} /> Browse all pages</button>
+            </div>}
+            {leftTab === "layers" && <SplitHeightsContext.Provider value={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildFor(null); setBuildClosed(id); setHeightsFor(id); }}>
+            <TakeoffTree sheets={sheets} floors={floors} classes={classes} currentId={sheetId} takeoff={takeoff} items={items}
+              scaleVerified={sheet?.scale_verified && !!sheet.pixels_per_foot || false} hidden={hidden} onShow={showTypes}
+              onColor={(id, color) => void setTypeColor(id, color)} onDraw={drawMore} onTraceTag={traceTag}
+              onRescan={() => void runWallAction(`${workflowPath}/rescan`)} rescanning={busy || processing} onOpenPlan={openPlan}
+              open={folders} onToggle={(key, value) => setFolders((f) => ({ ...f, [key]: value }))}
+              selectedId={selectedId} onRemoveRun={(id) => void deleteItem(id)}
+              onSelectRun={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildClosed(null); setQuietId(null); }}
+              onShowMaterials={(id) => { setTool("select"); setSelectedId(id); setBuildFor(null); setBuildClosed(id); setShowFor(id); }} />
+            </SplitHeightsContext.Provider>}
+            {leftTab === "elements" && <div className="workspace-elements">
+              <label className="element-search"><Icon name="search" size={14} /><input value={elementSearch} onChange={(e) => setElementSearch(e.target.value)} placeholder="Filter takeoffs" aria-label="Filter takeoffs" /></label>
+              {items.filter((item) => {
+                const condition = classes.find((c) => c.id === item.classification_id);
+                return `${condition?.tag || ""} ${condition?.name || ""} ${item.kind}`.toLowerCase().includes(elementSearch.toLowerCase());
+              }).map((item, itemIndex) => {
+                const condition = classes.find((c) => c.id === item.classification_id);
+                return <button key={item.id} type="button" className={`workspace-element-row ${selectedId === item.id ? "on" : ""}`} onClick={() => { setSelectedId(item.id); setTool("select"); setRightTab("properties"); }}>
+                  <i style={{ background: condition?.color || "#64748b" }} />
+                  <span><b>{condition?.tag || condition?.name || `${item.kind} takeoff`}</b><small>{formatQty(item.kind, item.quantity)}</small></span>
+                  <em>{itemIndex + 1}</em>
+                </button>;
+              })}
+              {!items.length && <p className="workspace-empty">Draw an item on the sheet to see it here.</p>}
+            </div>}
+          </div>
+        </aside>
+
         <button type="button" className={`side-arrow ${showSide ? "open" : ""}`} onClick={() => setShowSide((v) => !v)} aria-expanded={showSide}
           title={showSide ? "Close the takeoff panel (P)" : "Open the takeoff panel (P)"} aria-label={showSide ? "Close the takeoff panel" : "Open the takeoff panel"}><i aria-hidden="true" /></button>
-        <aside className={`side ${showSide ? "" : "shut"}`} aria-label="Takeoff" aria-hidden={!showSide}>
-          <div className="side-head"><span>Takeoff</span></div>
+        <aside className={`side qto-inspector ${showSide ? "" : "shut"}`} aria-label="Takeoff workspace" aria-hidden={!showSide}>
+          <div className="inspector-tabs" role="tablist" aria-label="Takeoff workspace">
+            {([ ["ai", "AI Takeoff"], ["properties", "Properties"], ["insights", "Insights"] ] as const).map(([id, label]) => (
+              <button type="button" key={id} role="tab" aria-selected={rightTab === id} className={rightTab === id ? "on" : ""} onClick={() => setRightTab(id)}>{label}</button>
+            ))}
+          </div>
           <div className="side-body">
-            {workflowLoadError && (
-              <div className="wall-review-callout wall-review-error" role="alert">
-                <span>{workflowLoadError}</span>
-                {!processing && <button className="small" onClick={fetchWorkflow}>Reload</button>}
-              </div>
-            )}
-            {sheet && (
-              <SplitHeightsContext.Provider value={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildFor(null); setBuildClosed(id); setHeightsFor(id); }}>
-              <HeightPanel sheet={sheet} locked={locked} onVerifyScale={() => updateScale()}
+            {rightTab === "ai" && <div className="ai-takeoff-panel">
+              {workflowLoadError && <div className="wall-review-callout wall-review-error" role="alert"><span>{workflowLoadError}</span>{!processing && <button className="small" onClick={fetchWorkflow}>Reload</button>}</div>}
+              {sheet && <HeightPanel sheet={sheet} locked={locked} onVerifyScale={() => updateScale()}
                 onPresetScale={(p) => void updateScale({ pixels_per_foot: sheet.dpi * p.inchesPerFoot, scale_text: p.label, scale_source: "preset" })}
-                onDrawScale={() => chooseTool("calibrate")}>
-                <TakeoffTree sheets={sheets} floors={floors} classes={classes} currentId={sheetId} takeoff={takeoff} items={items}
-                  scaleVerified={sheet.scale_verified && !!sheet.pixels_per_foot} hidden={hidden} onShow={showTypes}
-                  onColor={(id, color) => void setTypeColor(id, color)} onDraw={drawMore} onTraceTag={traceTag}
-                  onRescan={() => void runWallAction(`${workflowPath}/rescan`)} rescanning={busy || processing} onOpenPlan={openPlan}
-                  open={folders} onToggle={(key, value) => setFolders((f) => ({ ...f, [key]: value }))}
-                  selectedId={selectedId} onRemoveRun={(id) => void deleteItem(id)}
-                  onSelectRun={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildClosed(null); setQuietId(null); }}
-                  onShowMaterials={(id) => { setTool("select"); setSelectedId(id); setBuildFor(null); setBuildClosed(id); setShowFor(id); }} />
-              </HeightPanel>
-              </SplitHeightsContext.Provider>
-            )}
+                onDrawScale={() => chooseTool("calibrate")} />}
+              <section className="auto-measure-card" aria-label="AI and takeoff tools">
+                <div className="auto-measure-heading"><div><span className="ai-spark">✦</span><b>Auto Measure</b><small>AI-assisted tools</small></div><span className={`ai-status ${workflow?.status === "running" || workflow?.status === "queued" ? "running" : ""}`}>
+                  {workflow?.status === "running" || workflow?.status === "queued" ? "Working" : workflow?.status === "done" ? "Ready" : "AI"}
+                </span></div>
+                <p>Run a detection, review its suggestions, then add the results to your takeoff.</p>
+                <div className="ai-tool-grid">
+                  <button type="button" disabled={locked || finding} onClick={() => void findRooms()}><Icon name="rooms" size={15} /><span>Rooms &amp; Areas</span><small>{finding ? "Detecting…" : "AI detect rooms"}</small></button>
+                  <button type="button" disabled={locked || busy || processing || !sheet?.scale_verified} onClick={() => void runWallAction(`${workflowPath}/rescan`)}><Icon name="walls" size={15} /><span>Wall tags</span><small>{busy ? "Scanning…" : "Find and review tags"}</small></button>
+                  <button type="button" disabled={locked} onClick={() => chooseTool("count")}><Icon name="count" size={15} /><span>Symbol count</span><small>Count on the plan</small></button>
+                </div>
+              </section>
+              <section className="ai-review-card">
+                <div><b>Review queue</b><span>{workflow?.walls.filter((wall) => wall.review_status === "pending").length || 0} wall suggestions</span></div>
+                <div><b>Quantity checks</b><span>{items.filter((item) => item.quantity !== null && item.evidence?.quantity_review?.verified).length} / {items.filter((item) => item.quantity !== null).length} verified</span></div>
+                <button type="button" onClick={() => setRightTab("insights")}>Open takeoff insights <Icon name="next" size={13} /></button>
+              </section>
+              <div className="embedded-assistant-heading"><span className="ai-spark">✦</span><div><b>AI Assistant</b><small>Ask about this plan and its quantities</small></div></div>
+              <QtoAssistant embedded />
+            </div>}
+
+            {rightTab === "properties" && <div className="properties-panel">
+              {sel ? (() => {
+                const condition = classes.find((entry) => entry.id === sel.classification_id);
+                const verified = !!sel.evidence?.quantity_review?.verified;
+                return <>
+                  <div className="properties-selection"><span className="property-swatch" style={{ background: condition?.color || "#64748b" }} />
+                    <div><small>SELECTED TAKEOFF</small><b>{condition?.tag || condition?.name || "Measured item"}</b></div>
+                    <button type="button" className="property-delete" disabled={locked} onClick={() => void deleteItem(sel.id)} title="Delete selected item"><Icon name="trash" size={15} /></button>
+                  </div>
+                  <label className="property-field">Condition / layer
+                    <select value={sel.classification_id} disabled={locked} onChange={(e) => void updateItem(sel.id, { classification_id: e.target.value })}>
+                      {classes.filter((entry) => entry.kind === sel.kind).map((entry) => <option key={entry.id} value={entry.id}>{entry.tag ? `${entry.tag} · ` : ""}{entry.name}</option>)}
+                    </select>
+                  </label>
+                  <div className="property-metrics"><div><small>Measurement</small><b>{formatQty(sel.kind, sel.quantity)}</b></div>
+                    <div><small>Geometry points</small><b>{sel.points.length}</b></div><div><small>Sheet</small><b>{sheet?.number || `Page ${idx + 1}`}</b></div>
+                  </div>
+                  <div className={`property-verify ${verified ? "done" : ""}`}><div><b>{verified ? "Quantity verified" : "Verify quantity"}</b><small>{verified ? "Edit the shape to clear this check." : "Confirm this measurement before including it in your estimate."}</small></div>
+                    <button type="button" disabled={locked || sel.quantity === null} onClick={() => void verifyQuantity(sel.id, !verified)}>{verified ? "✓ Verified" : "Verify"}</button></div>
+                  <div className="property-help"><Icon name="select" size={15} /><span>Reshape this takeoff directly on the plan. Drag its handles to edit the measured geometry.</span></div>
+                </>;
+              })() : <div className="property-empty"><Icon name="select" size={24} /><b>Select a takeoff on the plan</b><span>Its condition, measured quantity, and verification controls will appear here.</span></div>}
+            </div>}
+
+            {rightTab === "insights" && <div className="insights-workspace">
+              <QuantityCharts floors={floors} currentId={sheetId} />
+              <section className="qa-review-list"><header><b>Quantity verification</b><span>{items.filter((item) => item.quantity !== null && item.evidence?.quantity_review?.verified).length} verified</span></header>
+                {items.length ? items.filter((item) => item.quantity !== null).map((item) => {
+                  const condition = classes.find((entry) => entry.id === item.classification_id);
+                  const verified = !!item.evidence?.quantity_review?.verified;
+                  return <div className="qa-review-row" key={item.id}><button type="button" onClick={() => { setSelectedId(item.id); setTool("select"); setRightTab("properties"); }}><i style={{ background: condition?.color || "#64748b" }} />
+                    <span><b>{condition?.tag || condition?.name || "Takeoff"}</b><small>{formatQty(item.kind, item.quantity)}</small></span></button>
+                    <button type="button" className={verified ? "verified" : ""} disabled={locked} onClick={() => void verifyQuantity(item.id, !verified)}>{verified ? "✓" : "Verify"}</button></div>;
+                }) : <p className="workspace-empty">Measured takeoffs will appear here for review.</p>}
+              </section>
+            </div>}
           </div>
         </aside>
       </div>

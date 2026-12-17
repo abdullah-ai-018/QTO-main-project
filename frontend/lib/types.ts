@@ -210,6 +210,7 @@ export interface Evidence {
     trace?: WallTrace[] };
   note?: string;
   room_name?: string;
+  quantity_review?: { verified: boolean; by: string; at: string };
   /** On the second face of a double-traced wall: the id of its first trace. */
   twin_of?: string;
   history?: { at: string; by: string; action: string }[];
