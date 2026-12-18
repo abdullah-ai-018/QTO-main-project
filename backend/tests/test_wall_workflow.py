@@ -25,7 +25,7 @@ from app import worker
 from app.core import db as db_module
 from app.core.auth import get_current_user
 from app.core.db import Base, get_db
-from app.models import AiRun, Organization, PlanFile, Project, Sheet, User, WallInstance
+from app.models import AiRun, Organization, PlanFile, Project, Sheet, User, WallInstance, WallPage
 from app.routers import ai, files, sheets, walls
 from app.services import ai as ai_package
 from app.services.ai import ai_tasks, llm, tag_locator, wall_pipeline_providers as providers, wall_workflow
@@ -139,7 +139,7 @@ def test_uploaded_pdf_workflow_resumes_and_preserves_detection_and_review(monkey
         done_catalog = client.post(f"/files/{file_id}/wall-workflow").json()
         assert done_catalog["status"] == "done"
         # The catalog job also marks the tags on every floor plan while the PDF is processed (one Jev call per plan).
-        assert events[-3:] == [("extract", 1), ("identify", (700, 500)), ("identify", (700, 500))]
+        assert events[-2:] == [("extract", 1), ("identify", (700, 500))]
         schedule, floor, second_floor = done_catalog["pages"]
         assert [row["kind"] for row in done_catalog["pages"]] == ["wall_schedule", "floor_plan", "floor_plan"]
         type_a, type_b = done_catalog["wall_types"]
@@ -155,6 +155,13 @@ def test_uploaded_pdf_workflow_resumes_and_preserves_detection_and_review(monkey
         assert automatic["scale_verification"]["method"] == "automatic"
         assert automatic["scale_verification"]["evidence"].startswith("1/8")
         assert automatic["scale_verified_by"] is None
+        # Run Takeoff can recheck a scaled page whose earlier classification missed the floor-plan type.
+        with session() as db:
+            page = db.get(WallPage, sheet_id)
+            page.classification = {"kind": "other", "reason": "Earlier classification", "evidence": {}}
+            db.commit()
+        rechecked = client.post(workflow_url + "/rescan").json()
+        assert rechecked["page_kind"] == "floor_plan"
         failed_annotation = client.post(workflow_url).json()
         assert failed_annotation["status"] == "failed" and failed_annotation["stage"] == "gemini_annotation"
         assert failed_annotation["scale_verification"]["method"] == "automatic"
@@ -169,7 +176,7 @@ def test_uploaded_pdf_workflow_resumes_and_preserves_detection_and_review(monkey
         assert wall["detection_box"] == [70, 117, 310, 145]
         assert len(wall["annotation"]["boundaries"]) == 2
         assert wall["verification"]["status"] == "needs_review" and wall["review_status"] == "pending"
-        assert [value for name, value in events if name == "identify"] == [(700, 500)] * 2  # marked once per plan, not again
+        assert [value for name, value in events if name == "identify"] == [(700, 500)]  # the unscaled plan is waiting
         assert client.get(workflow_url).json()["walls"] == complete["walls"]
 
         review_url = f"{sheet_url}/walls/{stable_wall_id}/review"
@@ -190,18 +197,19 @@ def test_uploaded_pdf_workflow_resumes_and_preserves_detection_and_review(monkey
         rescanned = client.post(workflow_url + "/rescan").json()
         assert rescanned["status"] == "done"
         assert rescanned["walls"] == [kept]
-        assert sum(name == "identify" for name, _ in events) == 3  # the two catalog marks plus this explicit rescan
+        assert sum(name == "identify" for name, _ in events) == 2  # the catalog mark plus this explicit rescan
         assert sum(name == "annotate" for name, _ in events) == 2
 
         other = f"/sheets/{second_floor['sheet_id']}"
         assert not client.get(other + "/wall-workflow").json()["scale_verified"]
-        # Its tags were marked with the PDF and it has no sheet run yet: a rescan is not refused for that, only the scale.
+        # Its tags were not marked by the PDF because its scale is unresolved.
         early = client.post(other + "/wall-workflow/rescan")
         assert early.status_code == 409 and "scale" in early.json()["detail"]
         paused = client.post(other + "/wall-workflow").json()
         assert paused["status"] == "waiting_scale"
         assert paused["stage"] == "scale_verification" and not paused["red_ready"] and paused["walls"] == []
         assert paused["scale_verification"]["method"] == "unresolved"
+        assert sum(name == "identify" for name, _ in events) == 2
         client.patch(other, json={"pixels_per_foot": 10, "scale_source": "calibrated"})
         second_wall = client.post(other + "/wall-workflow").json()["walls"][0]
         assert second_wall["id"] != stable_wall_id and second_wall["color"] == kept["wall_type"]["color"]
@@ -211,6 +219,42 @@ def test_uploaded_pdf_workflow_resumes_and_preserves_detection_and_review(monkey
         assert client.post(review_url, json={"action": "remove"}).status_code == 409
         assert client.post(f"{sheet_url}/detect-doors", json={}).status_code == 404
         assert client.post("/projects/project/ai/sheet-info", json={}).status_code == 404
+        from app.services.ai import qto_assistant
+        from app.services.context import indexing
+        refreshed = []
+        monkeypatch.setattr(indexing, "index_saved_pdf",
+                            lambda file_id, **options: refreshed.append(options["page_ids"]) or True)
+        rechecks = []
+
+        def recheck(*args):
+            rechecks.append(True)
+            if len(rechecks) == 1:
+                from celery.exceptions import SoftTimeLimitExceeded
+                raise SoftTimeLimitExceeded()
+            return ([
+                {"tag": "C3", "description": "MOISTURE RESISTANT GWB ON METAL STUDS", "material": "GWB",
+                 "requires_review": True, "evidence": {"text": "MOISTURE RESISTANT GWB ON METAL STUDS"}}
+            ], {"model": "gemini-test", "calls": 1})
+
+        monkeypatch.setattr(providers, "recheck_wall_types", recheck)
+        with session() as db:
+            reply = qto_assistant._document_rescan(db, "project", user, "Rescan page 1", sheet_id)
+            assert "rescan requested" in reply["answer"]
+        assert refreshed == [[schedule["sheet_id"]]]
+        with session() as db:
+            pending = db.query(AiRun).filter_by(kind=wall_workflow.CATALOG, status="queued").one()
+            assert pending.result["rescan_classified"] == [schedule["sheet_id"]]
+            assert {entry["tag"] for entry in db.get(WallPage, schedule["sheet_id"]).wall_types} == {"A2", "B2"}
+            pending_id = pending.id
+        # A timeout during extraction must retry that stage, without reclassifying or losing earlier definitions.
+        classifications = events.count(("classify", 1))
+        ai_tasks.run_ai_job(pending_id)
+        assert len(rechecks) == 2 and events.count(("classify", 1)) == classifications
+        assert refreshed == [[schedule["sheet_id"]]]
+        recovered = client.get(project_url).json()["files"][0]
+        assert {entry["tag"] for entry in recovered["wall_types"]} == {"A2", "B2", "C3"}
+        with session() as db:
+            assert db.get(WallInstance, stable_wall_id).review_status == "kept"
 
 
 # --- vector geometry annotation -------------------------------------------------------------------------------------

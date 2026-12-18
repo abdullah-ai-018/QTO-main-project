@@ -1,5 +1,4 @@
-"""The wall tag search is part of processing: every floor plan is searched whether or not its scale is verified, the
-marks show the moment the scale is, and a failed or stuck search is reported without locking the plans. Stubbed models."""
+"""Unscaled plans wait for Run Takeoff; a failed or stuck wall search is reported without locking the plans."""
 
 from datetime import timedelta
 
@@ -91,6 +90,12 @@ def _run(env, run_id="run", file_id="pdf"):
     ai_tasks.run_ai_job(run_id)
 
 
+def _verify_plan_scales(env, file_id="pdf"):
+    with env[0].begin() as db:
+        for sheet, page in wall_workflow._floor_plans(wall_workflow._sheet_rows(db, project_id="project", file_id=file_id).all()):
+            sheet.pixels_per_foot, sheet.scale_verified, sheet.scale_source = 10, True, "calibrated"
+
+
 def _gate(db, file_id="pdf"):
     state = pp.processing_state(db, db.get(PlanFile, file_id))
     return state, next(step for step in state["steps"] if step["key"] == "wall_tags")
@@ -98,29 +103,29 @@ def _gate(db, file_id="pdf"):
 
 @pytest.mark.parametrize("patch", [{"pixels_per_foot": 9, "scale_source": "calibrated"},
                                    {"pixels_per_foot": 12, "scale_source": "preset"}])
-def test_unverified_plans_are_searched_and_marks_show_at_once_after_the_scale_is_set(env, patch):
+def test_unscaled_plans_wait_for_run_takeoff_and_are_not_marked(env, patch):
     session, _, _, calls, _ = env
     _pdf(env)
     _run(env)
-    assert sorted(calls) == [101, 102]
+    assert calls == []
     with session() as db:
         state, step = _gate(db)
-        assert state["processing_done"] and step["state"] == "done" and "2 floor plans" in step["message"]
+        assert state["processing_done"] and step["state"] == "done" and "verified scale" in step["message"]
         hidden = wall_workflow.sheet_state(db, db.get(Sheet, "pdf-1"))
         assert not hidden["scale_verified"] and not hidden["red_ready"] and hidden["walls"] == []
-        assert db.query(WallInstance).count() == 2  # saved, only not returned
+        assert db.query(WallInstance).count() == 0
         sheets.update_sheet("pdf-1", SheetPatch(**patch), db=db, user=db.get(User, "editor"))
         shown = wall_workflow.sheet_state(db, db.get(Sheet, "pdf-1"))
-        assert shown["red_ready"] and [wall["tag"] for wall in shown["walls"]] == ["A2"]
-        assert db.query(AiRun).count() == 1  # the scale change queued nothing
-    assert len(calls) == 2
+        assert shown["scale_verified"] and not shown["red_ready"] and shown["walls"] == []
+        assert db.query(AiRun).count() == 1  # scale changes alone do not run takeoff
+    assert calls == []
 
 
 def test_a_second_analysis_searches_no_page_again(env):
     _pdf(env)
     _run(env)
     _run(env, "again")
-    assert len(env[3]) == 2
+    assert env[3] == []  # no scale, so neither analysis searches the drawings
 
 
 def test_the_step_counts_the_searched_plans_while_the_run_is_going(env):
@@ -131,8 +136,21 @@ def test_the_step_counts_the_searched_plans_while_the_run_is_going(env):
         db.get(WallPage, "pdf-1").detected_at = wall_workflow.now()
     with session() as db:
         state, step = _gate(db)
-    assert step["state"] == "running" and step["message"] == "Finding wall tags: 1 of 3 floor plans"
+    assert step["state"] == "running" and "verified scale" in step["message"]
     assert not state["processing_done"] and state["blocking"] == step["message"]
+
+
+def test_run_takeoff_stays_visible_in_processing_until_the_sheet_job_finishes(env):
+    _pdf(env)
+    _verify_plan_scales(env)
+    _run(env)
+    with env[0].begin() as db:
+        db.add(AiRun(id="sheet-run", project_id="project", file_id="pdf", sheet_id="pdf-1",
+                     kind=wall_workflow.WORKFLOW, status="running", created_at=wall_workflow.now()))
+    with env[0]() as db:
+        state, step = _gate(db)
+        assert step["state"] == "running" and "floor plan page 2" in step["message"]
+        assert not state["processing_done"] and state["blocking"] == step["message"]
 
 
 def test_no_wall_types_or_no_floor_plans_is_done_with_a_reason(env):
@@ -148,11 +166,29 @@ def test_no_wall_types_or_no_floor_plans_is_done_with_a_reason(env):
     assert calls == []
 
 
+def test_a_wall_schedule_that_could_not_be_read_is_reported_as_failed_and_retryable(env):
+    session, _, _, _, _ = env
+    _pdf(env, types=())
+    _run(env)
+    with session.begin() as db:
+        page = db.get(WallPage, "pdf-0")
+        page.catalog_warning = "No wall tag rows could be read from this information page."
+    with session() as db:
+        state, step = _gate(db)
+        assert step["state"] == "failed" and "could not be read" in step["message"]
+        assert state["processing_done"]  # a warning never blocks opening the plan
+        assert wall_workflow.catalog_retry_pages(db, db.get(PlanFile, "pdf")) == 1
+
+
 def test_a_legend_in_a_later_pdf_searches_the_waiting_plans_once(env):
     session, _, _, calls, _ = env
     _pdf(env, types=(), legend=False)
     _run(env)
     assert calls == []
+    with env[0].begin() as db:
+        for index in range(2):
+            sheet = db.get(Sheet, f"pdf-{index}")
+            sheet.pixels_per_foot, sheet.scale_verified, sheet.scale_source = 10, True, "calibrated"
     _pdf(env, plans=0, types=({**TYPE_A, "file_id": "other"},), file_id="other")
     _run(env, "run-other", "other")
     assert sorted(calls) == [100, 101]
@@ -163,6 +199,7 @@ def test_a_legend_in_a_later_pdf_searches_the_waiting_plans_once(env):
 def test_a_failed_search_does_not_lock_and_a_retry_searches_only_the_missed_plan(env, monkeypatch):
     session, _, _, calls, broken = env
     _pdf(env)
+    _verify_plan_scales(env)
     broken.add(102)
     _run(env)
     queued = []
@@ -185,6 +222,7 @@ def test_a_failed_search_does_not_lock_and_a_retry_searches_only_the_missed_plan
 def test_a_failed_or_stuck_run_is_failed_but_open(env):
     session = env[0]
     _pdf(env)
+    _verify_plan_scales(env)
     with session.begin() as db:
         db.add(AiRun(id="run", project_id="project", file_id="pdf", kind=wall_workflow.CATALOG, status="running",
                      updated_at=wall_workflow.now() - timedelta(hours=1)))

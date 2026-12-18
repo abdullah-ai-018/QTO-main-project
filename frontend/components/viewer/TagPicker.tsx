@@ -5,8 +5,8 @@ import Icon from "@/components/layout/Icon";
 import { api } from "@/lib/api";
 import { parseFeet } from "@/lib/geometry";
 import { usePopup } from "@/lib/popup";
-import type { WallTakeoffTag } from "@/lib/types";
-import { SectionChips, useSectionHeights, variantHeight } from "./SectionHeights";
+import type { Point, WallTakeoffTag } from "@/lib/types";
+import { LowWallHeight, SectionChips, useSectionHeights, variantHeight } from "./SectionHeights";
 
 /** The heights the drawings print for this floor (GET /sheets/{id}/heights). */
 export interface FloorHeight {
@@ -27,6 +27,13 @@ export interface FloorHeight {
 export interface WallHeight {
   feet: number;
   label: string;
+}
+
+export function manualWallHeight(value: string): WallHeight | null {
+  const text = value.trim();
+  const inches = /^(\d+(?:\.\d+)?)\s*(?:"|″|in)$/i.exec(text);
+  const feet = inches ? Number(inches[1]) / 12 : parseFeet(text);
+  return feet && feet <= 200 ? { feet, label: `Manual: ${text}` } : null;
 }
 
 const GROUP_ORDER = ["floor_to_floor", "ceiling", "deck", "labeled", "ceiling_note", "other_vertical"];
@@ -79,6 +86,7 @@ interface Props {
   palette: string[];
   tags: WallTakeoffTag[];
   lengthFt: number | null;
+  points: Point[];
   onSave: (tag: string, color: string, custom: { description: string } | undefined, height: WallHeight) => Promise<boolean>;
   onCancel: () => void;
   /** The wall type read from the tag printed nearest to the traced wall (or the last one used): already chosen, so
@@ -90,11 +98,12 @@ interface Props {
  * Opens right after the estimator finishes tracing a wall: pick the colour, then which legend wall type it is.
  * A wall type that already has a colour brings it back by itself, so the same wall type is always the same colour.
  */
-export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, onCancel, suggested }: Props) {
+export default function TagPicker({ sheetId, palette, tags, lengthFt, points, onSave, onCancel, suggested }: Props) {
   const box = usePopup<HTMLDivElement>(onCancel); // Escape or the X closes it; nothing is saved
   const floorHeights = useFloorHeights(sheetId);
-  const [height, setHeight] = useState<WallHeight | null>(null);
+  const [selectedHeight, setHeight] = useState<WallHeight | null>(null);
   const [typed, setTyped] = useState("");
+  const [checkingLow, setCheckingLow] = useState(false);
   const chosenByHand = useRef(false);
   const heightGroups = useMemo(() => groupHeights(floorHeights), [floorHeights]);
   const first = suggested ? tags.find((t) => t.tag === suggested.tag) || null : null;
@@ -127,7 +136,8 @@ export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, on
   const usedBy = (c: string) => tags.find((t) => t.color?.toLowerCase() === c.toLowerCase() && t.tag !== tag)?.tag;
   const recolours = !!(chosen?.color && color && chosen.color.toLowerCase() !== color.toLowerCase());
   const name = mine ? mineName.trim().slice(0, 30) : tag;
-  const ready = !!name && !!color && !!height && !saving;
+  const height = typed.trim() ? manualWallHeight(typed) : selectedHeight;
+  const ready = !!name && !!color && !!height && !saving && !checkingLow;
   const section = useSectionHeights(sheetId, mine ? null : tag);
 
   useEffect(() => search.current?.focus(), []);
@@ -143,15 +153,20 @@ export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, on
   }
 
   async function save() {
-    if (!name || !color) return;
+    if (!ready || !height || !name || !color) return;
     setSaving(true);
-    const ok = await onSave(name, color, mine ? { description: mineNote.trim() } : undefined, height as WallHeight);
+    const ok = await onSave(name, color, mine ? { description: mineNote.trim() } : undefined, height);
     if (!ok) setSaving(false);
   }
 
   return (
     <div ref={box} className="tp" role="dialog" aria-label="Which wall is this?" tabIndex={-1} data-modal
-      onKeyDown={(e) => { if (e.key === "Enter" && ready) void save(); }}>
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && ready && !(e.target instanceof HTMLButtonElement) && !e.nativeEvent.isComposing) {
+          e.preventDefault();
+          void save();
+        }
+      }}>
       <button type="button" className="ghost icon small popup-x" onClick={onCancel} aria-label="Close without saving" title="Close without saving (Esc)">
         <Icon name="close" size={14} />
       </button>
@@ -224,6 +239,9 @@ export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, on
         <SectionChips state={section} sheetId={sheetId} tag={name && !mine ? name : null}
           isOn={(v) => height !== null && height.label === variantHeight(v).label && Math.abs(height.feet - v.height_ft) < 0.01}
           onPick={(v) => { chosenByHand.current = true; setHeight(variantHeight(v)); setTyped(""); }} />
+        <LowWallHeight key={name || "custom"} sheetId={sheetId} tag={name || ""} points={points}
+          onStart={() => { chosenByHand.current = true; setTyped(""); setHeight(null); }}
+          onChecking={setCheckingLow} onPick={(value) => { setTyped(""); setHeight(value); }} />
         {floorHeights === null ? <p className="xs muted" style={{ margin: "4px 0 0" }}>Reading the heights of this floor…</p> : null}
         {floorHeights !== null && heightGroups.length === 0 ? (
           <p className="xs muted" style={{ margin: "4px 0 0" }}>No height is printed for this floor. Type it below.</p>
@@ -248,20 +266,11 @@ export default function TagPicker({ sheetId, palette, tags, lengthFt, onSave, on
           </div>
         ))}
         <div className="tp-typed">
-          <input value={typed} placeholder={`Or type it, for example 10'-0"`}
-            // A height that reads as a height is used at once: the estimator should not have to press Use before Save works.
-            onChange={(e) => {
-              const text = e.target.value;
-              setTyped(text);
-              const feet = parseFeet(text);
-              if (feet) { chosenByHand.current = true; setHeight({ feet, label: `Typed: ${text.trim()}` }); }
-            }}
-            aria-label="Wall height typed"
-            onKeyDown={(e) => { if (e.key === "Enter") { e.stopPropagation(); const feet = parseFeet(typed); if (feet) { chosenByHand.current = true; setHeight({ feet, label: `Typed: ${typed.trim()}` }); } } }} />
-          {typed.trim() && parseFeet(typed) === null && <span className="xs" style={{ color: "#ef4444" }}>Not a height. Try 10'-0" or 10.5</span>}
-          <button type="button" className="small" disabled={!typed.trim() || parseFeet(typed) === null}
-            title={typed.trim() && parseFeet(typed) === null ? `Type a height like 10'-0" or 10.5` : "Type a height first"}
-            onClick={() => { const feet = parseFeet(typed); if (feet) { chosenByHand.current = true; setHeight({ feet, label: `Typed: ${typed.trim()}` }); } }}>Use</button>
+          <label className="xs muted">Manual wall height
+            <input value={typed} maxLength={40} placeholder={`4'-6", 4.5 ft, or 18"`}
+              onChange={(e) => setTyped(e.target.value)} aria-invalid={!!typed.trim() && !height} />
+          </label>
+          {!!typed.trim() && !height && <span className="xs warn">Enter a height greater than 0 and up to 200 ft.</span>}
         </div>
         {height ? <p className="xs" style={{ margin: "4px 0 0" }}>This wall: <b>{height.feet.toFixed(2)} ft</b> · {height.label}</p> : null}
         {height?.label.includes("measured by the system") ? (

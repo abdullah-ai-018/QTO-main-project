@@ -320,7 +320,13 @@ export interface Summary {
 }
 
 /* ---------- QTO Assistant ---------- */
-export type AssistantStatus = "answered" | "no_answer" | "out_of_scope" | "other_trade" | "unavailable" | "not_ready";
+export type AssistantStatus = "answered" | "clarification" | "no_answer" | "out_of_scope" | "other_trade" | "unavailable" | "not_ready";
+
+export interface AssistantClarification {
+  question: string;
+  sheet_id: string | null;
+  file_id: string | null;
+}
 
 export interface AssistantCitation {
   label: string;
@@ -343,6 +349,7 @@ export interface AssistantReply {
   status: AssistantStatus;
   citations: AssistantCitation[];
   suggestions: string[];
+  clarification?: AssistantClarification | null;
   heightOptions?: AssistantHeightOption[];
   measure?: AssistantMeasureAction | null;
 }
@@ -381,6 +388,7 @@ export interface AssistantMeasureRun {
 export interface AssistantHistoryTurn {
   role: "user" | "assistant";
   content: string;
+  clarification?: AssistantClarification;
 }
 
 /** One chat bubble kept in the panel and in sessionStorage. */
@@ -391,6 +399,7 @@ export interface AssistantMessage {
   status?: AssistantStatus;
   citations?: AssistantCitation[];
   suggestions?: string[];
+  clarification?: AssistantClarification | null;
   heightOptions?: AssistantHeightOption[];
   measure?: AssistantMeasureAction | null;
   note?: string | null;
@@ -455,6 +464,7 @@ export interface WallTakeoffNumbers {
   wall_sqft: number;
   board_applies: boolean;
   sides_detail: { side: string; material: string | null; layers: number; sqft: number }[];
+  material_variants?: { item_count: number; wall_sqft: number; faces: WallBuildSide[] }[];
   board_sqft: number;
   board_sheets: number;
   board_size: string;

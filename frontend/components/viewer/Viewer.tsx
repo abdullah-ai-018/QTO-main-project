@@ -153,6 +153,7 @@ export default function Viewer(props: Props) {
   const [img, setImg] = useState<HTMLImageElement | null>(null);
   const [imgBroken, setImgBroken] = useState(false);
   const [view, setView] = useState({ scale: 1, x: 0, y: 0 });
+  const middlePan = useRef<{ clientX: number; clientY: number } | null>(null);
   const [draft, setDraft] = useState<Point[]>([]);
   const [cursor, setCursor] = useState<Point | null>(null);
   const [shift, setShift] = useState(false);
@@ -179,6 +180,40 @@ export default function Viewer(props: Props) {
     ro.observe(el);
     setSize({ w: Math.max(2, el.clientWidth), h: Math.max(2, el.clientHeight) });
     return () => ro.disconnect();
+  }, []);
+
+  // Hold the middle mouse button and move anywhere on the plan to pan, regardless of the active drawing tool.
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const start = (event: MouseEvent) => {
+      if (event.button !== 1) return;
+      event.preventDefault();
+      middlePan.current = { clientX: event.clientX, clientY: event.clientY };
+    };
+    const move = (event: MouseEvent) => {
+      const origin = middlePan.current;
+      if (!origin) return;
+      if (!(event.buttons & 4)) { middlePan.current = null; return; }
+      event.preventDefault();
+      const dx = event.clientX - origin.clientX, dy = event.clientY - origin.clientY;
+      middlePan.current = { clientX: event.clientX, clientY: event.clientY };
+      setView((view) => ({ ...view, x: view.x + dx, y: view.y + dy }));
+    };
+    const finish = (event: MouseEvent) => {
+      if (event.button === 1) middlePan.current = null;
+    };
+    const cancel = () => { middlePan.current = null; };
+    el.addEventListener("mousedown", start);
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", finish);
+    window.addEventListener("blur", cancel);
+    return () => {
+      el.removeEventListener("mousedown", start);
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", finish);
+      window.removeEventListener("blur", cancel);
+    };
   }, []);
 
   useEffect(() => {

@@ -91,12 +91,22 @@ def test_the_parts_must_make_a_whole_wall_with_sensible_heights(api):  # noqa: F
     item = _traced(client)
     assert _put(client, item, []).status_code == 422
     assert _put(client, item, [_part(0.5, 4), _part(0.4, 10)]).status_code == 422          # shares add to 0.9
-    assert _put(client, item, [_part(0.5, 2), _part(0.5, 10)]).status_code == 422          # under 3 ft
-    assert _put(client, item, [_part(0.5, 4), _part(0.5, 61)]).status_code == 422          # over 60 ft
+    assert _put(client, item, [_part(0.5, 0), _part(0.5, 10)]).status_code == 422
+    assert _put(client, item, [_part(0.5, 4), _part(0.5, 201)]).status_code == 422
     assert _put(client, item, [{**_part(1, 9), "source": "guess"}]).status_code == 422
     assert _put(client, item, [_part(1 / 13, 9)] * 13).status_code == 422                   # more than 12 parts
     assert _put(client, item, [_part(0.5, 4), _part(0.5004, 10)]).status_code == 200        # within tolerance
     assert _put(client, "missing", [_part(1, 9)]).status_code == 404
+
+
+def test_a_manual_low_height_saves_and_recalculates_only_the_selected_wall(api):
+    client, _ = api
+    first, second = _traced(client), _traced(client)
+    saved = _put(client, second, [_part(1, 1.5, 'Manual: 18"')])
+    assert saved.status_code == 200, saved.text
+    runs = {run["id"]: run for run in saved.json()["takeoff"]["rows"][0]["runs"]}
+    assert runs[first]["height_ft"] == 10
+    assert runs[second]["height_ft"] == 1.5 and runs[second]["wall_sqft"] == 15
 
 
 def test_a_double_traced_wall_keeps_counting_once_with_parts(api):  # noqa: F811

@@ -74,6 +74,26 @@ test('malformed replies cannot invent height options, citations or successful re
   assert.ok(!api.FALLBACK_START.greeting.includes('all the context'));
 });
 
+test('clarification survives conversation storage and is sent with the next answer', async () => {
+  const saved = new Map();
+  let sent;
+  const api = assistant({ sessionStorage: { getItem: key => saved.get(key), setItem: (key, value) => saved.set(key, value) },
+    fetch: async (_, options) => {
+      sent = JSON.parse(options.body);
+      return { ok: true, status: 200, json: async () => ({ answer: 'Verified answer.', status: 'answered' }) };
+    } });
+  const pending = { question: 'What is wall 2A made of?', sheet_id: 'sheet', file_id: 'file' };
+  const reply = api.normalizeReply({ answer: 'Which drawing?', status: 'clarification', clarification: pending,
+    suggestions: ['A-401 · page 12 · plans.pdf'] });
+  assert.equal(reply.status, 'clarification');
+  api.saveConversation('project', [{ id: 'clarification', role: 'assistant', content: reply.answer,
+    clarification: reply.clarification }]);
+  const history = api.historyFor(api.loadConversation('project'));
+  await api.askAssistant('project', 'A-401 · page 12 · plans.pdf', undefined, history);
+  assert.deepEqual(sent.history[0].clarification, pending);
+  assert.equal(api.normalizeReply({ answer: 'Question', clarification: { question: 99 } }).clarification, null);
+});
+
 test('server and rate-limit failures remain distinct and do not display provider messages', async () => {
   for (const [status, kind] of [[429, 'busy'], [503, 'server']]) {
     const api = assistant({ fetch: async () => ({ ok: false, status,

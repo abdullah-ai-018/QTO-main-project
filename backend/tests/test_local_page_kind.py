@@ -70,9 +70,9 @@ def test_roof_and_other_trade_plans_are_left_to_jev_even_with_a_scale():
     assert classify_page_from_text(_lines("FIRST FLOOR PLAN", SCALE, "A", "B", "C"), number="Page 4")["kind"] == "floor_plan"
 
 
-def test_a_plan_title_without_a_scale_beside_it_needs_a_plan_sheet_and_a_scale_printed_on_the_page():
+def test_a_floor_plan_sheet_title_does_not_need_a_printed_scale_to_keep_its_identity():
     no_scale = _lines("1ST FLOOR PLAN", "A", "B", "C", "D")
-    assert classify_page_from_text(no_scale, title="FIRST FLOOR PLAN") is None  # no scale printed: it cannot be measured
+    assert classify_page_from_text(no_scale, title="FIRST FLOOR PLAN")["kind"] == "floor_plan"
     far = _lines("1ST FLOOR PLAN", "A", "B", "C", "D", "E", "F", "G", "H", SCALE)  # a scale on the page, not beside the title
     assert classify_page_from_text(far) is None
     assert classify_page_from_text(far, title="DOOR SILL DETAIL") is None
@@ -90,18 +90,24 @@ def test_a_lone_partition_word_in_a_note_does_not_make_a_wall_information_page()
                                           "A", "B", "C")) is None
 
 
-def test_a_floor_plan_with_no_printed_scale_is_not_a_floor_plan_whoever_decided_it():
-    """Real case: pages 49, 52 and 57 of a PDF were called floor plans by the model with no scale printed on them."""
+def test_a_floor_plan_without_scale_keeps_its_identity_for_later_scale_calibration():
     from app.services.ai.local_page_kind import require_printed_scale
 
     jev = {"kind": "floor_plan", "has_wall_types": True, "confidence": .9, "reason": "A plan.", "evidence": {}}
     no_scale = _lines("PLAN", "A", "B", "C", "D")
     result = require_printed_scale(jev, no_scale)
-    assert result["kind"] == "other" and result["has_wall_types"] is False and "scale" in result["reason"]
-    assert result["evidence"]["was"] == "floor_plan"
+    assert result["kind"] == "floor_plan" and result["has_wall_types"] is True
+    assert result["evidence"]["printed_scale"] is False
     assert require_printed_scale(jev, _lines("PLAN", SCALE, "B", "C", "D"))["kind"] == "floor_plan"
     assert require_printed_scale(jev, _lines("PLAN"))["kind"] == "floor_plan"      # almost no text (a picture): left alone
     assert require_printed_scale({"kind": "detail"}, no_scale) == {"kind": "detail"}
+
+
+def test_a_printed_plan_title_is_recognized_without_a_printed_scale():
+    result = classify_page_from_text(_lines("SECOND FLOOR PLAN", "ROOM 201", "ROOM 202", "DOOR 1", "WINDOW A"),
+                                     "A-102", "SECOND FLOOR PLAN")
+    assert result["kind"] == "floor_plan"
+    assert result["evidence"]["source"] == "page_text"
 
 
 ROWS = ["AP-1 5/8\" GYPSUM BOARD ACCESS PANEL", "AP-2 5/8\" GYPSUM BOARD PANEL", "AP-3 1/2\" GYPSUM BOARD PANEL", "NOTES"]

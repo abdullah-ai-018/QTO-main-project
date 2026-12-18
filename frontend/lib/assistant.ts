@@ -1,6 +1,6 @@
 import { ApiError, api } from "@/lib/api";
 import type {
-  AssistantCitation, AssistantHeightOption, AssistantHistoryTurn, AssistantMeasureAction, AssistantMessage,
+  AssistantCitation, AssistantClarification, AssistantHeightOption, AssistantHistoryTurn, AssistantMeasureAction, AssistantMessage,
   AssistantReply, AssistantStart, AssistantStatus,
 } from "@/lib/types";
 
@@ -54,7 +54,16 @@ export function describeFailure(error: unknown): { kind: FailureKind; message: s
 }
 
 
-const STATUSES: AssistantStatus[] = ["answered", "no_answer", "out_of_scope", "other_trade", "unavailable", "not_ready"];
+const STATUSES: AssistantStatus[] = ["answered", "clarification", "no_answer", "out_of_scope", "other_trade", "unavailable", "not_ready"];
+
+function clarification(value: unknown): AssistantClarification | null {
+  if (!value || typeof value !== "object") return null;
+  const entry = value as Record<string, unknown>;
+  if (typeof entry.question !== "string" || !entry.question.trim()) return null;
+  return { question: entry.question.trim().slice(0, 600),
+    sheet_id: typeof entry.sheet_id === "string" ? entry.sheet_id.slice(0, 36) : null,
+    file_id: typeof entry.file_id === "string" ? entry.file_id.slice(0, 36) : null };
+}
 
 function text(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -143,6 +152,7 @@ export function normalizeReply(raw: unknown): AssistantReply {
     status: answer ? status : "unavailable",
     citations: citations(r.citations),
     suggestions: textList(r.suggestions, 3),
+    clarification: clarification(r.clarification),
     heightOptions: heightOptions(r.height_options),
     measure: measureAction(r.measure_action),
   };
@@ -184,7 +194,10 @@ export function historyFor(messages: AssistantMessage[]): AssistantHistoryTurn[]
   return messages
     .filter((m) => !m.greeting && m.content.trim() !== "")
     .slice(-HISTORY_TURNS)
-    .map((m) => ({ role: m.role, content: m.content }));
+    .map((m) => {
+      const pending = m.role === "assistant" ? clarification(m.clarification) : null;
+      return { role: m.role, content: m.content, ...(pending ? { clarification: pending } : {}) };
+    });
 }
 
 const storageKey = (projectId: string) => `qto-assistant:${projectId}`;

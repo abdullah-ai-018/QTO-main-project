@@ -411,6 +411,63 @@ def test_a_read_before_any_run_is_empty_and_makes_no_call(api):
     assert body["variants"] == [] and body["cached"] is False and api.calls == []
 
 
+def test_low_wall_uses_its_numbered_elevation_and_does_not_cache_height_for_the_wall_type(api, monkeypatch):
+    api.world.page("A-501", "INTERIOR ELEVATIONS", [
+        line("3 INTERIOR ELEVATION", 1000, 1300),
+        line("1/2\" = 1'-0\"", 1000, 1340), line("2'-0\"", 1000, 800),
+    ])
+    calls = []
+    answer = {"shows_wall": True, "top": "partial", "floor_y": 600, "top_y": 530,
+              "scale": "", "dimension": "2'-0\"", "confidence": .9, "reason": "Solid portion above glass."}
+    monkeypatch.setattr(sh, "default_ask", stub(answer, calls))
+    url = f"/sheets/{api.world.plan.id}/section-heights"
+    reply = api.client.post(url, json={"tag": "A3", "trace_points": [[500, 500], [900, 500]],
+                                       "section_reference": "3/A-501"})
+    assert reply.status_code == 200, reply.text
+    data = reply.json()
+    assert data["variants"][0]["height_ft"] == 2
+    assert data["variants"][0]["method"] == "printed"
+    assert data["variants"][0]["label"] == "3/A-501"
+    assert len(calls) == 1 and "exclude that segment" in calls[0][0]
+    with api.world.app_session() as db:
+        assert db.query(SectionHeightResult).count() == 0
+        assert db.query(AiRun).filter_by(kind="section_heights").count() == 1
+    assert api.client.get(url, params={"tag": "A3"}).json()["variants"] == []
+    # Unknown view number must not send another model request for a different elevation.
+    missing = api.client.post(url, json={"tag": "A3", "trace_points": [[500, 500], [900, 500]],
+                                         "section_reference": "4/A-501"}).json()
+    assert not missing["variants"] and missing["warnings"] and len(calls) == 1
+
+
+def test_low_wall_rejects_malformed_points_before_model_calls(api):
+    url = f"/sheets/{api.world.plan.id}/section-heights"
+    reply = api.client.post(url, json={"tag": "A3", "trace_points": [[0, 0], [1]]})
+    assert reply.status_code == 422 and api.calls == []
+
+
+def test_low_wall_callout_linking_rejects_competing_nearby_references(world):
+    from shapely.geometry import LineString
+
+    store.save_page_context(world.context, document_id="file", page_id=world.plan.id, page_number=1,
+                            sheet_number="A-101", title="FIRST FLOOR PLAN", width=W, height=H, dpi=DPI,
+                            references=[
+                                {"kind": "section_reference", "target_sheet_number": "A-501",
+                                 "label": "3/A-501", "box": [500, 500, 520, 520]},
+                                {"kind": "section_reference", "target_sheet_number": "A-501",
+                                 "label": "4/A-501", "box": [600, 500, 620, 520]},
+                            ])
+    world.context.commit()
+    trace = LineString([[400, 500], [800, 500]])
+    assert sh._linked_low_wall_view(world.context, world.plan, trace) is None
+    assert sh._linked_low_wall_view(world.context, world.plan, LineString([[500, 500], [520, 500]])) == ("3", "a501")
+
+
+def test_low_wall_measurement_accepts_a_solid_portion_under_three_feet():
+    answer = {"top": "partial", "floor_y": 700, "top_y": 600, "confidence": .9}
+    variant, warning = sh._checked_measure(answer, 1000, 100, .5, low_wall=True)
+    assert not warning and variant["height_ft"] == 2
+
+
 def test_the_budget_stops_the_model_but_not_the_printed_numbers(api, monkeypatch):
     from app.services.ai import qto_assistant
 

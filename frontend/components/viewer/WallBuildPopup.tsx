@@ -56,7 +56,7 @@ export default function WallBuildPopup({ item, condition, lengthFt, heightFt, ac
   })));
   const [framed, setFramed] = useState(start.framing?.include ?? true);
   const [spacing, setSpacing] = useState(start.framing?.spacing_in ?? 16);
-  const [scope, setScope] = useState<"type" | "run">(hasOwn ? "run" : "type");
+  const [scope, setScope] = useState<"type" | "run">("run");
   const [saving, setSaving] = useState(false);
   const [full, setFull] = useState(!auto);
   const compact = !!auto && !full;
@@ -244,10 +244,10 @@ export default function WallBuildPopup({ item, condition, lengthFt, heightFt, ac
       </div>
 
       {!face && <div className="bp-scope" role="radiogroup" aria-label="Where this applies">
-        <label className="check"><input type="radio" name="scope" checked={scope === "type"} onChange={() => setScope("type")} />
-          <span>Every {condition.tag} wall, on all floors</span></label>
         <label className="check"><input type="radio" name="scope" checked={scope === "run"} onChange={() => setScope("run")} />
           <span>Only this wall</span></label>
+        <label className="check"><input type="radio" name="scope" checked={scope === "type"} onChange={() => setScope("type")} />
+          <span>Set default for {condition.tag} on all floors</span></label>
       </div>}
 
       <p className="xs muted" style={{ margin: 0 }}>

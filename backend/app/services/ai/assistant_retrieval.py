@@ -11,18 +11,18 @@ from collections import Counter, defaultdict
 from typing import TypedDict
 from unicodedata import normalize
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, defer
 
 from app.core.config import settings
-from app.models import PlanFile, Sheet, WallInstance
+from app.models import PlanFile, ProjectFact, Sheet, TakeoffItem, WallInstance
 from app.services.ai import wall_workflow
 from app.services.ai.assistant_traced import traced_evidence
 from app.services.ai.wall_pipeline_providers import tag_key
 from app.services.context import store
 from app.services.context.extract import CEILING_WORDS
-from app.services.context.models import ContextEntity, ContextPage, ContextReference, ContextText
+from app.services.context.models import ContextDocument, ContextEntity, ContextPage, ContextReference, ContextText
 
 
 class Evidence(TypedDict):
@@ -103,12 +103,26 @@ def _plans(db: Session, project_id: str) -> list[PlanFile]:
     return db.query(PlanFile).filter(PlanFile.project_id == project_id, PlanFile.archived_at.is_(None)).order_by(PlanFile.created_at, PlanFile.id).all()
 
 
+def drawing_sources(db: Session, project_id: str) -> list[dict]:
+    """Actual, active project drawings for clarification choices and explicit page selections."""
+    plans = {plan.id: plan for plan in _plans(db, project_id)}
+    if not plans:
+        return []
+    sheets = db.query(Sheet).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None),
+                                    Sheet.file_id.in_(plans)).order_by(Sheet.file_id, Sheet.page_index, Sheet.id).all()
+    return [{"sheet_id": sheet.id, "file_id": sheet.file_id, "number": sheet.number or "",
+             "title": sheet.title or "", "page": sheet.page_index + 1, "filename": plans[sheet.file_id].filename,
+             "label": f"{sheet.number or 'Drawing'} · page {sheet.page_index + 1} · {plans[sheet.file_id].filename}"}
+            for sheet in sheets]
+
+
 class _Sheets:
     """The project's sheets in reading order, with the lookups the retrieval needs."""
 
     def __init__(self, db: Session, project_id: str, plans: list[PlanFile]):
         order = {plan.id: index for index, plan in enumerate(plans)}
-        rows = db.query(Sheet).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None)).all()
+        rows = db.query(Sheet).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None),
+                                      Sheet.file_id.in_(order)).all()
         self.rows = sorted(rows, key=lambda sheet: (order.get(sheet.file_id, len(order)), sheet.page_index, sheet.id))
         self.rank = {sheet.id: index for index, sheet in enumerate(self.rows)}
         self.by_id = {sheet.id: sheet for sheet in self.rows}
@@ -290,8 +304,9 @@ def _definition_evidence(entry: dict, sheets: _Sheets, context: Session | None =
     number = source.number if source else ""
     title = sheets.title_of(source) if source else ""
     page = entry.get("page_number") or (source.page_index + 1 if source else None)
+    description = " ".join(_clean(str(entry.get("description") or "")).split())
     parts = [f"Wall type {entry['tag']} is defined on sheet {_sheet_label(number, title, page)}.",
-             f"Printed description: \"{_one_line(entry.get('description') or '', 700)}\"."]
+             f"Printed description: \"{description}\"."]
     details = [f"{label}: {_one_line(str(entry[field]), 200)}" for label, field in
                (("Material", "material"), ("Thickness", "thickness"), ("Assembly", "assembly")) if entry.get(field)]
     callouts = "" if details else _drawing_callouts(context, entry)
@@ -305,15 +320,8 @@ def _definition_evidence(entry: dict, sheets: _Sheets, context: Session | None =
                      "sheet: check it before saying they are not printed.")
     if entry.get("category") and "not printed" not in str(entry["category"]):
         parts.append(f"Kind of wall: {entry['category']} (judged only from the materials printed with the tag).")
-    from app.services.takeoff.wall_runs import describe_faces
-
-    sides = describe_faces(entry.get("description"))
-    if sides["kind"] != "unknown":
-        meaning = {"same_both": "It is NOT a double-sided wall: in this app double sided means a different board on each "
-                                "side, and this wall has the same board on both faces.",
-                   "one_side": "It is a one-sided wall (board on one face only), NOT a double-sided wall.",
-                   "different": "It IS a double-sided wall: each side has a different board."}[sides["kind"]]
-        parts.append(f"Sides, as the legend prints them: {sides['label']}. {meaning}")
+    # Takeoff face defaults are interpretations, not printed PDF evidence. In particular, a computed Side B
+    # must not become a citation claiming the PDF maps the wet face to Side B or repeats its base layer.
     parts.append("It is treated as a wall type because the drawing prints it as a wall or partition type in a legend, "
                  "schedule or type list.")
     uncertain = []
@@ -874,6 +882,9 @@ def height_options(question: str, evidence: list[dict]) -> list[dict]:
         if key not in seen:
             seen.add(key)
             unique.append(option)
+    if re.search(r"\bfloor[\s-]+to[\s-]+floor\b", question, re.I):
+        printed = [option for option in unique if option["kind"] == "floor_to_floor"]
+        return printed or [option for option in unique if option["kind"] == "computed"]
     return unique
 
 
@@ -1174,9 +1185,103 @@ def _floor_heights_evidence(db: Session, context: Session | None, project_id: st
             "sheet_number": "", "title": "", "box": None}
 
 
+def recover_wall_definitions(db: Session, project_id: str, tags: list[str]) -> None:
+    """Re-read original PDF text for the tags in a question, without another paid vision call."""
+    import fitz
+    from PIL import Image
+    from app.models import WallPage
+    from app.services.ai import wall_pipeline_providers as provider
+
+    wanted = {tag_key(tag) for tag in tags}
+    if not wanted:
+        return
+    for plan in _plans(db, project_id):
+        try:
+            with fitz.open(plan.path) as document:
+                for sheet in db.query(Sheet).filter_by(file_id=plan.id, archived_at=None).all():
+                    if not 0 <= sheet.page_index < len(document):
+                        continue
+                    lines = wall_workflow.jev_page_lines(sheet, document)
+                    if not any(_hit_matches(line["text"], tag) for line in lines for tag in tags):
+                        continue
+                    with Image.open(sheet.image_path) as image:
+                        records, _ = provider.extract_wall_types(image, lines, sheet.page_index + 1, specified_only=True)
+                    records = [{**record, "file_id": plan.id, "sheet_id": sheet.id, "page_number": sheet.page_index + 1,
+                                "processed_at": wall_workflow.now().isoformat(), "model": "PDF text recheck"}
+                               for record in records if tag_key(record["tag"]) in wanted]
+                    if not records:
+                        continue
+                    page = db.get(WallPage, sheet.id)
+                    if page is None:
+                        page = WallPage(sheet_id=sheet.id)
+                        db.add(page)
+                    wall_workflow._assign_colors(db, project_id, records)
+                    page.wall_types = wall_workflow.merge_definitions(page.wall_types or [], records)
+            db.commit()
+        except (OSError, RuntimeError, ValueError):
+            db.rollback()
+            log.exception("The original PDF could not be rechecked for wall definitions")
+
+
+def recheck_document_text(db: Session, context: Session | None, project_id: str, terms: list[str]) -> bool:
+    """Search the original text of every project PDF and repair missing context for matching pages."""
+    if context is None or not terms:
+        return False
+    import fitz
+    from app.services.context.indexing import _index_sheet
+
+    repaired = False
+    for plan in _plans(db, project_id):
+        try:
+            with fitz.open(plan.path) as document:
+                if context.get(ContextDocument, plan.id) is None:
+                    store.ensure_document(context, document_id=plan.id, project_id=project_id,
+                                          filename=plan.filename, page_count=len(document), original_path=plan.path)
+                    context.commit()
+                for sheet in db.query(Sheet).filter_by(file_id=plan.id, archived_at=None).all():
+                    if not 0 <= sheet.page_index < len(document):
+                        continue
+                    text = document[sheet.page_index].get_text()
+                    matches = [term for term in terms if _hit_matches(text, term)]
+                    if not matches:
+                        continue
+                    saved = " ".join(context.scalars(select(ContextText.text).where(ContextText.page_id == sheet.id)))
+                    if all(_hit_matches(saved, term) for term in matches):
+                        continue
+                    _index_sheet(db, context, plan.id, document[sheet.page_index], sheet)
+                    repaired = True
+        except (OSError, RuntimeError, ValueError):
+            db.rollback()
+            context.rollback()
+            log.exception("Could not recheck PDF text for the assistant")
+    return repaired
+
+
+def asks_project_facts(question: str) -> bool:
+    return bool(re.search(r"\b(?:project facts|estimator decisions|saved decisions|saved project decisions)\b", question, re.I))
+
+
+def _current_project_facts(db: Session, project_id: str, plans: list[PlanFile]) -> dict | None:
+    import json
+
+    active_items = (select(TakeoffItem.id).join(Sheet, Sheet.id == TakeoffItem.sheet_id)
+                    .where(Sheet.project_id == project_id, Sheet.archived_at.is_(None),
+                           Sheet.file_id.in_([plan.id for plan in plans]), TakeoffItem.deleted_at.is_(None)))
+    facts = (db.query(ProjectFact).filter(ProjectFact.project_id == project_id, ProjectFact.status == "confirmed",
+             or_(ProjectFact.subject_type != "wall_item", ProjectFact.subject_key.in_(active_items)))
+             .order_by(ProjectFact.confirmed_at.desc(), ProjectFact.id).limit(100).all())
+    if not facts:
+        return None
+    return {"kind": "project_facts", "sheet_id": None, "file_id": None, "page_number": None,
+            "sheet_number": "", "title": "", "box": None,
+            "text": _clip("Current project decisions saved by the estimator:\n" + "\n".join(
+                f"{fact.subject_type} {fact.subject_key}, {fact.key}, revision {fact.revision}, "
+                f"status {fact.status}: {json.dumps(fact.value, ensure_ascii=False)}" for fact in facts), 5000)}
+
+
 def gather_evidence(db: Session, context: Session | None, project_id: str, *, sheet_id: str | None,
                     terms: list[str], tags: list[str], want_outline: bool = False,
-                    budget_chars: int = 24000, question: str = "") -> list[Evidence]:
+                    budget_chars: int = 24000, question: str = "", file_id: str | None = None) -> list[Evidence]:
     """Evidence for one question, ordered by relevance, with ids E1, E2, ... and a total size cap.
 
     Hybrid search: the keyword search finds pages that print the question's words (exact for tags, sheet numbers and
@@ -1184,8 +1289,16 @@ def gather_evidence(db: Session, context: Session | None, project_id: str, *, sh
     highest; a page found only by meaning adds its closest text."""
     budget = max(1000, int(budget_chars))
     plans = _plans(db, project_id)
+    if file_id:
+        plans = [plan for plan in plans if plan.id == file_id]
     if not plans:
         return []
+    fact_evidence = _current_project_facts(db, project_id, plans)
+    if asks_project_facts(question):
+        return [{"id": "E1", **(fact_evidence or {"kind": "project_facts", "sheet_id": None, "file_id": None,
+                 "page_number": None, "sheet_number": "", "title": "", "box": None,
+                 "text": "No current confirmed estimator decisions are saved for active project elements. "
+                         "Decisions linked to removed walls, and stale or proposed values, are not current decisions."})}]
     sheets = _Sheets(db, project_id, plans)
     current = sheets.by_id.get(sheet_id or "")
     catalog = _catalog(db, project_id, current, sheets)
@@ -1193,10 +1306,14 @@ def gather_evidence(db: Session, context: Session | None, project_id: str, *, sh
     wanted = _wanted_tags(tags, catalog)
     marks = _marks(db, project_id)
 
-    fixed = []
+    # Read current decisions at question time; deleted wall facts remain in audit history, outside current evidence.
+    fixed = [fact_evidence] if fact_evidence else []
     for display, key in wanted:
         if key in by_key:
-            fixed.extend(_definition_evidence(source, sheets, context) for source in _ranked_sources(by_key[key]))
+            fixed.extend(_definition_evidence(source, sheets, context) for source in _ranked_sources(by_key[key])
+                         if not file_id or source.get("file_id") == file_id)
+            fixed.extend(item for item in by_key[key].get("related_information", []) if item.get("text")
+                         and (not file_id or item.get("file_id") == file_id))
     for display, key in wanted:
         evidence = _marks_evidence(display, key, marks, current, sheets)
         if evidence:
@@ -1303,7 +1420,12 @@ def gather_evidence(db: Session, context: Session | None, project_id: str, *, sh
                                "sheet_number": number, "title": title, "box": None})
             remaining -= len(text)
 
-    ordered = ([current_item] if current_item else []) + fixed + structured + page_items + outline
+    seeds = [item.get("sheet_id") for item in [*fixed, *page_items, *structured] if item.get("sheet_id")]
+    if current:
+        seeds.append(current.id)
+    related = linked_page_evidence(context, [plan.id for plan in plans], seeds,
+                                   budget_chars=max(1000, budget // 3)) if context else []
+    ordered = ([current_item] if current_item else []) + fixed + related + structured + page_items + outline
     result, left = [], budget
     for item in ordered:
         text = item["text"] if len(item["text"]) <= left else _clip(item["text"], left)
@@ -1314,6 +1436,47 @@ def gather_evidence(db: Session, context: Session | None, project_id: str, *, sh
         result.append({**item, "text": text})
         left -= len(text)
     return [{**item, "id": f"E{index}"} for index, item in enumerate(result, 1)]  # type: ignore[misc]
+
+
+def linked_page_evidence(context: Session, plan_ids: list[str], seeds: list[str], *,
+                         budget_chars: int = 8000) -> list[dict]:
+    """Follow project drawing references across pages, with cycle detection and an explicit evidence budget."""
+    pages = list(context.scalars(select(ContextPage).where(ContextPage.document_id.in_(plan_ids))))
+    by_id = {page.id: page for page in pages}
+    by_number: dict[str, list] = defaultdict(list)
+    for page in pages:
+        by_number[tag_key(page.sheet_number or "")].append(page)
+    frontier = list(dict.fromkeys(seed for seed in seeds if seed in by_id))
+    visited, result, left = set(frontier), [], budget_chars
+    while frontier and left >= 200:
+        references = context.scalars(select(ContextReference).where(
+            ContextReference.source_page_id.in_(frontier),
+            ContextReference.kind.in_(store.SHEET_RELATION_KINDS)).order_by(ContextReference.id)).all()
+        frontier = []
+        for reference in references:
+            targets = [by_id[reference.target_page_id]] if reference.target_page_id in by_id else (
+                by_number.get(tag_key(reference.target_sheet_number or ""), []))
+            if len(targets) != 1:
+                continue  # repeated sheet numbers across revisions must be clarified, never guessed
+            page = targets[0]
+            if page.id in visited:
+                continue
+            visited.add(page.id)
+            frontier.append(page.id)
+            source = by_id[reference.source_page_id]
+            lines = context.scalars(select(ContextText.text).where(
+                ContextText.page_id == page.id, ContextText.kind.notin_(("word", "table_row")))
+                .order_by(ContextText.position)).all()
+            body = "\n".join(dict.fromkeys(lines))
+            text = _clip(f"Sheet {source.sheet_number} refers to {reference.label or page.sheet_number}. "
+                         f"Referenced sheet {page.sheet_number}, page {page.page_number}:\n{body}", min(PAGE_CAP, left))
+            result.append({"kind": "referenced_page", "text": text, "sheet_id": page.id,
+                           "file_id": page.document_id, "page_number": page.page_number,
+                           "sheet_number": page.sheet_number or "", "title": page.title or "", "box": reference.box})
+            left -= len(text)
+            if left < 200:
+                break
+    return result
 
 
 def suggest_questions(db: Session, context: Session | None, project_id: str, sheet_id: str | None,

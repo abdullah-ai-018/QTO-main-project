@@ -19,6 +19,7 @@ from app.models import AiRun, PlanFile, Project, Sheet, User, WallInstance, Wall
 from app.services.ai import llm
 from app.services.ai.local_page_kind import (
     WALL_TABLE,
+    classify_page_from_text,
     demote_non_wall_sheet,
     demote_other_trade_sheet,
     require_printed_scale,
@@ -295,6 +296,10 @@ def sheet_state(db: Session, sheet: Sheet) -> dict:
             stage, status = "scale_verification", "waiting_scale"
         if status == "done" and walls and all(wall["review_status"] != "pending" for wall in walls):
             stage = "final_results"
+    if page and page.catalog_warning and (
+            "No wall tag rows could be read" in page.catalog_warning
+            or (page.catalog_warning or "").startswith(MARK_FAILED)):
+        status, error = "failed", page.catalog_warning
     return {
         "sheet_id": sheet.id, "file_id": sheet.file_id, "page_number": sheet.page_index + 1,
         "page_kind": kind, "page_classification": classification or None,
@@ -490,14 +495,14 @@ NO_TEXT_WARNING = ("This page looks like it holds wall types, but it has no read
 
 
 def _read_page_types(db: Session, run: AiRun, provider, plan: PlanFile, sheet: Sheet, page: WallPage, lines: list[dict],
-                     note: str | None = None) -> None:
+                     note: str | None = None, *, preserve: bool = False) -> None:
     """Save the wall types printed on one page.
 
     A page with no text (a picture, or text drawn as lines) has nothing the text rules can read. That must not stop the
     whole PDF: the page says so in a warning, keeps no wall types, and the other pages go on."""
     flagged = bool((page.classification or {}).get("has_wall_types"))
     if not lines:
-        page.wall_types, page.catalog_stage = [], "ready"
+        page.wall_types, page.catalog_stage = (page.wall_types or []) if preserve else [], "ready"
         page.catalog_warning = _join_warnings(note, NO_TEXT_WARNING if flagged else None)
         db.commit()
         return
@@ -510,7 +515,7 @@ def _read_page_types(db: Session, run: AiRun, provider, plan: PlanFile, sheet: S
         "model": usage.get("model"), "processed_at": now().isoformat(),
     } for record in types]
     _assign_colors(db, run.project_id, records)
-    page.wall_types, page.catalog_stage = records, "ready"
+    page.wall_types, page.catalog_stage = merge_definitions(page.wall_types or [], records) if preserve else records, "ready"
     page.catalog_warning = _join_warnings(note, usage.get("extraction_warning"))
     db.commit()
 
@@ -548,13 +553,26 @@ def _catalog_job(run: AiRun, db: Session) -> None:
             db.add(page)
         planned.append((sheet, page))
     db.commit()
+    refresh_pages = set((run.result or {}).get("rescan_pages") or [])
+    refreshed = set((run.result or {}).get("rescan_completed") or [])
+    classified_rescan = set((run.result or {}).get("rescan_classified") or [])
+    selected_pages = [(sheet, page) for sheet, page in planned if not refresh_pages or sheet.id in refresh_pages]
+    if refresh_pages and not (run.result or {}).get("context_refreshed"):
+        from app.services.context.indexing import index_saved_pdf
+
+        if not index_saved_pdf(plan.id, force=True, page_ids=sorted(refresh_pages)):
+            raise llm.AIError("The PDF context could not be refreshed or another read is active. Retry the rescan.")
+        run.result = {**run.result, "context_refreshed": True}
+        db.commit()
     with fitz.open(plan.path) as document:
         budget, notes = ocr_fallback.OcrBudget(), {}
         # Pages with no text layer (outlined text, pictures) are read with OCR first, inside a budget, so the page
         # analysis below sees their text. A page whose title block gave no sheet number is read now; floor plans,
         # legends and wall-information pages are read once the analysis has told which pages they are.
-        _ocr_pass(db, run, document, planned, budget, notes, after_classification=False)
-        todo = [(index, sheet, page) for index, (sheet, page) in enumerate(planned) if page.classification is None]
+        _ocr_pass(db, run, document, selected_pages, budget, notes, after_classification=False)
+        todo = [(index, sheet, page) for index, (sheet, page) in enumerate(planned)
+                if (sheet.id in refresh_pages - classified_rescan if refresh_pages
+                    else page.classification is None or _legacy_scale_demoted(page))]
         def readable_text(sheet: Sheet) -> list[dict]:
             try:
                 return jev_page_lines(sheet, document)
@@ -584,21 +602,37 @@ def _catalog_job(run: AiRun, db: Session) -> None:
                 if isinstance(answer, Exception):
                     raise answer
                 outcome, usage = answer
-                outcome = require_printed_scale(outcome, lines_of[sheet.id])  # no printed scale: not a floor plan
+                printed_plan = classify_page_from_text(lines_of[sheet.id], sheet.number, sheet.title)
+                if printed_plan and printed_plan.get("kind") == FLOOR_PLAN and outcome.get("kind") != FLOOR_PLAN:
+                    # A readable drawing title and its page identity are direct evidence. Keep a vision-model miss
+                    # from hiding a real floor plan just because the scale is absent or outside the title block.
+                    outcome = {**outcome, **printed_plan,
+                               "has_wall_types": bool(outcome.get("has_wall_types") or printed_plan.get("has_wall_types")),
+                               "evidence": {**(outcome.get("evidence") or {}), **printed_plan.get("evidence", {})}}
+                retrying_legacy = _legacy_scale_demoted(page)
+                outcome = require_printed_scale(outcome, lines_of[sheet.id])
                 outcome = demote_non_wall_sheet(outcome, sheet.title)  # an egress sheet or a details sheet is not one either
                 outcome = demote_other_trade_sheet(outcome, sheet.number)  # an E/FA/M/P/S sheet is not one either
                 page.classification = {**outcome, "model": usage.get("model"), "processed_at": now().isoformat()}
+                if retrying_legacy and outcome["kind"] == FLOOR_PLAN and sheet.id not in refresh_pages:
+                    # This page was previously excluded solely because its scale had not been read. Its own schedule
+                    # can now contribute definitions when the catalog is rebuilt.
+                    page.wall_types = None
                 if outcome["kind"] == FLOOR_PLAN:
                     db.refresh(sheet, with_for_update=True)
                     verify_sheet_from_pdf(db, sheet, document[sheet.page_index])
                 # The catalog holds the legends of the wall information pages and nothing else. Sections, details and
                 # notes mention wall tags in passing; those mentions are not definitions, so those pages are not read.
                 # A floor plan that prints a wall legend is read too, whether or not the model flagged it.
-                reads_tags = bool(outcome.get("has_wall_types")) or (
-                    outcome["kind"] == FLOOR_PLAN and _prints_wall_legend(lines_of[sheet.id]))
+                reads_tags = (bool(outcome.get("has_wall_types"))
+                              or outcome["kind"] == FLOOR_PLAN and _prints_wall_legend(lines_of[sheet.id])
+                              or _has_wall_definition_candidates(provider, lines_of[sheet.id]))
                 page.catalog_stage = "wall_information" if reads_tags else "ready"
-                if not reads_tags:
+                if not reads_tags and sheet.id not in refresh_pages:
                     page.wall_types = []
+                if sheet.id in refresh_pages:
+                    classified_rescan.add(sheet.id)
+                    run.result = {**run.result, "rescan_classified": sorted(classified_rescan)}
                 db.commit()
             except Exception as exc:
                 db.rollback()
@@ -607,15 +641,45 @@ def _catalog_job(run: AiRun, db: Session) -> None:
                 if isinstance(exc, SoftTimeLimitExceeded):
                     raise
                 first_failure = first_failure or exc  # the other pages are still saved: a retry reads only the missed ones
-        _ocr_pass(db, run, document, planned, budget, notes, after_classification=True)
+        _ocr_pass(db, run, document, selected_pages, budget, notes, after_classification=True)
         for index, (sheet, page) in enumerate(planned):
-            if page.wall_types is not None or page.classification is None:
+            if refresh_pages and sheet.id not in refresh_pages:
+                continue
+            retry_empty_extraction = bool(page.catalog_warning and "No wall tag rows could be read" in page.catalog_warning)
+            refreshing = sheet.id in refresh_pages - refreshed
+            if refreshing and page.catalog_error and page.catalog_stage == "page_classification":
+                continue
+            lines = jev_page_lines(sheet, document) if refreshing else None
+            if refreshing and not (page.classification or {}).get("has_wall_types") and not _has_wall_definition_candidates(provider, lines):
+                refreshed.add(sheet.id)
+                run.result = {**run.result, "rescan_completed": sorted(refreshed)}
+                db.commit()
+                continue
+            if (page.wall_types is not None and not retry_empty_extraction and not refreshing) or page.classification is None:
                 continue
             page.catalog_stage, page.catalog_error = "wall_information", None
             _stage(db, run, "wall_information", progress={"completed": index, "total": len(planned)})
             try:
+                previous = list(page.wall_types or [])
                 _read_page_types(db, run, provider, plan, sheet, page, jev_page_lines(sheet, document),
-                                 notes.get(sheet.id))
+                                 notes.get(sheet.id), **({"preserve": True} if refreshing else {}))
+                if refreshing:
+                    if configured("gemini"):
+                        with Image.open(sheet.image_path) as image:
+                            recovered, usage = _call(db, run, "gemini", provider.recheck_wall_types,
+                                                     image, jev_page_lines(sheet, document), sheet.page_index + 1)
+                        recovered = [{**record, "file_id": plan.id, "sheet_id": sheet.id,
+                                      "page_number": sheet.page_index + 1, "model": usage.get("model"),
+                                      "processed_at": now().isoformat()} for record in recovered]
+                        _assign_colors(db, run.project_id, recovered)
+                        page.wall_types = merge_definitions(page.wall_types or [], recovered)
+                    current_types = list(page.wall_types or [])
+                    page.wall_types = merge_definitions(previous, current_types)
+                    added = len(page.wall_types) - len(merge_definitions([], previous))
+                    refreshed.add(sheet.id)
+                    run.result = {**run.result, "rescan_completed": sorted(refreshed),
+                                  "rescan_added": (run.result or {}).get("rescan_added", 0) + added}
+                    db.commit()
             except Exception as exc:
                 db.rollback()
                 page.catalog_error = str(exc)[:1000] if isinstance(exc, llm.AIError) else "Wall information extraction failed."
@@ -625,7 +689,14 @@ def _catalog_job(run: AiRun, db: Session) -> None:
                 first_failure = first_failure or exc
     # Wall heights are not measured here: no model reads the sections during the analysis. The estimator asks for a
     # measurement one wall type at a time from the chatbot (POST /sheets/{id}/section-heights).
-    _mark_all_floor_plans(run, db, planned, partial=first_failure is not None)
+    _save_definition_links(db, run, selected_pages)
+    if not refresh_pages:
+        _mark_all_floor_plans(run, db, planned, partial=first_failure is not None)
+    if refresh_pages:
+        run.result = {**run.result, "rescan_report":
+                      f"Rechecked {len(refreshed)} pages; recovered {(run.result or {}).get('rescan_added', 0)} "
+                      "distinct wall definitions. Exact duplicates were merged; earlier source definitions were retained."}
+        db.commit()
     if first_failure:  # everything else is done and saved; the run says what failed, and a retry reads only that
         raise first_failure
     _stage(db, run, "wall_identification", progress={"completed": len(planned), "total": len(planned)})
@@ -633,6 +704,68 @@ def _catalog_job(run: AiRun, db: Session) -> None:
 
 def _prints_wall_legend(lines: list[dict]) -> bool:
     return any(len(line["text"].strip()) <= 80 and WALL_TABLE.search(line["text"]) for line in lines)
+
+
+def merge_definitions(previous: list[dict], current: list[dict]) -> list[dict]:
+    """Only equal tag and specification text are duplicates. Distinct printed specifications keep their evidence."""
+    merged = {}
+    for entry in [*previous, *current]:
+        key = (tag_key(entry["tag"]), " ".join(str(entry.get("description") or "").casefold().split()))
+        merged[key] = entry
+    return list(merged.values())
+
+
+def _save_definition_links(db: Session, run: AiRun, planned: list) -> None:
+    from app.core.context_db import ContextSessionLocal, init_context_database
+    from app.services.ai.assistant_retrieval import linked_page_evidence
+
+    if not init_context_database():
+        return
+    try:
+        files = [key for (key,) in db.query(PlanFile.id).filter_by(project_id=run.project_id, archived_at=None)]
+        with ContextSessionLocal() as context:
+            for sheet, page in planned:
+                if not page.wall_types:
+                    continue
+                links = linked_page_evidence(context, files, [sheet.id])
+                # Page text is stored once in document context. Definitions retain links instead of copies of it.
+                page.wall_types = [{**entry, "related_sheet_ids": [link["sheet_id"] for link in links]}
+                                   for entry in page.wall_types]
+        db.commit()
+    except SoftTimeLimitExceeded:
+        raise
+    except Exception:
+        db.rollback()
+        log.exception("Referenced wall information could not be refreshed")
+
+
+def _has_wall_definition_candidates(provider, lines: list[dict]) -> bool:
+    """Catch a wall assembly table even when its title block or headings do not say "wall schedule"."""
+    if not lines:
+        return False
+    try:
+        return any(provider.wall_evidence(provider._clean_description(item))
+                   for item in provider._all_legend_candidates(lines))
+    except (KeyError, TypeError, ValueError):
+        # A malformed text box should not prevent the rest of the PDF from being classified.
+        log.exception("Could not inspect a possible wall definition table")
+        return False
+
+
+def _legacy_scale_demoted(page: WallPage) -> bool:
+    classification = page.classification or {}
+    evidence = classification.get("evidence") or {}
+    return (classification.get("kind") != FLOOR_PLAN and evidence.get("was") == FLOOR_PLAN
+            and evidence.get("printed_scale") is False
+            and "No scale is printed on this page" in (classification.get("reason") or ""))
+
+
+def catalog_retry_pages(db: Session, plan: PlanFile) -> int:
+    """Previously excluded scale-demoted plans and wall schedules whose printed rows were unreadable."""
+    rows = _sheet_rows(db, project_id=plan.project_id, file_id=plan.id).all()
+    return sum(1 for _, page in rows if page is not None and (
+        _legacy_scale_demoted(page)
+        or bool(page.catalog_warning and "No wall tag rows could be read" in page.catalog_warning)))
 
 
 PARTIAL = "partial_catalog"  # in a page's coverage: searched while some page of the PDF could not be read
@@ -644,9 +777,10 @@ def _floor_plans(rows) -> list[tuple[Sheet, WallPage]]:
 
 
 def unsearched_plans(db: Session, plan: PlanFile) -> list[tuple[Sheet, WallPage]]:
-    """This PDF's floor plans whose tags were never searched, when there are wall types to search for."""
+    """This PDF's scale-verified floor plans whose tags are ready to search."""
     rows = _sheet_rows(db, project_id=plan.project_id, file_id=plan.id).all()
-    left = [(sheet, page) for sheet, page in _floor_plans(rows) if page.detected_at is None]
+    left = [(sheet, page) for sheet, page in _floor_plans(rows)
+            if page.detected_at is None and scale_verified(sheet)]
     return left if left and catalog(db, left[0][0]) else []
 
 
@@ -655,6 +789,7 @@ def _waiting_elsewhere(db: Session, project_id: str, file_id: str) -> list[tuple
     no wall types yet (the legend is in another PDF)."""
     left = [(sheet, page) for sheet, page in _floor_plans(_sheet_rows(db, project_id=project_id).all())
             if sheet.file_id != file_id and page.detected_at is None
+            and scale_verified(sheet)
             and not (page.catalog_warning or "").startswith(MARK_FAILED)]
     done = {key for key in {sheet.file_id for sheet, _ in left}
             if (run := latest_run(db, file_id=key)) and run.status == "done"}
@@ -696,7 +831,7 @@ def classification_stopped(db: Session, plan: PlanFile) -> str | None:
 
 def unclassified_pages(db: Session, plan: PlanFile) -> int:
     rows = _sheet_rows(db, project_id=plan.project_id, file_id=plan.id).all()
-    return sum(1 for _, page in rows if page is None or page.classification is None)
+    return sum(1 for _, page in rows if page is None or page.classification is None or _legacy_scale_demoted(page))
 
 
 def tag_search_state(db: Session, plan: PlanFile) -> tuple[str, str]:
@@ -706,6 +841,8 @@ def tag_search_state(db: Session, plan: PlanFile) -> tuple[str, str]:
     rows = _sheet_rows(db, project_id=plan.project_id, file_id=plan.id).all()
     plans = _floor_plans(rows)
     unsearched = [(sheet, page) for sheet, page in plans if page.detected_at is None]
+    awaiting_scale = [(sheet, page) for sheet, page in unsearched if not scale_verified(sheet)]
+    searchable = [(sheet, page) for sheet, page in unsearched if scale_verified(sheet)]
     searched = len(plans) - len(unsearched)
     run = latest_run(db, file_id=plan.id)
     stalled = bool(run and _stalled(run))
@@ -715,11 +852,20 @@ def tag_search_state(db: Session, plan: PlanFile) -> tuple[str, str]:
     if run and run.status in ACTIVE and not stalled:
         if not types_read:
             return "running", "Waiting for the pages and wall types to be read"
+        if not searchable and awaiting_scale:
+            return "running", f"Waiting for a verified scale on {len(awaiting_scale)} floor plan(s) before searching tags"
         if not unsearched:
             others = len(_waiting_elsewhere(db, plan.project_id, plan.id))
             if others:
                 return "running", f"Finding wall tags: {others} floor plans of other PDFs left"
-        return "running", f"Finding wall tags: {searched} of {len(plans)} floor plans"
+        return "running", f"Finding wall tags: {searched} of {len(plans) - len(awaiting_scale)} scale-verified floor plans"
+    active_sheet_runs = [(sheet, latest_run(db, sheet_id=sheet.id)) for sheet, _ in plans]
+    active_sheet_runs = [(sheet, item) for sheet, item in active_sheet_runs if item and item.status in ACTIVE]
+    if active_sheet_runs:
+        sheet, active = active_sheet_runs[0]
+        if not _stalled(active):
+            return "running", f"Running wall takeoff on floor plan page {sheet.page_index + 1}"
+        return "failed", f"Wall takeoff on page {sheet.page_index + 1} did not finish. Retry Run Takeoff on that page."
     failed = stalled or bool(run and run.status == "failed")
     reason = "The worker did not finish this job." if stalled else (run and run.error) or "The analysis failed."
     if not classified:
@@ -727,33 +873,40 @@ def tag_search_state(db: Session, plan: PlanFile) -> tuple[str, str]:
         if stopped:
             return "failed", f"Wall tags were not searched: {stopped[:300]} Retry the analysis on the project page."
         return "running", "Waiting for the pages to be classified"
+    unreadable = [page.catalog_warning for _, page in rows if page and page.catalog_warning
+                  and "No wall tag rows could be read" in page.catalog_warning]
+    if unreadable:
+        return "failed", f"Wall type information was present but could not be read: {unreadable[0][:300]} Retry the analysis on the project page."
     if not plans:
         return "done", "No floor plans in this PDF, so there are no tags to find"
     if not unsearched:
         return "done", f"Wall tags searched on all {len(plans)} floor plans"
-    if not catalog(db, unsearched[0][0]) and (types_read or not failed):
-        return "done", "No wall types were found, so there are no tags to find"
+    if not catalog(db, (searchable or unsearched)[0][0]) and (types_read or not failed):
+        return "done", "No wall types were found in this PDF, so there are no wall tags to find."
+    if not searchable:
+        return "done", f"Tag search is waiting for a verified scale on {len(awaiting_scale)} floor plan(s). Set the scale and run takeoff to find their wall tags."
     if failed:
         return "failed", f"Wall tags were found on {searched} of {len(plans)} floor plans: {reason[:300]} {retry}"
     warnings = [page.catalog_warning for _, page in unsearched if (page.catalog_warning or "").startswith(MARK_FAILED)]
     if run and not warnings and _analysis_going(db, plan.project_id):
         return "done", f"{len(unsearched)} floor plans will be searched with the PDF being processed"
-    pages = ", ".join(str(sheet.page_index + 1) for sheet, _ in unsearched[:12]) + (" and more" if len(unsearched) > 12 else "")
+    pages = ", ".join(str(sheet.page_index + 1) for sheet, _ in searchable[:12]) + (" and more" if len(searchable) > 12 else "")
     detail = f" ({warnings[0][len(MARK_FAILED):][:200]})" if warnings else ""
     return "failed", f"Wall tags could not be found on page(s) {pages}{detail}. {retry}"
 
 
 def _mark_all_floor_plans(run: AiRun, db: Session, planned: list[tuple[Sheet, WallPage]],
                           partial: bool = False) -> None:
-    """Find every catalog tag on every floor plan while the PDF is processed, whether or not its scale is verified, so
-    the marks show as soon as it is. A page already searched is never searched again.
+    """Find catalog tags on scale-verified floor plans while the PDF is processed. Unscaled plans wait for Run Takeoff.
+    A page already searched is never searched again.
 
     The plans are searched a few at a time (the model's answer is the wait). A floor plan that cannot be read does not
     stop the others; its warning says what to do. With ``partial`` (a page of the PDF could not be read, so a legend may
     be missing) the pages say so and are searched again by the retry, which only adds marks.
     """
     plans = [(sheet, page) for sheet, page in _floor_plans(planned)
-             if page.detected_at is None or (page.detection_coverage or {}).get(PARTIAL)]
+             if scale_verified(sheet)
+             and (page.detected_at is None or (page.detection_coverage or {}).get(PARTIAL))]
     plans += _waiting_elsewhere(db, run.project_id, run.file_id)
     # With no wall types there is nothing to search for, and the pages must stay unsearched for when there are.
     if not plans or not catalog(db, plans[0][0]):
@@ -1208,17 +1361,17 @@ def _verify(run: AiRun, db: Session, sheet: Sheet, image: Image.Image, walls: li
 
 def _floor_job(run: AiRun, db: Session) -> None:
     sheet, page = _load_floor_plan(run, db)
+    db.refresh(sheet, with_for_update=True)
+    check_saved_pdf_scale(db, sheet)
+    _stage(db, run, "scale_verification", progress=None)
+    if not _verified_scale(db, run, sheet):
+        return
     with Image.open(sheet.image_path) as image:
         checkpoint = run.result or {}
         if page.detected_at is None or (checkpoint.get("rescan") and not checkpoint.get("rescan_complete")):
             if not configured("jev"):
                 raise llm.AIError("Configure TYPESAFE_API_KEY and turn off AI mock mode to identify walls.")
             _detect(run, db, sheet, page, image)
-        db.refresh(sheet, with_for_update=True)
-        check_saved_pdf_scale(db, sheet)
-        _stage(db, run, "scale_verification", progress=None)
-        if not _verified_scale(db, run, sheet):
-            return
         if page.red_ready_at is None:
             page.red_ready_at = now()
         _stage(db, run, "red_detection")

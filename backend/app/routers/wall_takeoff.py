@@ -51,7 +51,7 @@ class BuildIn(BaseModel):
     sides: list[SideIn] = Field(min_length=1, max_length=2)
     include_framing: bool = True
     stud_spacing_in: float = Field(default=16.0, gt=0, le=48)
-    scope: Literal["type", "run"] = "type"  # every wall of this type, or only this wall
+    scope: Literal["type", "run"] = "run"
 
 
 class TagColorIn(BaseModel):

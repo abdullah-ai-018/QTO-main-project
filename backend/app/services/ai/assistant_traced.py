@@ -12,7 +12,7 @@ from collections import defaultdict
 from sqlalchemy.orm import Session
 
 from app.services.units import feet_inches
-from app.models import Classification, Sheet, TakeoffItem
+from app.models import Classification, Project, Sheet, TakeoffItem
 from app.services.takeoff.materials import second_face, summarize, valid_parts
 
 # Words that show a question is about the traced walls, so their block goes first.
@@ -60,7 +60,8 @@ def traced_evidence(db: Session, project_id: str, question_text: str = "") -> di
         text = f"{header} No wall has been traced yet. {heights_line}"
         return _block(text, None)
 
-    result = summarize(classes, items, {}, ppf, heights)
+    project = db.get(Project, project_id)
+    result = summarize(classes, items, (project.settings or {}) if project else {}, ppf, heights)
     by_id = {c.id: c for c in classes}
     ids = {i.id for i in items}
     parts = [header, heights_line]
@@ -107,6 +108,10 @@ def traced_evidence(db: Session, project_id: str, question_text: str = "") -> di
         line.append(f"By floor: {where}.")
         undecided = cond.is_drywall is None and not cond.build and not any((i.evidence or {}).get("build") for i in mine)
         if row["board_applies"]:
+            for group in row.get("material_variants", []):
+                names = "; ".join(f"{face['name']} {face['material'] or 'unspecified board'} "
+                                  f"x {face['layers']} layers" for face in group["faces"])
+                line.append(f"Material group: {group['item_count']} walls, {names}, {group['wall_sqft']} sq ft of wall.")
             sides = "; ".join(
                 f"{d['side']}: {d['material'] or 'board (material not chosen)'}, {d['layers']} "
                 f"{'layer' if d['layers'] == 1 else 'layers'}, {_num(d['sqft'], 0)} sq ft of board" for d in row["sides_detail"])

@@ -4,9 +4,9 @@ import { useMemo, useState } from "react";
 import Icon from "@/components/layout/Icon";
 import { parseFeet } from "@/lib/geometry";
 import { usePopup } from "@/lib/popup";
-import type { WallPart } from "@/lib/types";
-import { SectionChips, useSectionHeights, variantHeight } from "./SectionHeights";
-import { groupHeights, heightOf, isHeight, useFloorHeights, type WallHeight } from "./TagPicker";
+import type { Point, WallPart } from "@/lib/types";
+import { LowWallHeight, SectionChips, useSectionHeights, variantHeight } from "./SectionHeights";
+import { groupHeights, heightOf, isHeight, manualWallHeight, useFloorHeights, type WallHeight } from "./TagPicker";
 
 interface Props {
   sheetId: string;
@@ -14,6 +14,7 @@ interface Props {
   color: string;
   /** The traced length of the whole wall in feet. */
   lengthFt: number;
+  points: Point[];
   /** The wall's parts today (none = one height for the whole wall) and the one height it has now. */
   parts: WallPart[];
   current: WallHeight | null;
@@ -48,7 +49,7 @@ function startRows(parts: WallPart[], length: number, current: WallHeight | null
  * the last part always takes the rest, so the parts always add up to the wall. Heights come from the same chips as
  * the wall picker, or are typed.
  */
-export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, parts, current, onSave, onClear, onCancel }: Props) {
+export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, points, parts, current, onSave, onClear, onCancel }: Props) {
   const box = usePopup<HTMLDivElement>(onCancel); // Escape or the X closes it; nothing is saved
   const floorHeights = useFloorHeights(sheetId);
   const groups = useMemo(() => groupHeights(floorHeights), [floorHeights]);
@@ -57,6 +58,7 @@ export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, parts,
   const [active, setActive] = useState(0);
   const [typed, setTyped] = useState("");
   const [saving, setSaving] = useState(false);
+  const [checkingLow, setCheckingLow] = useState(false);
 
   const lastIndex = rows.length - 1;
   const usedBefore = rows.slice(0, lastIndex).reduce((sum, r) => sum + r.feet, 0);
@@ -70,7 +72,7 @@ export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, parts,
     const ok = Number.isFinite(feet) && feet >= 0;
     setRows((rs) => rs.map((r, n) => (n === i ? { ...r, text, feet: ok ? Math.min(feet, lengthFt) : r.feet } : r)));
   }
-  function setHeight(i: number, height: WallHeight, source: WallPart["source"] = "estimator") {
+  function setHeight(i: number, height: WallHeight | null, source: WallPart["source"] = "estimator") {
     setRows((rs) => rs.map((r, n) => (n === i ? { ...r, height, source } : r)));
   }
   function addPart() {
@@ -87,7 +89,7 @@ export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, parts,
   }
 
   async function save() {
-    if (problem) return;
+    if (problem || checkingLow || saving) return;
     setSaving(true);
     let given = 0;
     const out: WallPart[] = rows.map((r, i) => {
@@ -111,10 +113,14 @@ export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, parts,
       <p className="xs muted" style={{ margin: 0 }}>
         Give each part its length and its height. The last part takes the rest of the wall, so the parts always add up.
       </p>
+      <button type="button" className="ghost small" disabled={saving || checkingLow}
+        onClick={() => { setRows([{ feet: lengthFt, text: String(lengthFt), height: current, source: "estimator" }]); setActive(0); setTyped(""); }}>
+        One height for the whole wall
+      </button>
 
       <ol className="wh-rows">
         {rows.map((r, i) => (
-          <li key={i} className={`wh-row ${active === i ? "on" : ""}`} onClick={() => setActive(i)}>
+          <li key={i} className={`wh-row ${active === i ? "on" : ""}`} onClick={() => { setActive(i); setTyped(""); }}>
             <b className="wh-n">{i + 1}</b>
             {i === lastIndex ? (
               <span className="wh-len" title="The rest of the wall">{Math.max(lengths[i], 0).toFixed(1)} ft (the rest)</span>
@@ -157,12 +163,15 @@ export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, parts,
         <SectionChips state={section} sheetId={sheetId} tag={tag} withButton={false}
           isOn={(v) => { const mine = rows[active]?.height; return !!mine && mine.label === variantHeight(v).label && Math.abs(mine.feet - v.height_ft) < 0.01; }}
           onPick={(v) => { setHeight(active, variantHeight(v), "section"); setTyped(""); }} />
+        {rows.length === 1 && <LowWallHeight sheetId={sheetId} tag={tag} points={points}
+          onStart={() => { setTyped(""); setHeight(0, null); }} onChecking={setCheckingLow}
+          onPick={(value) => { setTyped(""); setHeight(0, value, "section"); }} />}
         <div className="tp-typed">
-          <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={`Or type it, for example 4' or 10'-6"`} aria-label="Part height typed"
-            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); const f = parseFeet(typed); if (f) { setHeight(active, { feet: f, label: `Typed: ${typed.trim()}` }); setTyped(""); } } }} />
-          <button type="button" className="small" disabled={!typed.trim() || parseFeet(typed) === null}
-            title={typed.trim() && parseFeet(typed) === null ? `Type a height like 10'-0" or 10.5` : "Type a height first"}
-            onClick={() => { const f = parseFeet(typed); if (f) { setHeight(active, { feet: f, label: `Typed: ${typed.trim()}` }); setTyped(""); } }}>Use</button>
+          <label className="xs muted">Manual height
+            <input value={typed} maxLength={40} placeholder={`4'-6", 4.5 ft, or 18"`} aria-label="Part height typed"
+              onChange={(e) => { setTyped(e.target.value); setHeight(active, manualWallHeight(e.target.value)); }}
+              onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void save(); } }} />
+          </label>
         </div>
       </div>
 
@@ -175,7 +184,7 @@ export default function WallHeightsPopup({ sheetId, tag, color, lengthFt, parts,
       <div className="tp-actions">
         {parts.length > 0 && <button className="small" type="button" disabled={saving} onClick={() => { setSaving(true); void onClear().then((ok) => { if (!ok) setSaving(false); }); }}>Back to one height</button>}
         <button className="small" type="button" onClick={onCancel}>Cancel</button>
-        <button className="small primary" type="button" disabled={!!problem || saving} onClick={save}>{saving ? "Saving…" : "Save"}</button>
+        <button className="small primary" type="button" disabled={!!problem || saving || checkingLow} onClick={save}>{saving ? "Saving…" : "Save"}</button>
       </div>
     </div>
   );

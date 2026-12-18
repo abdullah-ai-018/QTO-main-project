@@ -297,7 +297,7 @@ def _calc(run: dict, condition, project_settings: dict) -> list[dict]:
         from app.services.takeoff.materials import sheet_groups
         groups = sheet_groups(condition, run["sides_detail"], project_settings)
         rows.append({"item": "Sheets", "formula": "; ".join(
-            f"{g['sqft']:g} × (1 + {condition.waste_pct:g}% waste) ÷ {g['area']:g} sq ft per sheet ({g['size']} ft)" for g in groups)
+            f"{g['material'] or 'Board'}: {g['sqft']:g} × (1 + {condition.waste_pct:g}% waste) ÷ {g['area']:g} sq ft per sheet ({g['size']} ft)" for g in groups)
             + f" = {run['board_sheets']} sheets, rounded up"})
     if run["studs"]:
         rows.append({"item": "Studs", "formula": f"{length:g} ft × 12 ÷ {condition.stud_spacing_in:g} in spacing, "
@@ -328,7 +328,7 @@ def sheet_takeoff(db: Session, sheet: Sheet, project_settings: dict) -> dict:
     project_rows = {row["classification_id"]: row for row in project["rows"]}
     by_id = {c.id: c for c in classes}
     keep = ("quantity", "item_count", "height_ft", "wall_sqft", "board_applies", "sides_detail", "board_sqft", "board_sheets",
-            "board_size", "studs", "track_lf", "screws", "tape_lf", "mud_buckets", "missing_scale")
+            "board_size", "studs", "track_lf", "screws", "tape_lf", "mud_buckets", "missing_scale", "material_variants")
     rows = []
     for row in floor["rows"]:
         if not row["item_count"]:

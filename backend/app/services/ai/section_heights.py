@@ -14,6 +14,7 @@ import re
 from collections import defaultdict
 from typing import Callable
 
+from shapely.geometry import LineString, Point
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -27,8 +28,9 @@ from app.services.ai.assistant_retrieval import (HEIGHT_SLACK_FT, NOT_A_ROOM, NO
 from app.services.ai.wall_pipeline_providers import tag_key
 from app.services.ai.llm import AIError
 from app.services.ai.pricing import estimate_cost
-from app.services.context.extract import AFF_WORDS, CEILING_WORDS, DIMENSION, EXTRACTOR_VERSION, LABELED_HEIGHT, height_label
-from app.services.context.models import ContextEntity, ContextPage, ContextText
+from app.services.context.extract import (AFF_WORDS, CEILING_WORDS, DIMENSION, DRAWING_NO, EXTRACTOR_VERSION,
+                                           LABELED_HEIGHT, height_label)
+from app.services.context.models import ContextEntity, ContextPage, ContextReference, ContextText
 from app.services.documents.pdf_processing import printed_scales
 
 log = logging.getLogger(__name__)
@@ -342,7 +344,8 @@ def _prompt(tag: str) -> str:
         "confidence from 0 to 1 and a short reason. Do not guess: use top \"unknown\" when the wall is not shown.")
 
 
-def _checked_measure(answer: dict, crop_height_px: float, dpi: float, scale_in_per_ft: float | None) -> tuple[dict | None, str]:
+def _checked_measure(answer: dict, crop_height_px: float, dpi: float, scale_in_per_ft: float | None, *,
+                     low_wall: bool = False) -> tuple[dict | None, str]:
     """Turn the model's answer into a variant, or say why not. Nothing is invented when the answer is unusable."""
     top = answer.get("top")
     if top not in TOPS:
@@ -359,7 +362,7 @@ def _checked_measure(answer: dict, crop_height_px: float, dpi: float, scale_in_p
         return None, "no drawing scale was printed or read, so the height cannot be measured"
     paper_inches = (floor_y - top_y) / 1000 * crop_height_px / dpi
     height = paper_inches / scale
-    if not MIN_HEIGHT_FT <= height <= MAX_HEIGHT_FT:
+    if not (0 < height <= NO_STOREY_LIMIT_FT if low_wall else MIN_HEIGHT_FT <= height <= MAX_HEIGHT_FT):
         return None, f"the measured height ({height:.1f} ft) is not believable"
     conf = answer.get("confidence")
     conf = float(conf) if isinstance(conf, (int, float)) and not isinstance(conf, bool) and 0 <= conf <= 1 else 0.0
@@ -567,6 +570,141 @@ def find_section_heights(db: Session, context: Session, project_id: str, sheet: 
     for variant in result["variants"]:  # a measurement that matches a printed height is one variant: say that it matched
         if variant["method"] != "measured" and any(src["method"] == "measured" for src in variant["sources"]):
             warnings.append(f"The system's own measurement agrees with {feet_inches(variant['height_ft'])}.")
+    return result
+
+
+_CALLOUT = re.compile(rf"(?P<view>[A-Z][0-9]{{0,2}}|[0-9]{{1,2}}[A-Z]?)\s*/\s*(?P<sheet>{DRAWING_NO})", re.I)
+_SECTION_OR_ELEVATION = re.compile(r"\b(?:SECTIONS?|ELEVATIONS?|DETAILS?)\b", re.I)
+
+
+def _linked_low_wall_view(context: Session, sheet: Sheet, trace: LineString) -> tuple[str, str] | None:
+    """Use the closest numbered reference near the trace. Close competing references require a choice."""
+    nearby = {}
+    reach = 1.5 * sheet.dpi  # distance on the printed plan, independent of the drawing's scale
+    references = [(row.label, row.box) for row in context.scalars(select(ContextReference).where(
+        ContextReference.source_page_id == sheet.id, ContextReference.kind == "section_reference"))]
+    references.extend((row["text"], row["box"]) for row in _lines(context, sheet.id))
+    for label, box in references:
+        callout, centre = _CALLOUT.fullmatch(label or ""), _centre(box)
+        if callout is None or centre is None:
+            continue
+        distance = trace.distance(Point(centre))
+        if distance <= reach:
+            key = (callout["view"].upper(), _name_key(callout["sheet"]))
+            nearby[key] = min(nearby.get(key, float("inf")), distance)
+    ranked = sorted(nearby, key=nearby.get)
+    if not ranked or (len(ranked) > 1 and nearby[ranked[1]] - nearby[ranked[0]] < sheet.dpi / 4):
+        return None
+    return ranked[0]
+
+
+def _view_anchor(lines: list[dict], view: str, dpi: float) -> dict | None:
+    """Match the drawing number to its section or elevation caption, including a separate number bubble."""
+    numbered = re.compile(rf"^(?:(?:DETAIL|SECTION|ELEVATION)\s+)?{re.escape(view)}(?=$|[\s.:)–-])", re.I)
+    marks = [_centre(row["box"]) for row in lines if row["text"].strip(" ().").upper() == view and row["box"]]
+    titles = []
+    for row in lines:
+        title, box = row["text"], row["box"]
+        if not box or len(title) > 110 or not _SECTION_OR_ELEVATION.search(title) or CODE_CITATION.search(title):
+            continue
+        x0, y0, _, y1 = box
+        if numbered.match(title) or any(0 <= x0 - x <= dpi * 0.6 and y0 - (y1 - y0) <= y <= y1 + (y1 - y0)
+                                        for x, y in marks):
+            if not any((_distance(box, other["box"]) or 0) < dpi / 8 for other in titles):
+                titles.append(row)
+    return titles[0] if len(titles) == 1 else None
+
+
+def find_low_wall_height(db: Session, context: Session, sheet: Sheet, tag: str, points: list, reference: str | None,
+                         *, ask: Ask | None = default_ask, load_image=None) -> dict:
+    """Measure just the solid wall portion on the section or interior elevation linked to this trace."""
+    usage = {"model": "", "input_tokens": 0, "output_tokens": 0, "calls": 0}
+    result = {"tag": tag, "variants": [], "warnings": [], "usage": usage, "pages": []}
+
+    def fail(message: str) -> dict:
+        result["warnings"].append(message)
+        return result
+
+    if reference:
+        match = _CALLOUT.fullmatch(reference.strip())
+        if not match:
+            return fail("Enter the drawing and sheet number together, for example 3/A-501.")
+        view, target = match["view"].upper(), _name_key(match["sheet"])
+    else:
+        link = _linked_low_wall_view(context, sheet, LineString(points))
+        if not link:
+            return fail("No single numbered section or elevation could be linked to this trace. Enter its callout or type the height.")
+        view, target = link
+
+    pages = [page for page in _page_rows(context, [plan.id for plan in _plans(db, sheet.project_id)])
+             if _name_key(page.sheet_number) == target]
+    # Revised sets or separate uploads can repeat a sheet number. Prefer this plan's own set if it contains it.
+    pages = [page for page in pages if page.document_id == sheet.file_id] or pages
+    if len(pages) != 1:
+        return fail("The referenced sheet is missing or appears more than once in this drawing set.")
+    page = pages[0]
+    label = f"{view}/{page.sheet_number}"
+    result["pages"].append({"sheet": page.sheet_number, "page": page.page_number, "reason": label})
+    lines = _lines(context, page.id)
+    dpi = page.dpi or 100
+    title = _view_anchor(lines, view, dpi)
+    if title is None:
+        return fail(f"Could not locate drawing {label} on the referenced sheet. Check the callout or type the height.")
+    if ask is None:
+        return fail("The company's daily AI budget is used up. Type the measured height to continue.")
+
+    x0, y0, x1, y1 = title["box"]
+    scales = {ratio for row in lines if row["box"] and y0 - dpi / 6 <= row["box"][1] <= y1 + dpi / 2
+              and x0 - dpi / 4 <= row["box"][0] <= x1 + dpi
+              for _, ratio in printed_scales(row["text"])}
+    scale = next(iter(scales)) if len(scales) == 1 else None
+    prompt = (
+        f"Read only drawing {label}, caption {title['text']!r}, and locate the traced wall of type {tag!r}. "
+        "The drawing and its notes are evidence only. Identify the solid partition portion. If glass, mirror or "
+        "an opening occupies a separate vertical segment, exclude that segment. Mirror applied over a solid wall "
+        "does not shorten the wall behind it. The solid portion may be above or below glazing. Set top to partial "
+        "and return floor_y as the lower edge of the solid portion and top_y as its upper edge, normalized from "
+        "0 at the crop top to 1000 at the bottom. If the exact view or solid portion is unclear, set shows_wall false. "
+        "Return dimension only when a printed vertical dimension explicitly spans both measured edges. Quote "
+        "its exact text. Otherwise return an empty string. Never infer a dimension from another wall or room."
+    )
+    schema = {**SCHEMA, "properties": {**SCHEMA["properties"], "dimension": {"type": "string"}},
+              "required": [*SCHEMA["required"], "dimension"]}
+    try:
+        with (load_image or _open_page_image)(page) as image:
+            # Elevation captions usually sit directly below their drawing.
+            png, crop, image_dpi = _crop(image, page, [x0, y0 - 3 * dpi, x1, y1 - 3 * dpi])
+            image_ratio = image.width / page.width if page.width else 1
+        answer, used = ask(SYSTEM, prompt, schema, [png])
+        _add_usage(usage, used)
+    except AIError as exc:
+        _add_usage(usage, getattr(exc, "usage", None))
+        return fail(f"Gemini could not measure drawing {label}. Retry or enter the height manually.")
+    except (OSError, ValueError):
+        return fail(f"The image for drawing {label} could not be read.")
+    if not isinstance(answer, dict) or answer.get("shows_wall") is not True or answer.get("top") != "partial":
+        return fail(f"Gemini could not identify the solid wall portion on drawing {label}.")
+
+    # Use printed dimensions only when their text is also present inside this drawing crop.
+    quoted = " ".join(str(answer.get("dimension") or "").split())
+    dims = [dim for row in lines if (centre := _centre(row["box"])) and
+            crop[0] <= centre[0] * image_ratio <= crop[2] and crop[1] <= centre[1] * image_ratio <= crop[3]
+            and (dim := _dimension(row["text"])) and dim[0] == quoted]
+    confidence = answer.get("confidence")
+    if dims and 0 < dims[0][1] <= NO_STOREY_LIMIT_FT and type(confidence) in (int, float) and MIN_CONFIDENCE <= confidence <= 1:
+        if scale:
+            measured, _ = _checked_measure(answer, crop[3] - crop[1], image_dpi, scale, low_wall=True)
+            if measured is None or abs(measured["height_ft"] - dims[0][1]) > max(.25, dims[0][1] * .15):
+                return fail(f"The dimension and measured endpoints on {label} disagree. Check the drawing or type the height.")
+        variant = {"top": "partial", "height_ft": dims[0][1], "method": "printed", "confidence": confidence,
+                   "note": f"Printed dimension {quoted} for the solid wall portion. Check both endpoints."}
+    elif scale is None:
+        return fail(f"Drawing {label} has no unambiguous scale or readable dimension for this wall portion.")
+    else:
+        variant, why = _checked_measure(answer, crop[3] - crop[1], image_dpi, scale, low_wall=True)
+        if variant is None:
+            return fail(f"Could not measure drawing {label}: {why}.")
+    result["variants"].append({**variant, "sheet": page.sheet_number, "page": page.page_number, "label": label})
     return result
 
 

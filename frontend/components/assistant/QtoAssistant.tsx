@@ -268,7 +268,7 @@ export default function QtoAssistant() {
       if (token !== requestRef.current) return;
       setMessages((prev) => [...prev, {
         id: messageId(), role: "assistant", content: reply.answer, status: reply.status,
-        citations: reply.citations, suggestions: reply.suggestions,
+        citations: reply.citations, suggestions: reply.suggestions, clarification: reply.clarification,
         heightOptions: reply.heightOptions, measure: reply.measure ?? null,
       }]);
     } catch (error) {

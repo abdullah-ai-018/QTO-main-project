@@ -62,37 +62,42 @@ def _context_session(file_id: str):
             connection.commit()
 
 
-def index_saved_pdf(file_id: str, retry_incomplete: bool = True) -> None:
+def index_saved_pdf(file_id: str, retry_incomplete: bool = True, *, force: bool = False,
+                    page_ids: list[str] | None = None) -> bool:
     """Index an existing upload one page at a time and reuse its original sheet IDs."""
     if not init_context_database():
-        return
+        return False
     started = time.monotonic()
     try:
         with _context_session(file_id) as context:
             if context is None:
                 log.info("Context indexing skipped for PDF %s: another run is indexing it", file_id)
-                return
+                return False
             with SessionLocal() as source:
                 plan = source.get(PlanFile, file_id)
                 if plan is None or plan.status != "ready":
-                    return
+                    return False
                 plan.context_index_started_at = datetime.now(timezone.utc)
                 plan.context_index_error = None
                 source.commit()
                 log.info("Context indexing started for PDF %s (%d pages)", file_id, plan.page_count)
-                _index_pages(source, context, plan, retry_incomplete)
+                if force or page_ids is not None:
+                    _index_pages(source, context, plan, retry_incomplete, force=force, page_ids=page_ids)
+                else:
+                    _index_pages(source, context, plan, retry_incomplete)
     except SoftTimeLimitExceeded:
         log.warning("Context indexing for PDF %s stopped at its soft time limit after %.0f s; the pages not saved are "
                     "pending", file_id, time.monotonic() - started)
         _mark_pending_pages(file_id)
         _finish(file_id, STOPPED_NOTE)
-        return
+        return False
     except Exception:
         log.exception("Context indexing failed for PDF %s after %.0f s", file_id, time.monotonic() - started)
         _finish(file_id, FAILED_NOTE)
         raise
     _finish(file_id, None)
     log.info("Context indexing finished for PDF %s in %.0f s", file_id, time.monotonic() - started)
+    return True
 
 
 def _finish(file_id: str, error: str | None) -> None:
@@ -115,7 +120,8 @@ def _first_sheets(source, file_id: str) -> dict[int, Sheet]:
     return sheets
 
 
-def _index_pages(source, context, plan, retry_incomplete: bool) -> None:
+def _index_pages(source, context, plan, retry_incomplete: bool, *, force: bool = False,
+                 page_ids: list[str] | None = None) -> None:
     from app.services.context import store
     from app.services.context.extract import EXTRACTOR_VERSION
 
@@ -124,10 +130,12 @@ def _index_pages(source, context, plan, retry_incomplete: bool) -> None:
     file_id = plan.id
     statuses = store.page_statuses(context, file_id)
     stale = store.stale_pages(context, file_id, EXTRACTOR_VERSION) if retry_incomplete else set()
-    if (len(statuses) >= plan.page_count and not stale
+    if (not force and len(statuses) >= plan.page_count and not stale
             and (not retry_incomplete or all(value in (PAGE_OK, PAGE_NO_TEXT) for value in statuses.values()))):
         return
     sheets = _first_sheets(source, file_id)
+    if page_ids is not None:
+        sheets = {index: sheet for index, sheet in sheets.items() if sheet.id in page_ids}
 
     with fitz.open(plan.path) as pdf:
         store.ensure_document(context, document_id=file_id, project_id=plan.project_id, filename=plan.filename,
@@ -135,6 +143,9 @@ def _index_pages(source, context, plan, retry_incomplete: bool) -> None:
                               metadata={"size_bytes": plan.size_bytes, "pdf": pdf.metadata or {}})
         context.commit()
         source.commit()
+        if force:
+            _index_each(source, context, file_id, pdf, list(sheets.items()), statuses)
+            return
         missing = [(index, sheet) for index, sheet in sheets.items() if sheet.id not in statuses]
         if not _index_each(source, context, file_id, pdf, missing, statuses):
             return

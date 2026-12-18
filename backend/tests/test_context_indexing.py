@@ -44,6 +44,16 @@ def test_retry_indexes_an_existing_pdf_and_cleans_up_its_context(monkeypatch, tm
     indexing.index_saved_pdf("pdf")
     with secondary() as db:
         assert store.page_detail(db, "pdf", "page-1")["texts"][0]["id"] == record["texts"][0]["id"]
+    seen = []
+    original_index = indexing._index_sheet
+    def indexed(source, context, file_id, page, sheet):
+        seen.append(sheet.id)
+        return original_index(source, context, file_id, page, sheet)
+    monkeypatch.setattr(indexing, "_index_sheet", indexed)
+    assert indexing.index_saved_pdf("pdf", force=True, page_ids=["page-2"])
+    assert seen == ["page-2"]
+    with secondary() as db:
+        assert store.page_detail(db, "pdf", "page-1")["texts"][0]["id"] == record["texts"][0]["id"]
 
     with primary.begin() as db:
         indexing.remember_context_deletion(db, "document", "pdf")
