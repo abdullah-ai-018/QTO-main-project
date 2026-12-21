@@ -4,10 +4,18 @@ name: drywall-takeoff
 x-context-env: &context-env
   CONTEXT_DATABASE_URL: ${CONTEXT_DATABASE_URL:-postgresql+psycopg://drywall_context:drywall_context@context-db:5432/drywall_context}
 
+# Log files are rotated so they never fill the disk: 5 files of 10 MB per service.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 x-worker: &worker
   image: drywall-takeoff-backend:dev
   pull_policy: never
   restart: unless-stopped
+  logging: *logging
   env_file: .env
   environment: *context-env
   depends_on:
@@ -18,6 +26,10 @@ services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
+    logging: *logging
+    mem_limit: ${DB_MEM_LIMIT:-1g}
+    # Several API and worker processes each keep a pool of connections; the default of 100 leaves little room for that.
+    command: postgres -c max_connections=200
     environment:
       POSTGRES_USER: drywall
       POSTGRES_PASSWORD: ${DB_PASSWORD:-drywall}
@@ -35,6 +47,12 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    logging: *logging
+    mem_limit: ${REDIS_MEM_LIMIT:-256m}
+    # The queue is written to disk every second, so a restart of Redis no longer loses waiting jobs and uploads.
+    command: redis-server --appendonly yes --appendfsync everysec
+    volumes:
+      - redisdata:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 3s
@@ -44,6 +62,8 @@ services:
   context-db:
     image: postgres:16-alpine
     restart: unless-stopped
+    logging: *logging
+    mem_limit: ${CONTEXT_DB_MEM_LIMIT:-512m}
     environment:
       POSTGRES_USER: drywall_context
       POSTGRES_PASSWORD: ${CONTEXT_DB_PASSWORD:-drywall_context}
@@ -58,6 +78,13 @@ services:
 
   backend:
     restart: unless-stopped
+    logging: *logging
+    # A hard ceiling per container (override in .env). One runaway process is stopped and restarted, instead of
+    # taking the whole machine down. The sum of all ceilings is above a small machine's RAM on purpose: they rarely peak together.
+    mem_limit: ${BACKEND_MEM_LIMIT:-3g}
+    # Several processes answer requests at once, so one slow request (a clean view, an export) never blocks the rest.
+    # API_WORKERS=1 gives the old single-process behaviour. Behind a reverse proxy add FORWARDED_ALLOW_IPS=<proxy address>.
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${API_WORKERS:-3} --proxy-headers
     build:
       context: ./backend
       args:
@@ -89,6 +116,7 @@ services:
 
   worker:
     <<: *worker
+    mem_limit: ${WORKER_MEM_LIMIT:-2g}
     healthcheck:
       test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d worker@$$HOSTNAME --timeout 3"]
       interval: 30s
@@ -101,12 +129,14 @@ services:
       - ocr_models:/root/.paddlex
       - ocria_models:/root/.cache/liteparse  # weights of the second OCR engine
     # Wall analysis only (model calls, mostly waiting on the network). Rendering and slow text reading have their own.
-    command: celery -A app.worker.celery_app worker --loglevel=info --concurrency=4 -Q celery -n worker@%h
+    # -B runs the scheduler that looks every ten minutes for lost or abandoned work (reap_stuck_work) and tidies the disk.
+    command: celery -A app.worker.celery_app worker -B -s /tmp/celerybeat-schedule --loglevel=info --concurrency=4 -Q celery -n worker@%h
 
   # Reads uploaded PDFs: renders their pages (each page in its own process, see pdf_processing.PageRenderer) and
   # saves each sheet. Its own worker, so a busy wall analysis of another project never holds up an upload.
   renderer:
     <<: *worker
+    mem_limit: ${RENDERER_MEM_LIMIT:-2g}
     healthcheck:
       test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d renderer@$$HOSTNAME --timeout 3"]
       interval: 30s
@@ -124,6 +154,7 @@ services:
   # one at a time: concurrency must stay 1. The render queue has its own worker and runs no OCR.
   indexer:
     <<: *worker
+    mem_limit: ${INDEXER_MEM_LIMIT:-3g}
     healthcheck:
       test: ["CMD-SHELL", "celery -A app.worker.celery_app inspect ping -d indexer@$$HOSTNAME --timeout 3"]
       interval: 30s
@@ -143,6 +174,8 @@ services:
     command: nice -n 10 celery -A app.worker.celery_app worker --loglevel=info --concurrency=1 -Q indexing -n indexer@%h
 
   frontend:
+    logging: *logging
+    mem_limit: ${FRONTEND_MEM_LIMIT:-768m}
     environment:
       TEST_LOGIN_ENABLED: ${TEST_LOGIN_ENABLED:-false}
       TEST_LOGIN_USERNAME: ${TEST_LOGIN_USERNAME:-}
@@ -166,6 +199,7 @@ services:
         condition: service_healthy
 
 volumes:
+  redisdata:
   pgdata:
   context_pgdata:
   storage:

@@ -313,18 +313,28 @@ def _calc(run: dict, condition, project_settings: dict) -> list[dict]:
     return rows
 
 
-def sheet_takeoff(db: Session, sheet: Sheet, project_settings: dict) -> dict:
-    """What has been traced on this floor and on the whole project, with the materials each wall type needs."""
-    classes = [c for c in db.query(Classification).filter(Classification.project_id == sheet.project_id,
+def project_context(db: Session, project_id: str, project_settings: dict) -> dict:
+    """What sheet_takeoff needs from the whole project, loaded once so a caller doing every sheet does not load it again
+    for each: the wall types, the traces, the scales and heights, and the project-wide summary."""
+    classes = [c for c in db.query(Classification).filter(Classification.project_id == project_id,
                                                           Classification.kind == "linear") if c.tag]
     items = (db.query(TakeoffItem).join(Sheet, Sheet.id == TakeoffItem.sheet_id)
-             .filter(Sheet.project_id == sheet.project_id, Sheet.archived_at.is_(None), TakeoffItem.deleted_at.is_(None),
+             .filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None), TakeoffItem.deleted_at.is_(None),
                      TakeoffItem.kind == "linear").all())
-    ppf = {sid: v for sid, v in db.query(Sheet.id, Sheet.pixels_per_foot).filter(Sheet.project_id == sheet.project_id, Sheet.archived_at.is_(None))}
-    heights = {sid: v for sid, v in db.query(Sheet.id, Sheet.wall_height_ft).filter(Sheet.project_id == sheet.project_id, Sheet.archived_at.is_(None))}
+    ppf = {sid: v for sid, v in db.query(Sheet.id, Sheet.pixels_per_foot).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None))}
+    heights = {sid: v for sid, v in db.query(Sheet.id, Sheet.wall_height_ft).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None))}
+    return {"classes": classes, "items": items, "ppf": ppf, "heights": heights,
+            "project": summarize(classes, items, project_settings, ppf, heights)}
+
+
+def sheet_takeoff(db: Session, sheet: Sheet, project_settings: dict, shared: dict | None = None) -> dict:
+    """What has been traced on this floor and on the whole project, with the materials each wall type needs.
+    `shared` is project_context(...) when the caller already has it (see open questions)."""
+    shared = shared or project_context(db, sheet.project_id, project_settings)
+    classes, items, ppf, heights = shared["classes"], shared["items"], shared["ppf"], shared["heights"]
     here = [item for item in items if item.sheet_id == sheet.id]
     floor = summarize(classes, here, project_settings, ppf, heights)
-    project = summarize(classes, items, project_settings, ppf, heights)
+    project = shared["project"]
     project_rows = {row["classification_id"]: row for row in project["rows"]}
     by_id = {c.id: c for c in classes}
     keep = ("quantity", "item_count", "height_ft", "wall_sqft", "board_applies", "sides_detail", "board_sqft", "board_sheets",

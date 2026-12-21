@@ -6,11 +6,25 @@ from kombu.exceptions import OperationalError as BrokerError
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config import ai_mode, ocr_task_limits, settings
+from app.core.limits import release_task_lock, task_lock
 
 celery_app = Celery("drywall", broker=settings.redis_url)
 celery_app.conf.broker_connection_retry_on_startup = True
 celery_app.conf.task_acks_late = True
 celery_app.conf.worker_prefetch_multiplier = 1
+# A message that is not acknowledged within the visibility timeout is handed to another worker, so a task still running
+# would run twice. The timeout must be longer than the longest hard time limit of any task (Redis' default is one hour,
+# shorter than a render or analysis task may run).
+LONGEST_HARD_LIMIT_S = max(settings.render_task_hard_limit_s, settings.ai_job_task_hard_limit_s,
+                           settings.context_task_hard_limit_s, ocr_task_limits(settings)[1])
+celery_app.conf.broker_transport_options = {"visibility_timeout": LONGEST_HARD_LIMIT_S + 900}
+celery_app.conf.timezone = "UTC"
+# Run by the beat scheduler inside the `worker` service (see docker-compose.yml): look for lost or abandoned work every
+# ten minutes and tidy the disk every six hours.
+celery_app.conf.beat_schedule = {
+    "reap-stuck-work": {"task": "reap_stuck_work", "schedule": 600.0},
+    "tidy-storage": {"task": "tidy_storage", "schedule": 21600.0},
+}
 # Reading a PDF's text for the assistant can OCR pages for many minutes. It has its own queue, served by its own
 # worker (see docker-compose.yml), so it never holds a slot that page rendering or wall analysis is waiting for.
 INDEXING_QUEUE = "indexing"
@@ -33,6 +47,32 @@ log.info("AI mode: %s", ai_mode(settings))
 @celery_app.task(name="process_file", time_limit=settings.render_task_hard_limit_s,
                  soft_time_limit=settings.render_task_soft_limit_s)
 def process_file_task(file_id: str, created_by: str | None = None) -> None:
+    # One reader per PDF: a second copy of this task (a redelivered message, or one queued again by the reaper) does
+    # nothing while another holds the lock, and nothing after the PDF is ready.
+    lock_key = f"process_file:{file_id}"
+    token = task_lock(lock_key, settings.render_task_hard_limit_s + 300)
+    if token is None:
+        log.warning("PDF %s is already being read; this copy of the task does nothing", file_id)
+        return
+    try:
+        if _already_ready(file_id):
+            log.warning("PDF %s is already read; this copy of the task does nothing", file_id)
+            return
+        _process_file(file_id, created_by)
+    finally:
+        release_task_lock(lock_key, token)
+
+
+def _already_ready(file_id: str) -> bool:
+    from app.core.db import SessionLocal
+    from app.models import PlanFile
+
+    with SessionLocal() as db:
+        status = db.query(PlanFile.status).filter(PlanFile.id == file_id).scalar()
+    return status == "ready"
+
+
+def _process_file(file_id: str, created_by: str | None) -> None:
     from app.services.documents.pdf_processing import process_file
 
     try:
@@ -208,3 +248,28 @@ def retry_page_ocr_task(sheet_id: str, time_limit_s: float | None = None) -> Non
             except SoftTimeLimitExceeded:  # hit outside the OCR step: the page is still saved as timed out
                 db.rollback()
                 save_timed_out(db, sheet_id)
+
+
+@celery_app.task(name="reap_stuck_work", time_limit=300, soft_time_limit=240)
+def reap_stuck_work_task() -> dict:
+    """Queue lost uploads again, fail abandoned ones and release AI jobs a worker never finished."""
+    from app.core.db import SessionLocal
+    from app.services.documents import housekeeping
+
+    with SessionLocal() as db:
+        result = housekeeping.reap(db)
+    if any(result.values()):
+        log.warning("Reaper: %s", result)
+    return result
+
+
+@celery_app.task(name="tidy_storage", time_limit=1800, soft_time_limit=1500)
+def tidy_storage_task() -> dict:
+    """Remove old clean-view pictures, check free disk space, report files nothing points to (see housekeeping.py)."""
+    from app.core.db import SessionLocal
+    from app.services.documents import housekeeping
+
+    with SessionLocal() as db:
+        result = housekeeping.tidy(db)
+    log.info("Storage tidy: %s", result)
+    return result

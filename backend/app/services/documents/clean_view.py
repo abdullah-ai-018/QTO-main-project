@@ -25,6 +25,7 @@ PAD = 0.012        # breathing room around the plan, share of the longer side
 ANALYSIS_SIDE = 1600  # the plan is found on a copy this many pixels on its longer side: fast, and the result scales back
 SMALL_SHARE = 0.08    # a cluster this small, against the plan, inside the plan's box is part of it (a tag, a dimension)
 
+CLEAN_VERSION = 3  # raise it when this file changes what the clean picture looks like: saved pictures of older versions are dropped
 INK_COLOUR = (240, 238, 236)  # BGR of the drawing's own lines on a dark canvas: a light grey, easy on the eyes
 THICKEN = 0.72                # below 1 makes thin lines a little stronger
 

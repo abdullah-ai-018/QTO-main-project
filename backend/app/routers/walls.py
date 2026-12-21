@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 from app.core.auth import get_current_user, require_editor
 from app.core.db import get_db
 from app.core.deps import get_file, get_project, get_sheet
+from app.core.limits import rate_limit
 from app.models import AiRun, PlanFile, Project, Sheet, User, WallInstance, WallPage
 from app.routers.ai import clear_stuck, enqueue
 from app.schemas import WallReviewIn
@@ -83,7 +84,7 @@ def start_catalog(db: Session, plan: PlanFile, user: User) -> dict:
     return workflow.file_state(db, plan)
 
 
-@router.post("/files/{file_id}/wall-workflow")
+@router.post("/files/{file_id}/wall-workflow", dependencies=[Depends(rate_limit("ai", "rate_ai_start_per_min"))])
 def analyze_file(file_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)):
     return start_catalog(db, get_file(db, file_id, user), user)
 
@@ -95,7 +96,7 @@ def read_workflow(sheet_id: str, db: Session = Depends(get_db), user: User = Dep
     return workflow.sheet_state(db, sheet)
 
 
-@router.post("/sheets/{sheet_id}/wall-workflow")
+@router.post("/sheets/{sheet_id}/wall-workflow", dependencies=[Depends(rate_limit("ai", "rate_ai_start_per_min"))])
 def run_workflow(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)):
     sheet = get_sheet(db, sheet_id, user)
     require_processed(db, sheet)  # the floor-plan marking step starts only once the PDF's processing is done
@@ -125,7 +126,7 @@ def run_workflow(sheet_id: str, db: Session = Depends(get_db), user: User = Depe
     return workflow.sheet_state(db, sheet)
 
 
-@router.post("/sheets/{sheet_id}/wall-workflow/rescan")
+@router.post("/sheets/{sheet_id}/wall-workflow/rescan", dependencies=[Depends(rate_limit("ai", "rate_ai_start_per_min"))])
 def rescan_workflow(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)):
     sheet = get_sheet(db, sheet_id, user)
     _refresh_stalled(db, sheet.project_id)
@@ -167,7 +168,7 @@ def rescan_workflow(sheet_id: str, db: Session = Depends(get_db), user: User = D
     return workflow.sheet_state(db, sheet)
 
 
-@router.post("/sheets/{sheet_id}/walls/{wall_id}/review")
+@router.post("/sheets/{sheet_id}/walls/{wall_id}/review", dependencies=[Depends(rate_limit("ai", "rate_ai_start_per_min"))])
 def review_wall(sheet_id: str, wall_id: str, body: WallReviewIn, db: Session = Depends(get_db),
                 user: User = Depends(require_editor)):
     sheet = get_sheet(db, sheet_id, user)

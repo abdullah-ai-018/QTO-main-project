@@ -1,4 +1,5 @@
 """The startup migration logs each step, retries a step that waits on a lock, and stops with a clear message."""
+import contextlib
 import logging
 from types import SimpleNamespace
 
@@ -87,6 +88,7 @@ def test_migrate_runs_every_step_in_order_and_logs_each(monkeypatch, caplog):
     monkeypatch.setattr(migrate, "Base", SimpleNamespace(metadata=SimpleNamespace(
         create_all=lambda engine: order.append("create tables"))))
     monkeypatch.setattr(migrate, "_run_statement", lambda sql: order.append(sql))
+    monkeypatch.setattr(migrate, "_one_at_a_time", contextlib.nullcontext)  # the real lock needs PostgreSQL
 
     with caplog.at_level(logging.INFO, logger=migrate.log.name):
         migrate.migrate()

@@ -47,7 +47,8 @@ def list_open_questions(project_id: str, db: Session = Depends(get_db), user: Us
 
 
 def _own_question(db: Session, question_id: str, user: User) -> OpenQuestion:
-    q = db.get(OpenQuestion, question_id)
+    # the row is locked until commit, so a double click or a second tab waits and then finds the question closed
+    q = db.query(OpenQuestion).filter(OpenQuestion.id == question_id).with_for_update().one_or_none()
     if q is None:
         raise HTTPException(404, "Question not found")
     get_project(db, q.project_id, user)
@@ -66,7 +67,9 @@ def resolve_question(question_id: str, body: AnswerIn, db: Session = Depends(get
     """Apply the estimator's answer, record it as a fact and close the question."""
     q = _own_question(db, question_id, user)
     value = body.value or {}
-    sheet = db.get(Sheet, q.sheet_id) if q.sheet_id else None
+    sheet = (db.query(Sheet).filter(Sheet.id == q.sheet_id).with_for_update().one_or_none()) if q.sheet_id else None
+    if q.kind in ("scale_unverified", "height_missing") and sheet is None:
+        raise HTTPException(404, "The page of this question is gone.")
     if q.kind == "scale_unverified" and sheet and value.get("confirm_scale"):
         if not sheet.pixels_per_foot:
             raise HTTPException(400, "Set a page scale before verifying it.")

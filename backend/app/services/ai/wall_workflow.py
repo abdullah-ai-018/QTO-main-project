@@ -349,6 +349,10 @@ def _check_budget(db: Session, run: AiRun) -> None:
         org_id = db.query(Project.org_id).filter_by(id=run.project_id).scalar()
         if exhausted(db, org_id):
             raise llm.AIError("The daily AI budget is used up. Resume this workflow after the budget resets.")
+    if settings.ai_soft_daily_budget_usd > 0:  # the softer cap: stop starting new pages once it is reached
+        from app.services.ai import spend_guard
+
+        spend_guard.check_job(db, db.query(Project.org_id).filter_by(id=run.project_id).scalar())
 
 
 def _call_many(db: Session, run: AiRun, provider: str, func, jobs: list[tuple]) -> list:
@@ -382,7 +386,10 @@ def _call_many(db: Session, run: AiRun, provider: str, func, jobs: list[tuple]) 
             except llm.AIError as exc:
                 results.append(exc)
         return results
-    _check_budget(db, run)
+    try:
+        _check_budget(db, run)
+    except llm.AIError as exc:  # a daily cap was reached: every page of this batch gets that answer, nothing is called
+        return [exc for _ in jobs]
     db.commit()  # end the read transaction: the calls below can take minutes, and an idle transaction is cut off
 
     with ThreadPoolExecutor(max(1, min(settings.ai_parallel, len(jobs)))) as pool:

@@ -246,6 +246,11 @@ def embed_saved_pdf(file_id: str) -> None:
             if exhausted(db, org_id):
                 log.warning("Meaning search deferred PDF %s: daily AI budget exhausted", file_id)
                 return
+            from app.services.ai import spend_guard
+
+            if spend_guard.reached(db, org_id):
+                log.warning("Meaning search deferred PDF %s: daily AI limit reached", file_id)
+                return
             usage, failed = None, False
             try:
                 with ContextSessionLocal() as context:

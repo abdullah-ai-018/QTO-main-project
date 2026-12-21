@@ -13,6 +13,7 @@ from app.core.db import get_db
 from app.core.deps import get_project
 from app.models import AiRun, Project, User
 from app.schemas import AiRunOut
+from app.services.ai import spend_guard
 from app.worker import run_ai_job_task
 
 router = APIRouter(tags=["ai"])
@@ -58,6 +59,7 @@ def enqueue(db: Session, runs: list[AiRun], user: User) -> None:
         if spent >= budget:
             raise HTTPException(402, f"Today's AI budget of ${budget:,.2f} is used up (${spent:,.2f} spent). "
                                      "It resets at 00:00 UTC.")
+    spend_guard.check_http(db, user.org_id)  # the softer daily cap (never slows work that is already running)
 
     def scope(run: AiRun) -> tuple[str, str | None, str | None, str]:
         return run.project_id, run.sheet_id, None if run.sheet_id else run.file_id, run.kind

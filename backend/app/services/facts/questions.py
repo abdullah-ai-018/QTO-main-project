@@ -9,13 +9,15 @@ a quantity: suggestions are offered as options and applied only when the estimat
 import re
 from datetime import datetime, timezone
 
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import Classification, OpenQuestion, Project, Sheet, TakeoffItem
 from app.services.takeoff import wall_runs
 from app.services.takeoff.materials import second_face
 
-_RATED = re.compile(r"\b(?:[1-4](?:\.\d)?\s*-?\s*(?:hr|hour)s?|fire[\s-]*rated|rated)\b", re.I)
+# "non-rated" and "not rated" are the opposite of rated
+_RATED = re.compile(r"(?<!non-)(?<!non )(?<!not )\b(?:[1-4](?:\.\d)?\s*-?\s*(?:hr|hour)s?|fire[\s-]*rated|rated)\b", re.I)
 SHORT_BY_FT = 1.0  # a rated wall this much lower than its floor's height is asked about
 
 
@@ -68,11 +70,14 @@ def _wanted(db: Session, project: Project) -> dict[str, dict]:
                              {"label": f"Keep {height:g} ft", "value": {"keep": True}}])
     # a face with no printed material (the build popup answers these): one question per wall type and sheet
     project_settings = project.settings or {}
+    shared = None  # the project's wall types, traces and project-wide totals, loaded once for every sheet below
     for sheet in sheets:
         if sheet.id not in by_sheet:
             continue
         try:
-            takeoff = wall_runs.sheet_takeoff(db, sheet, project_settings)
+            if shared is None:
+                shared = wall_runs.project_context(db, project.id, project_settings)
+            takeoff = wall_runs.sheet_takeoff(db, sheet, project_settings, shared)
         except Exception:  # a broken wall must not hide the other questions
             continue
         for row in takeoff["rows"]:
@@ -92,9 +97,14 @@ def refresh(db: Session, project: Project) -> list[OpenQuestion]:
     stored = {q.dedupe_key: q for q in db.query(OpenQuestion).filter(OpenQuestion.project_id == project.id)}
     now = datetime.now(timezone.utc)
     for key, spec in wanted.items():
+        spec = {**spec, "prompt": spec["prompt"][:400], "subject_key": str(spec["subject_key"])[:100]}  # column sizes
         q = stored.get(key)
         if q is None:
-            db.add(OpenQuestion(project_id=project.id, dedupe_key=key, **spec))
+            try:
+                with db.begin_nested():  # two requests may both find it missing: the second insert is simply dropped
+                    db.add(OpenQuestion(project_id=project.id, dedupe_key=key, **spec))
+            except IntegrityError:
+                pass
         elif q.status == "closed":  # it came back (for example the estimator changed the wall again)
             q.status, q.prompt, q.options, q.resolved_at = "open", spec["prompt"], spec["options"], None
         elif q.status == "open":

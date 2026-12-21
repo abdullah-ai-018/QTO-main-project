@@ -52,6 +52,15 @@ class Settings(BaseSettings):
     assistant_timeout_s: float = 60.0  # all chat/embedding calls share this deadline, below the browser's 90s
     # Spending guard. 0 = no daily limit. Counted per company, per UTC day.
     ai_daily_budget_usd: float = 0.0
+    # A second, softer daily cap on AI spend that never slows or serialises AI work: a new chat answer, analysis job or
+    # embedding run is refused once today's estimated cost (calls with no listed price counted at the dearest listed
+    # rate) reaches it. Work already running finishes. 0 = off. Real use so far is under USD 1 a day.
+    ai_soft_daily_budget_usd: float = 20.0
+    # Request limits per client address, counted in Redis so every API process shares them (0 = off). A request over the
+    # limit gets HTTP 429. Chat answers also share a cap on how many run at once, so a stuck client cannot hold every thread.
+    rate_chat_per_min: int = 30
+    rate_ai_start_per_min: int = 30
+    chat_max_concurrent: int = 8
     # OCR for scanned sheets (PaddleOCR, runs in the worker when a scanned PDF is uploaded)
     ocr_enabled: bool = True
     ocr_threads: int = 4
@@ -105,6 +114,16 @@ class Settings(BaseSettings):
     migrate_statement_timeout_s: int = 600
     migrate_max_retries: int = 120
     migrate_retry_delay_s: float = 3.0
+    # Disk. Uploads are refused (HTTP 507) when the storage disk has less than this much free space (0 = off).
+    min_free_disk_mb: int = 2048
+    # A PDF that was replaced or deleted keeps its page images for this many days, then they are removed (0 = keep forever).
+    archive_retention_days: int = 90
+    # The clean-view pictures are made again on demand, so ones not used for this long are removed (0 = keep forever).
+    clean_cache_days: int = 30
+    # A PDF still "uploaded" this long has lost its task (the queue was emptied): it is queued again. One still
+    # "processing" this long after upload, with no worker holding it, is marked failed. Seconds.
+    stuck_uploaded_after_s: int = 1800
+    stuck_processing_after_s: int = 14400
 
 
 OCR_LIMIT_MARGIN_S = 120  # model loading, the tile in progress when a limit passes, and saving the result
@@ -132,6 +151,8 @@ def startup_problems(s: Settings) -> list[str]:
         problems.append("ASSISTANT_TIMEOUT_S must be positive and at most 75 seconds (the browser waits 90 seconds)")
     if not math.isfinite(s.ai_daily_budget_usd) or s.ai_daily_budget_usd < 0:
         problems.append("AI_DAILY_BUDGET_USD must be finite and non-negative (0 means unlimited)")
+    if not math.isfinite(s.ai_soft_daily_budget_usd) or s.ai_soft_daily_budget_usd < 0:
+        problems.append("AI_SOFT_DAILY_BUDGET_USD must be finite and non-negative (0 means off)")
     if s.env == "production":
         for name, value, default in (
             ("DATABASE_URL", s.database_url, "drywall"),

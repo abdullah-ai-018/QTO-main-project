@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.auth import get_current_user, require_editor
 from app.core.config import settings
 from app.core.db import get_db
+from app.services.documents.housekeeping import disk_state
 from app.core.deps import get_file, get_project
 from app.models import PlanFile, User, uid
 from app.schemas import PlanFileOut
@@ -61,6 +62,9 @@ def upload_file(project_id: str, file: UploadFile, replaces: str | None = None, 
     fid = uid()
     folder = os.path.join(settings.storage_dir, "projects", project_id, "files")
     os.makedirs(folder, exist_ok=True)
+    if settings.min_free_disk_mb > 0 and disk_state()["free_mb"] < settings.min_free_disk_mb:
+        raise HTTPException(507, "The server is nearly out of disk space, so this PDF was not accepted. "
+                                 "Free some space or contact the administrator.")
     path = Path(folder, f"{fid}.pdf")
     limit = settings.max_upload_mb * CHUNK
     size = 0

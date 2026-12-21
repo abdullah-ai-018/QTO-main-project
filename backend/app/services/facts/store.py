@@ -9,7 +9,7 @@ from app.models import ProjectFact, ProjectFactEvent
 
 def sheet_key(sheet) -> str:
     """A sheet is named by its printed number so the fact survives a re-upload; the id is the fallback."""
-    return (sheet.number or "").strip() or sheet.id
+    return ((sheet.number or "").strip() or sheet.id)[:100]  # the column holds 100 characters
 
 
 def record(db: Session, project_id: str, subject_type: str, subject_key: str, key: str, value, *,

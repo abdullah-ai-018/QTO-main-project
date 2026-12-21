@@ -11,6 +11,7 @@ settings.migrate_max_retries attempts the start stops with a MigrationError that
 import logging
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
@@ -115,7 +116,37 @@ def _short(sql: str) -> str:
     return flat if len(flat) <= 90 else flat[:87] + "..."
 
 
+@contextmanager
+def _one_at_a_time():
+    """Several API processes start together: only one runs the migration steps at a time (the steps are idempotent, so
+    the others then find nothing left to do). PostgreSQL only; other databases (tests) run without it."""
+    if engine.dialect.name != "postgresql":
+        yield
+        return
+    connection = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
+    key = 727_001
+    try:
+        waited = 0.0
+        # try-lock in a loop: the session's lock_timeout (a few seconds) would cut a plain blocking wait short
+        while not connection.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": key}):
+            if waited > settings.migrate_max_retries * settings.migrate_retry_delay_s:
+                raise MigrationError("Another process has held the migration lock for too long. Restart once it finishes.")
+            time.sleep(1.0)
+            waited += 1.0
+        try:
+            yield
+        finally:
+            connection.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": key})
+    finally:
+        connection.close()
+
+
 def migrate() -> None:
+    with _one_at_a_time():
+        _migrate()
+
+
+def _migrate() -> None:
     total = len(STATEMENTS) + 1
     log.info("Migrations: %d steps", total)
     log.info("Migration 1/%d: create missing tables", total)

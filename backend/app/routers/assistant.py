@@ -19,10 +19,11 @@ from app.core.config import settings
 from app.core.context_db import ContextSessionLocal, init_context_database
 from app.core.db import get_db
 from app.core.deps import get_project, get_sheet
+from app.core.limits import concurrency_slot, rate_limit
 from app.models import SectionHeightResult, Sheet, User
 from app.schemas import AssistantChatIn, AssistantChatOut, AssistantStartOut, SectionHeightsIn, SectionHeightsOut
 from app.services.ai import assistant_guard as guard
-from app.services.ai import llm, qto_assistant
+from app.services.ai import llm, qto_assistant, spend_guard
 
 router = APIRouter(tags=["assistant"])
 log = logging.getLogger(__name__)
@@ -128,7 +129,9 @@ def assistant_start(
         return AssistantStartOut(greeting=guard.GREETING, ready=False, suggestions=[], note=guard.UNAVAILABLE)
 
 
-@router.post("/projects/{project_id}/assistant/chat", response_model=AssistantChatOut)
+@router.post("/projects/{project_id}/assistant/chat", response_model=AssistantChatOut,
+             dependencies=[Depends(rate_limit("chat", "rate_chat_per_min")),
+                           Depends(concurrency_slot("chat", "chat_max_concurrent", 150))])
 def assistant_chat(
     project_id: str,
     body: AssistantChatIn,
@@ -149,6 +152,9 @@ def assistant_chat(
 def _answer_chat(db, project_id, user, body, open_sheet):
     unavailable = AssistantChatOut(answer=guard.UNAVAILABLE, status="unavailable")
     try:
+        capped = spend_guard.reached(db, getattr(user, "org_id", None))
+        if capped:  # today's AI limit: say so plainly instead of the generic "unavailable" reply
+            return AssistantChatOut(answer=capped, status="unavailable")
         with _context_session() as context:
             result = qto_assistant.answer(db, context, project_id, user, body.message, open_sheet,
                                           [turn.model_dump(exclude_none=True) for turn in body.history])
@@ -215,11 +221,13 @@ def find_named_section(sheet_id: str, name: Annotated[str, Query(min_length=1, m
     raise HTTPException(404, f"No sheet of this project is called {name}.")
 
 
-@router.post("/sheets/{sheet_id}/section-heights", response_model=SectionHeightsOut)
+@router.post("/sheets/{sheet_id}/section-heights", response_model=SectionHeightsOut,
+             dependencies=[Depends(rate_limit("ai", "rate_ai_start_per_min"))])
 def find_section_heights(sheet_id: str, body: SectionHeightsIn, db: Session = Depends(get_db),
                          user: User = Depends(require_editor)):
     from app.services.ai.budget import company_lock
 
+    spend_guard.check_http(db, user.org_id)
     try:
         with company_lock(db, user.org_id):
             return _find_section_heights(sheet_id, body, db, user)

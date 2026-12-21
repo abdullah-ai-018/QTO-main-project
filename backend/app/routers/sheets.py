@@ -1,6 +1,8 @@
 import json
-import threading
 import os
+import threading
+import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import cv2
@@ -9,6 +11,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.core.auth import get_current_user, require_editor
+from app.core.config import settings
 from app.core.db import get_db
 from app.core.deps import get_project, get_sheet
 from app.models import PlanFile, Sheet, TakeoffItem, User
@@ -105,23 +108,52 @@ def _record_facts(db: Session, s: Sheet, data: dict, verified, user: User) -> No
         facts.clear(db, s.project_id, "sheet", facts.sheet_key(s), "scale.sheet", by=user.email)
 
 
-_clean_lock = threading.Lock()  # two requests for the same sheet at once make the picture once, not twice
+try:
+    import fcntl  # Linux: a lock file shared by every API process
+except ImportError:  # pragma: no cover - not Linux
+    fcntl = None
+
+_clean_slot = threading.Lock()  # one clean picture at a time in this process
+
+
+@contextmanager
+def _one_clean_at_a_time():
+    """Making a clean picture takes about a gigabyte of memory, so only one is made at a time in all API processes
+    together (a lock file on the shared storage disk). Whoever waits finds the picture ready when its turn comes."""
+    with _clean_slot:
+        if fcntl is None:
+            yield
+            return
+        path = os.path.join(settings.storage_dir, ".clean.lock")
+        os.makedirs(settings.storage_dir, exist_ok=True)
+        with open(path, "w") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(handle, fcntl.LOCK_UN)
 
 
 def _clean_files(s: Sheet) -> tuple[str, str]:
-    """The cleaned picture of a sheet and its plan box, made once and kept next to the sheet image (images never change)."""
-    base = os.path.splitext(s.image_path)[0] + "_clean"
-    with _clean_lock:
-        if not (os.path.exists(base + ".png") and os.path.exists(base + ".json")):
+    """The cleaned picture of a sheet and its plan box, made once and kept next to the sheet image (images never change).
+    The file name carries clean_view.CLEAN_VERSION, so a changed algorithm never serves an older picture."""
+    base = os.path.splitext(s.image_path)[0] + f"_clean{clean_view.CLEAN_VERSION}"
+    picture, box_file = base + ".png", base + ".json"
+    if os.path.exists(picture) and os.path.exists(box_file):
+        return picture, box_file
+    with _one_clean_at_a_time():
+        if not (os.path.exists(picture) and os.path.exists(box_file)):  # another process may have made it meanwhile
             img = cv2.imread(s.image_path)
             if img is None:
                 raise HTTPException(409, "The sheet image is missing")
             out, box = clean_view.clean(img)
-            cv2.imwrite(base + ".tmp.png", out, [cv2.IMWRITE_PNG_COMPRESSION, 1])
-            os.replace(base + ".tmp.png", base + ".png")
-            with open(base + ".json", "w") as fh:
+            token = uuid.uuid4().hex[:8]
+            cv2.imwrite(f"{base}.{token}.tmp.png", out, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+            os.replace(f"{base}.{token}.tmp.png", picture)
+            with open(f"{base}.{token}.tmp.json", "w") as fh:
                 json.dump({"box": [int(v) for v in box], "width": int(img.shape[1]), "height": int(img.shape[0])}, fh)
-    return base + ".png", base + ".json"
+            os.replace(f"{base}.{token}.tmp.json", box_file)
+    return picture, box_file
 
 
 @router.get("/sheets/{sheet_id}/image")

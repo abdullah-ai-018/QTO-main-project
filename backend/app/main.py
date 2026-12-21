@@ -24,7 +24,11 @@ async def lifespan(_app: FastAPI):
     yield
 
 
-app = FastAPI(title="Protake API", version="0.1.0", lifespan=lifespan)
+PRODUCTION = settings.env == "production"
+# The interactive API pages list every route; they stay on while developing and are off in production.
+app = FastAPI(title="Protake API", version="0.1.0", lifespan=lifespan,
+              docs_url=None if PRODUCTION else "/docs", redoc_url=None if PRODUCTION else "/redoc",
+              openapi_url=None if PRODUCTION else "/openapi.json")
 MAX_BODY = (settings.max_upload_mb + 1) * 1024 * 1024  # largest PDF plus the multipart wrapping
 ALLOWED_ORIGINS = [origin.strip() for origin in settings.cors_origins.split(",") if origin.strip()]
 
@@ -42,7 +46,10 @@ async def guard_request(request: Request, call_next):
     size = request.headers.get("content-length", "")
     if size.isdigit() and int(size) > MAX_BODY:
         return JSONResponse({"detail": f"File is larger than {settings.max_upload_mb} MB"}, status_code=413)
-    return await call_next(request)
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")  # a browser must not guess a file's type
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return response
 
 
 app.add_middleware(
