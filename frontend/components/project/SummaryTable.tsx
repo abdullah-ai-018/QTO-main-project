@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Icon from "@/components/layout/Icon";
 import { api, downloadFile } from "@/lib/api";
+import { TRADES } from "@/trades/registry";
 import { formatFeet } from "@/lib/geometry";
 import type { Project, ProjectSettings, Summary } from "@/lib/types";
 
@@ -37,10 +38,12 @@ export default function SummaryTable({ project, onProjectChange }: {
     load();
   }
 
-  async function exportAs(ext: "xlsx" | "csv" | "pdf") {
-    setExporting(ext);
+  async function exportAs(ext: "xlsx" | "csv" | "pdf", trade = "drywall") {
+    setExporting(trade === "all" ? `all-${ext}` : ext);
     try {
-      await downloadFile(`/projects/${project.id}/export.${ext}`, `drywall_takeoff.${ext}`);
+      // trade=all puts every trade that has a takeoff into one file; drywall alone is the original download
+      await downloadFile(`/projects/${project.id}/export.${ext}${trade === "drywall" ? "" : `?trade=${trade}`}`,
+        trade === "all" ? `all_trades_takeoff.${ext}` : `${TRADES[trade]?.exportSlug ?? `${trade}_takeoff`}.${ext}`);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -76,6 +79,10 @@ export default function SummaryTable({ project, onProjectChange }: {
             </button>
             <button onClick={() => exportAs("csv")} disabled={!!exporting} title="One row per condition, for estimating software">
               <Icon name="download" size={15} />{exporting === "csv" ? "Exporting..." : "CSV"}
+            </button>
+            <button onClick={() => exportAs("xlsx", "all")} disabled={!!exporting}
+              title="Every trade in one Excel file: a summary sheet plus one sheet per trade">
+              <Icon name="download" size={15} />{exporting === "all-xlsx" ? "Exporting..." : "All trades (Excel)"}
             </button>
             <button className="primary" onClick={() => exportAs("xlsx")} disabled={!!exporting}>
               <Icon name="download" size={15} />{exporting === "xlsx" ? "Exporting..." : "Export to Excel"}

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import type { Point, SectionHeightVariant, SectionHeightsReply, User } from "@/lib/types";
-import SectionPointPicker from "./SectionPointPicker";
+import SectionPointPicker from "@/components/viewer/SectionPointPicker";
 
 const METHOD_NAME: Record<SectionHeightVariant["method"], string> = {
   printed: "printed on the section",

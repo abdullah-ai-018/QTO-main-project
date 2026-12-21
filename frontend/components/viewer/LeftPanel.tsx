@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Icon, { type IconName } from "@/components/layout/Icon";
-import Calculators from "@/components/viewer/Calculators";
+import Calculators from "@/trades/drywall/components/Calculators";
 import Questions from "@/components/viewer/Questions";
 import { formatQty } from "@/lib/geometry";
 import type { Classification, Kind, Sheet, TakeoffItem } from "@/lib/types";

@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.services.units import feet_inches
 from app.models import Classification, Project, Sheet, TakeoffItem
+from app.core import trade_scope
 from app.services.takeoff.materials import second_face, summarize, valid_parts
 
 # Words that show a question is about the traced walls, so their block goes first.
@@ -38,9 +39,10 @@ def traced_evidence(db: Session, project_id: str, question_text: str = "") -> di
     """One evidence block describing every traced wall of the project, or None when nothing is traced and the
     question is not about tracing."""
     classes = [c for c in db.query(Classification).filter(Classification.project_id == project_id,
-                                                          Classification.kind == "linear") if c.tag]
-    items = (db.query(TakeoffItem).join(Sheet, Sheet.id == TakeoffItem.sheet_id)
-             .filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None), TakeoffItem.deleted_at.is_(None), TakeoffItem.kind == "linear").all())
+                                                          Classification.kind == "linear",
+                                                          Classification.trade == "drywall") if c.tag]
+    items = (trade_scope.items_of(db.query(TakeoffItem).join(Sheet, Sheet.id == TakeoffItem.sheet_id)
+             .filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None), TakeoffItem.deleted_at.is_(None), TakeoffItem.kind == "linear")).all())
     sheets = {s.id: s for s in db.query(Sheet).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None))}
     heights = {sid: s.wall_height_ft for sid, s in sheets.items()}
     ppf = {sid: s.pixels_per_foot for sid, s in sheets.items()}
@@ -236,7 +238,8 @@ def wall_type_heights(db: Session, context, project_id: str, tag: str, wall_heig
                                    "section", variant["method"], variant.get("sheet"), variant.get("page"), tag,
                                    note=variant.get("note") or ""))
     classes = [c for c in db.query(Classification).filter(Classification.project_id == project_id,
-                                                          Classification.kind == "linear")
+                                                          Classification.kind == "linear",
+                                                          Classification.trade == "drywall")
                if c.tag and tag_key(c.tag) == key]
     items = (db.query(TakeoffItem).join(Sheet, Sheet.id == TakeoffItem.sheet_id)
              .filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None), TakeoffItem.deleted_at.is_(None),

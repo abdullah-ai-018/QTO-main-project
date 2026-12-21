@@ -15,7 +15,9 @@ from app.core.migrate import migrate
 
 logging.basicConfig(level=logging.INFO)  # no-op when a server has already set up the root logger
 log = logging.getLogger(__name__)
-from app.routers import ai, assistant, auth, classifications, dashboard, document_context, facts, files, items, markups, ocr, projects, reports, rooms_doors, sheets, training, wall_takeoff, walls
+from app.routers import ai, assistant, auth, classifications, dashboard, document_context, facts, files, items, markups, ocr, projects, reports, rooms_doors, sheets
+from app.routers import trades as trades_router
+from app.trades import registry as trade_registry
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -61,8 +63,14 @@ app.add_middleware(
     expose_headers=["Content-Disposition"],
 )
 
-for r in (auth, projects, files, sheets, classifications, items, reports, ai, walls, rooms_doors, training, document_context, assistant, wall_takeoff, markups, ocr, dashboard, facts):
+# Shared platform routes ...
+for r in (auth, projects, files, sheets, classifications, items, reports, ai, rooms_doors, document_context, assistant,
+          markups, ocr, dashboard, facts, trades_router):
     app.include_router(r.router)
+# ... then each enabled trade mounts its own routes (see app/trades/).
+for _trade in trade_registry.enabled():
+    for _router in _trade.routers():
+        app.include_router(_router)
 
 
 @app.get("/health")

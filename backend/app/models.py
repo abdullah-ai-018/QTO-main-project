@@ -143,6 +143,7 @@ class Classification(Base):
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(200))
     kind: Mapped[str] = mapped_column(String(10))  # linear | area | count
+    trade: Mapped[str] = mapped_column(String(20), default="drywall", server_default="drywall", index=True)  # which trade owns this row
     color: Mapped[str] = mapped_column(String(20), default="#2563eb")
     height_ft: Mapped[float] = mapped_column(Float, default=10.0)
     sides: Mapped[int] = mapped_column(Integer, default=2)
@@ -182,6 +183,7 @@ class AiRun(Base):
     sheet_id: Mapped[str | None] = mapped_column(ForeignKey("sheets.id", ondelete="CASCADE"), index=True)
     file_id: Mapped[str | None] = mapped_column(ForeignKey("plan_files.id", ondelete="CASCADE"), index=True)
     kind: Mapped[str] = mapped_column(String(20))  # sheet_info | wall_types | door_schedule | wall_detect | wall_check
+    trade: Mapped[str] = mapped_column(String(20), default="drywall", server_default="drywall", index=True)  # which trade owns this row
     parent_id: Mapped[str | None] = mapped_column(String(36), nullable=True)  # wall_check -> its wall_detect run
     status: Mapped[str] = mapped_column(String(10), default="queued")  # queued | running | paused | done | failed | applied | dismissed
     rect: Mapped[list | None] = mapped_column(JSON, nullable=True)  # [x0, y0, x1, y1] sheet image px
@@ -325,6 +327,7 @@ class ProjectFact(Base):
 
     __tablename__ = "project_facts"
     __table_args__ = (UniqueConstraint("project_id", "subject_type", "subject_key", "key", name="uq_project_fact"),)
+    trade: Mapped[str] = mapped_column(String(20), default="drywall", server_default="drywall", index=True)  # which trade owns this row
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     subject_type: Mapped[str] = mapped_column(String(20))  # project | sheet | wall_type | wall_item
@@ -366,6 +369,7 @@ class OpenQuestion(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
     kind: Mapped[str] = mapped_column(String(24))  # height_missing | scale_unverified | wall_input | rated_not_deck
+    trade: Mapped[str] = mapped_column(String(20), default="drywall", server_default="drywall", index=True)  # which trade owns this row
     subject_type: Mapped[str] = mapped_column(String(20))
     subject_key: Mapped[str] = mapped_column(String(100))
     sheet_id: Mapped[str | None] = mapped_column(String(36), nullable=True)

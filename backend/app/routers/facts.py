@@ -33,9 +33,11 @@ class AnswerIn(BaseModel):
 
 @router.get("/projects/{project_id}/facts")
 def list_facts(project_id: str, subject_type: str | None = None, subject_key: str | None = None,
-               db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+               trade: str | None = None, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    """Project facts; ?trade= limits them to one trade (no value = shared view of every trade)."""
     get_project(db, project_id, user)
-    return [_fact(f) for f in facts.facts_for(db, project_id, subject_type, subject_key)]
+    found = facts.facts_for(db, project_id, subject_type, subject_key)
+    return [_fact(f) for f in found if trade is None or f.trade == trade]
 
 
 @router.get("/projects/{project_id}/open-questions")

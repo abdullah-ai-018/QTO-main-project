@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Icon from "@/components/layout/Icon";
 import { API_URL } from "@/lib/api";
 import { usePopup } from "@/lib/popup";
+import { sheetHref, useTrade } from "@/lib/routes";
 import type { Sheet } from "@/lib/types";
 import { addTab } from "./SheetTabs";
 
@@ -13,6 +14,7 @@ const words = (type: string | null) => (type ? type.replace(/_/g, " ") : "");
 export default function PlanGallery({ sheets, currentId, projectId, onClose }: {
   sheets: Sheet[]; currentId: string; projectId: string; onClose: () => void;
 }) {
+  const trade = useTrade();
   const box = usePopup<HTMLDivElement>(onClose);
   const [find, setFind] = useState("");
   useEffect(() => {
@@ -37,7 +39,7 @@ export default function PlanGallery({ sheets, currentId, projectId, onClose }: {
       </label>
       <div className="gallery-grid">
         {shown.map((s, i) => (
-          <Thumb key={s.id} sheet={s} order={i} on={s.id === currentId} href={`/projects/${projectId}/sheets/${s.id}`}
+          <Thumb key={s.id} sheet={s} order={i} on={s.id === currentId} href={sheetHref(projectId, s.id, trade)}
             onOpen={() => addTab(projectId, { sheetId: s.id, label: `${s.number} ${s.title || ""}`.trim() })} />
         ))}
         {shown.length === 0 && <p className="xs muted" style={{ gridColumn: "1 / -1", margin: 0 }}>{sheets.length ? "No plan matches." : "This project has no plans yet."}</p>}

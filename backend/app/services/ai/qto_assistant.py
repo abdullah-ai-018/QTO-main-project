@@ -631,7 +631,8 @@ def _catalog_text(db, project_id: str, limit: int = 60) -> str:
     for entry in ww._type_rows(rows):
         entries.setdefault(tag_key(entry["tag"]), entry)
     conditions = [c for c in db.query(Classification).filter(
-        Classification.project_id == project_id, Classification.kind == "linear").order_by(
+        Classification.project_id == project_id, Classification.kind == "linear",
+        Classification.trade == "drywall").order_by(
         Classification.sort_order, Classification.created_at).all() if c.name != SEGMENT_NAME]
     if not entries and not conditions:
         return ("**No wall types are saved for this project yet.**\n"

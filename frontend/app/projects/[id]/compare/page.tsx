@@ -5,6 +5,7 @@ import { useParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import AppShell from "@/components/layout/AppShell";
 import { api, useApiImage } from "@/lib/api";
+import { sheetHref, useTrade } from "@/lib/routes";
 import { formatFeet } from "@/lib/geometry";
 import type { Classification, Point, Sheet } from "@/lib/types";
 
@@ -25,6 +26,7 @@ function label(s: Sheet, all: Sheet[]) {
 export default function ComparePage() {
   const ready = true;
   const { id } = useParams<{ id: string }>();
+  const trade = useTrade();
   const [sheets, setSheets] = useState<Sheet[]>([]);
   const [classes, setClasses] = useState<Classification[]>([]);
   const [oldId, setOldId] = useState("");
@@ -141,7 +143,7 @@ export default function ComparePage() {
                       <span className="swatch" style={{ background: cls(a.classification_id)?.color || "#6b7280" }} />
                       <span style={{ flex: 1, minWidth: 0 }}>{cls(a.classification_id)?.name || a.kind}
                         {a.quantity != null && <span className="muted"> · {a.kind === "linear" ? formatFeet(a.quantity) : `${Math.round(a.quantity)} ${unit(a.kind)}`}</span>}</span>
-                      <Link href={`/projects/${id}/sheets/${oldId}?at=${Math.round(a.at[0])},${Math.round(a.at[1])}`}>Open</Link>
+                      <Link href={`${sheetHref(id, oldId, trade)}?at=${Math.round(a.at[0])},${Math.round(a.at[1])}`}>Open</Link>
                     </div>
                   ))}
                 </>

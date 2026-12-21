@@ -1,8 +1,10 @@
 "use client";
 
 import { useParams, useRouter } from "next/navigation";
+import { sheetHref, useTrade } from "@/lib/routes";
+import { tradeOf } from "@/trades/registry";
 import { useCallback, useEffect, useRef, useState } from "react";
-import AssistantHeights from "@/components/assistant/AssistantHeights";
+import AssistantHeights from "@/trades/drywall/components/AssistantHeights";
 import RichText from "@/components/assistant/RichText";
 import Icon from "@/components/layout/Icon";
 import {
@@ -142,6 +144,7 @@ export default function QtoAssistant() {
   const projectId = first(params?.id);
   const sheetId = first(params?.sheetId);
   const router = useRouter();
+  const trade = useTrade();
 
   const [open, setOpen] = useState(false);
   const [shown, setShown] = useState(false); // The panel is built on the first open and then kept, so drafts and scroll survive.
@@ -291,7 +294,7 @@ export default function QtoAssistant() {
   };
 
   const openCitation = (c: AssistantCitation) => {
-    if (projectId && c.sheet_id) router.push(`/projects/${projectId}/sheets/${c.sheet_id}`);
+    if (projectId && c.sheet_id) router.push(sheetHref(projectId, c.sheet_id, trade));
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -377,7 +380,7 @@ export default function QtoAssistant() {
             <Logo className="qa-head-logo" size={38} />
             <div className="qa-head-text">
               <strong>{ASSISTANT_NAME}</strong>
-              <span>Drywall project assistant</span>
+              <span>{tradeOf(trade)?.assistantTitle ?? "Project assistant"}</span>
             </div>
             <button type="button" className="qa-icon-btn" aria-label="Clear chat" title="Clear chat"
               onClick={clear} disabled={busy || messages.length === 0}>

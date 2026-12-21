@@ -114,6 +114,9 @@ class Settings(BaseSettings):
     migrate_statement_timeout_s: int = 600
     migrate_max_retries: int = 120
     migrate_retry_delay_s: float = 3.0
+    # Which trades are switched on (comma separated: drywall, flooring, roofing). A trade left out is not mounted at all:
+    # no routes, no downloads, not offered in the UI. Drywall must stay on.
+    enabled_trades: str = "drywall,flooring,roofing"
     # Disk. Uploads are refused (HTTP 507) when the storage disk has less than this much free space (0 = off).
     min_free_disk_mb: int = 2048
     # A PDF that was replaced or deleted keeps its page images for this many days, then they are removed (0 = keep forever).
@@ -151,6 +154,10 @@ def startup_problems(s: Settings) -> list[str]:
         problems.append("ASSISTANT_TIMEOUT_S must be positive and at most 75 seconds (the browser waits 90 seconds)")
     if not math.isfinite(s.ai_daily_budget_usd) or s.ai_daily_budget_usd < 0:
         problems.append("AI_DAILY_BUDGET_USD must be finite and non-negative (0 means unlimited)")
+    known = {"drywall", "flooring", "roofing"}
+    chosen = {t.strip() for t in s.enabled_trades.split(",") if t.strip()}
+    if not chosen <= known or "drywall" not in chosen:
+        problems.append("ENABLED_TRADES must list only drywall, flooring and roofing, and must include drywall")
     if not math.isfinite(s.ai_soft_daily_budget_usd) or s.ai_soft_daily_budget_usd < 0:
         problems.append("AI_SOFT_DAILY_BUDGET_USD must be finite and non-negative (0 means off)")
     if s.env == "production":

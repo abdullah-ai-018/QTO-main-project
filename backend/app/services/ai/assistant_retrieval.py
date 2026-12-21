@@ -1268,6 +1268,7 @@ def _current_project_facts(db: Session, project_id: str, plans: list[PlanFile]) 
                     .where(Sheet.project_id == project_id, Sheet.archived_at.is_(None),
                            Sheet.file_id.in_([plan.id for plan in plans]), TakeoffItem.deleted_at.is_(None)))
     facts = (db.query(ProjectFact).filter(ProjectFact.project_id == project_id, ProjectFact.status == "confirmed",
+             ProjectFact.trade == "drywall",
              or_(ProjectFact.subject_type != "wall_item", ProjectFact.subject_key.in_(active_items)))
              .order_by(ProjectFact.confirmed_at.desc(), ProjectFact.id).limit(100).all())
     if not facts:

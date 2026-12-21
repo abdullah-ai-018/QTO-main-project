@@ -1,0 +1,5 @@
+.trade-switcher { display: inline-flex; gap: 4px; padding: 3px; border-radius: 10px; background: rgba(127, 127, 127, 0.14); }
+.ts-tab { border: 0; background: transparent; color: inherit; font: inherit; font-size: 13px; font-weight: 600; padding: 5px 12px;
+  border-radius: 8px; cursor: pointer; opacity: 0.75; }
+.ts-tab:hover { opacity: 1; }
+.ts-tab.on { opacity: 1; background: var(--ts-accent); color: #fff; }

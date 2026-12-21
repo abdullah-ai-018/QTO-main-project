@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import Icon from "@/components/layout/Icon";
 import { api } from "@/lib/api";
+import { sheetHref, useTrade } from "@/lib/routes";
 import type { Project, Sheet } from "@/lib/types";
 import type { OpenTab } from "./SheetTabs";
 import type { RibbonAction } from "./TopRibbon";
@@ -33,6 +34,7 @@ export default function PlanBar({ projectId, sheet, activeId, tabs, onClose, onA
   clean?: boolean;
   onClean?: () => void;
 }) {
+  const trade = useTrade();
   const router = useRouter();
   const [project, setProject] = useState<Project | null>(null);
   const [open, setOpen] = useState<Menu>(null);
@@ -65,7 +67,7 @@ export default function PlanBar({ projectId, sheet, activeId, tabs, onClose, onA
           const short = t.label.split(/\s+/)[0] || "Plan";
           return (
             <div key={t.sheetId} className={`pb-tab ${on ? "on" : ""}`}>
-              <Link href={`/projects/${projectId}/sheets/${t.sheetId}`} aria-current={on ? "page" : undefined} title={t.label}>
+              <Link href={sheetHref(projectId, t.sheetId, trade)} aria-current={on ? "page" : undefined} title={t.label}>
                 {short}
               </Link>
               <button type="button" className="pb-x" onClick={() => onClose(t.sheetId)} aria-label={`Close ${t.label}`} title="Close this plan">

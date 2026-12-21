@@ -120,32 +120,11 @@ def _queue_scanned_ocr(file_id: str) -> None:
 
 
 def _start_uploaded_wall_catalog(file_id: str, created_by: str) -> None:
-    from fastapi import HTTPException
+    """After shared processing, every enabled trade may start its own follow-up (for drywall: the wall catalog analysis).
+    The name is kept for the code that mentions it; the work is in trades/<trade>/hooks.py."""
+    from app.trades import registry
 
-    from app.core.db import SessionLocal
-    from app.models import AiRun, PlanFile, Project, User
-    from app.routers.walls import start_catalog
-    from app.services.ai.wall_workflow import CATALOG, configured, latest_run, now
-
-    if not configured("jev"):
-        return
-    with SessionLocal() as db:
-        plan = db.get(PlanFile, file_id)
-        user = db.get(User, created_by)
-        project = db.get(Project, plan.project_id) if plan else None
-        if not project or not user or user.org_id != project.org_id:
-            return
-        try:
-            start_catalog(db, plan, user)
-        except HTTPException as error:
-            # A rendered upload stays usable and the estimator can start analysis later. The reason is saved as a failed
-            # analysis, so the processing gate settles at once and offers "Retry analysis".
-            log.warning("Could not auto-queue wall analysis for PDF %s (%s)", file_id, error.status_code)
-            db.rollback()
-            if plan.status == "ready" and latest_run(db, file_id=file_id) is None:
-                db.add(AiRun(project_id=plan.project_id, file_id=file_id, kind=CATALOG, status="failed",
-                             error=str(error.detail)[:1000], created_by=user.id, created_at=now()))
-                db.commit()
+    registry.run_pdf_ready_hooks(file_id, created_by)
 
 
 @celery_app.task(name="run_ai_job", time_limit=settings.ai_job_task_hard_limit_s,

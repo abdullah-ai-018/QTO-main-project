@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Brand from "@/components/layout/Brand";
 import TestSignOut from "@/components/layout/TestSignOut";
+import TradeSwitcher from "@/components/layout/TradeSwitcher";
 import Icon from "@/components/layout/Icon";
 import { useProcessing } from "@/components/project/ProcessingPopup";
 import { api } from "@/lib/api";
@@ -63,6 +64,8 @@ export default function ViewerHeader({ projectId, tabs, onSearch, onHelp }: {
   return (
     <header className="viewer-toolbar vh" aria-label="Plan viewer">
       <Brand href={`/projects/${projectId}`} title="Back to the project" />
+
+      <TradeSwitcher projectId={projectId} />
 
       <MenuBar tabs={tabs} />
 

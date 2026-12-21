@@ -22,10 +22,11 @@ def _check_deduct(db: Session, project_id: str, deduct_from_id: str | None, own_
 
 
 @router.get("/projects/{project_id}/classifications", response_model=list[ClassificationOut])
-def list_classifications(project_id: str, db: Session = Depends(get_db),
+def list_classifications(project_id: str, trade: str = "drywall", db: Session = Depends(get_db),
                          user: User = Depends(get_current_user)):
+    """The conditions of one trade (drywall unless ?trade= says otherwise): trades never see each other's."""
     get_project(db, project_id, user)
-    return (db.query(Classification).filter(Classification.project_id == project_id)
+    return (db.query(Classification).filter(Classification.project_id == project_id, Classification.trade == trade)
             .order_by(Classification.sort_order, Classification.created_at).all())
 
 
@@ -34,7 +35,8 @@ def create_classification(project_id: str, body: ClassificationIn, db: Session =
                           user: User = Depends(require_editor)):
     get_project(db, project_id, user)
     _check_deduct(db, project_id, body.deduct_from_id)
-    order = db.query(Classification).filter(Classification.project_id == project_id).count()
+    order = db.query(Classification).filter(Classification.project_id == project_id,
+                                            Classification.trade == body.trade).count()
     c = Classification(project_id=project_id, sort_order=order, **body.model_dump())
     db.add(c)
     db.commit()

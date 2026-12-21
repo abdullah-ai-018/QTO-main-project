@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
+import { sheetHref } from "@/lib/routes";
 import { sheetTypeLabel } from "@/lib/format";
 import type { OcrState, PlanFile } from "@/lib/types";
-import { useProcessing } from "./ProcessingPopup";
+import { useProcessing } from "@/components/project/ProcessingPopup";
 
 export interface WallPageStatus {
   sheet_id: string;
@@ -202,7 +203,7 @@ export default function WallDocuments({ projectId, files, workflows, onRefresh, 
                         const ocrBusy = !!page.ocr?.pending || submitting.includes(key);
                         return (
                           <tr key={page.sheet_id}>
-                            <td><Link href={`/projects/${projectId}/sheets/${page.sheet_id}`}>Page {page.page_number}</Link></td>
+                            <td><Link href={sheetHref(projectId, page.sheet_id, "drywall")}>Page {page.page_number}</Link></td>
                             <td>{page.kind ? sheetTypeLabel(page.kind) : "Pending"}</td>
                             <td>
                               {page.error || (page.has_wall_types && page.stage === "ready" ? "Wall information checked" : stageLabel(page.stage))}
@@ -256,7 +257,7 @@ export default function WallDocuments({ projectId, files, workflows, onRefresh, 
                                 <div className="muted xs">{wallType.evidence.text}</div>
                               )}
                             </td>
-                            <td><Link href={`/projects/${projectId}/sheets/${wallType.sheet_id}`}>Page {wallType.page_number}</Link></td>
+                            <td><Link href={sheetHref(projectId, wallType.sheet_id, "drywall")}>Page {wallType.page_number}</Link></td>
                           </tr>
                         ))}
                       </tbody>

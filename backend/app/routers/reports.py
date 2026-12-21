@@ -8,6 +8,8 @@ from sqlalchemy.orm import Session
 from app.core.auth import get_current_user
 from app.core.db import get_db
 from app.core.deps import get_project
+from app.core import trade_scope
+from app.services import exports
 from app.models import AiRun, Classification, PlanFile, Sheet, TakeoffItem, User
 from app.services.takeoff.export import build_workbook, feet_inches, item_quantity, takeoff_report
 from app.services.takeoff.markup_pdf import build_markup_pdf
@@ -17,10 +19,10 @@ router = APIRouter(tags=["reports"])
 
 
 def _load(db: Session, project_id: str):
-    classes = (db.query(Classification).filter(Classification.project_id == project_id)
+    classes = (db.query(Classification).filter(Classification.project_id == project_id, Classification.trade == "drywall")
                .order_by(Classification.sort_order, Classification.created_at).all())
-    items = (db.query(TakeoffItem).join(Sheet, Sheet.id == TakeoffItem.sheet_id)
-             .filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None), TakeoffItem.deleted_at.is_(None)).all())
+    items = (trade_scope.items_of(db.query(TakeoffItem).join(Sheet, Sheet.id == TakeoffItem.sheet_id)
+             .filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None), TakeoffItem.deleted_at.is_(None))).all())
     ppf = {sid: v for sid, v in db.query(Sheet.id, Sheet.pixels_per_foot).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None))}
     return classes, items, ppf
 
@@ -51,8 +53,11 @@ def summary_by_sheet(project_id: str, db: Session = Depends(get_db), user: User 
 
 
 @router.get("/projects/{project_id}/export.xlsx")
-def export_xlsx(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def export_xlsx(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user),
+                trade: str = "drywall"):
     p = get_project(db, project_id, user)
+    if trade != "drywall":  # another trade, or all of them together (services/exports.py)
+        return exports.all_trades(db, p, user, "xlsx") if exports.check_trade(trade) == "all" else exports.other_trade(db, p, user, "xlsx", trade)
     classes, items, ppf = _load(db, p.id)
     ordered = _live_sheets(db, p.id)
     report = takeoff_report(classes, items, p.settings or {}, ppf, _heights(db, p.id), ordered)
@@ -92,9 +97,12 @@ CSV_EXTRA = ["Tag", "Heights"]  # after the columns above, so an import that rea
 
 
 @router.get("/projects/{project_id}/export.csv")
-def export_csv(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def export_csv(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user),
+               trade: str = "drywall"):
     """One row per condition with its quantity and materials, for estimating software."""
     p = get_project(db, project_id, user)
+    if trade != "drywall":
+        return exports.all_trades(db, p, user, "csv") if exports.check_trade(trade) == "all" else exports.other_trade(db, p, user, "csv", trade)
     classes, items, ppf = _load(db, p.id)
     summary = summarize(classes, items, p.settings or {}, ppf, _heights(db, p.id))
     buf = io.StringIO()
@@ -112,11 +120,13 @@ def export_csv(project_id: str, db: Session = Depends(get_db), user: User = Depe
 
 @router.get("/projects/{project_id}/export.pdf")
 def export_markup_pdf(project_id: str, walls_only: bool = False, db: Session = Depends(get_db),
-                      user: User = Depends(get_current_user)):
+                      user: User = Depends(get_current_user), trade: str = "drywall"):
     """The plan pages that have takeoff on them, with every item drawn in its condition's color and each wall numbered,
     followed by the wall schedule with floor and project totals.
     walls_only=true leaves ceilings and counts off, for a walls-only bid markup."""
     p = get_project(db, project_id, user)
+    if trade != "drywall":
+        return exports.all_trades(db, p, user, "pdf") if exports.check_trade(trade) == "all" else exports.other_trade(db, p, user, "pdf", trade)
     classes, items, ppf = _load(db, p.id)
     if walls_only:
         items = [i for i in items if i.kind == "linear"]

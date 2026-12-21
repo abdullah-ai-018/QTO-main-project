@@ -8,6 +8,7 @@ from app.core.db import get_db
 from app.core.deps import get_classification, get_item, get_project, get_sheet
 from app.models import Sheet, TakeoffItem, User
 from app.schemas import DuplicateIn, ItemIn, ItemOut, ItemPatch
+from app.core import trade_scope
 from app.services.ai import wall_workflow
 from app.services.takeoff import materials
 from app.services.takeoff.geometry import compute_quantity, validate_holes, validate_points
@@ -43,9 +44,11 @@ def project_material_options(project_id: str, db: Session = Depends(get_db), use
 
 
 @router.get("/sheets/{sheet_id}/items", response_model=list[ItemOut])
-def list_items(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def list_items(sheet_id: str, trade: str = "drywall", db: Session = Depends(get_db),
+               user: User = Depends(get_current_user)):
+    """The traced items of one trade on this sheet (drywall unless ?trade= says otherwise)."""
     get_sheet(db, sheet_id, user)
-    return (db.query(TakeoffItem).filter(TakeoffItem.sheet_id == sheet_id, TakeoffItem.deleted_at.is_(None))
+    return (trade_scope.items_of(db.query(TakeoffItem).filter(TakeoffItem.sheet_id == sheet_id, TakeoffItem.deleted_at.is_(None)), trade)
             .order_by(TakeoffItem.created_at).all())
 
 

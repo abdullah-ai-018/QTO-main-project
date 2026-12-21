@@ -3,15 +3,17 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import ConditionsTable from "@/components/project/ConditionsTable";
+import ConditionsTable from "@/trades/drywall/components/ConditionsTable";
 import DashIcon from "@/components/dashboard/Icons";
 import Icon from "@/components/layout/Icon";
 import SummaryTable from "@/components/project/SummaryTable";
 import AppShell from "@/components/layout/AppShell";
+import TradeSwitcher from "@/components/layout/TradeSwitcher";
 import ProcessingPopup, { GatedLink, ProcessingGateLine } from "@/components/project/ProcessingPopup";
-import TrainingData from "@/components/project/TrainingData";
-import WallDocuments, { type WallDocumentStatus } from "@/components/project/WallDocuments";
+import TrainingData from "@/trades/drywall/components/TrainingData";
+import WallDocuments, { type WallDocumentStatus } from "@/trades/drywall/components/WallDocuments";
 import { api, API_URL } from "@/lib/api";
+import { sheetHref, useTrade } from "@/lib/routes";
 import { dueText, sheetTypeLabel, STATUS } from "@/lib/format";
 import type { PlanFile, Project, Sheet } from "@/lib/types";
 
@@ -36,6 +38,7 @@ const kindOf = (sheetType: string | null): SheetFilter =>
 
 export default function ProjectPage() {
   const { id } = useParams<{ id: string }>();
+  const trade = useTrade();
   const [project, setProject] = useState<Project | null>(null);
   const [files, setFiles] = useState<PlanFile[]>([]);
   const [sheets, setSheets] = useState<Sheet[]>([]);
@@ -213,6 +216,7 @@ export default function ProjectPage() {
               </div>
             </div>
             <div className="pj-acts">
+              <TradeSwitcher projectId={id} />
               <button className={`primary ${wantUpload ? "wanted" : ""}`} disabled={uploading} title="Vector PDFs only. You can also drop a PDF anywhere on this page."
                 onClick={() => fileInput.current?.click()}>
                 <Icon name="upload" size={15} /> {uploading ? "Uploading…" : "Add PDF"}
@@ -272,7 +276,7 @@ export default function ProjectPage() {
                   {shown.map((s, index) => {
                     const sheetType = pageKinds.get(s.id) || s.sheet_type;
                     return (
-                      <GatedLink key={s.id} href={`/projects/${id}/sheets/${s.id}`} className="sheet-card"
+                      <GatedLink key={s.id} href={sheetHref(id, s.id, trade)} className="sheet-card"
                         delay={Math.min(index, 20) * 35}>
                         <Thumb sheet={s} />
                         <div className="meta">

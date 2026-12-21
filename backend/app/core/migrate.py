@@ -66,6 +66,14 @@ STATEMENTS = [
     "ALTER TABLE sheets ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ",
     "CREATE INDEX IF NOT EXISTS ix_sheets_archived_at ON sheets (archived_at)",
     "ALTER TABLE wall_pages ADD COLUMN IF NOT EXISTS ocr JSON",
+    "ALTER TABLE classifications ADD COLUMN IF NOT EXISTS trade VARCHAR(20) NOT NULL DEFAULT 'drywall'",
+    "CREATE INDEX IF NOT EXISTS ix_classifications_trade ON classifications (trade)",
+    "ALTER TABLE ai_runs ADD COLUMN IF NOT EXISTS trade VARCHAR(20) NOT NULL DEFAULT 'drywall'",
+    "CREATE INDEX IF NOT EXISTS ix_ai_runs_trade ON ai_runs (trade)",
+    "ALTER TABLE open_questions ADD COLUMN IF NOT EXISTS trade VARCHAR(20) NOT NULL DEFAULT 'drywall'",
+    "CREATE INDEX IF NOT EXISTS ix_open_questions_trade ON open_questions (trade)",
+    "ALTER TABLE project_facts ADD COLUMN IF NOT EXISTS trade VARCHAR(20) NOT NULL DEFAULT 'drywall'",
+    "CREATE INDEX IF NOT EXISTS ix_project_facts_trade ON project_facts (trade)",
 ]
 
 
@@ -147,12 +155,15 @@ def migrate() -> None:
 
 
 def _migrate() -> None:
-    total = len(STATEMENTS) + 1
+    from app.trades import registry
+
+    statements = STATEMENTS + registry.all_migrations()  # then each trade's own tables (trades/<trade>/migrations.py)
+    total = len(statements) + 1
     log.info("Migrations: %d steps", total)
     log.info("Migration 1/%d: create missing tables", total)
     _run_step("create missing tables", lambda: Base.metadata.create_all(engine))
     log.info("Migration 1/%d done", total)
-    for number, sql in enumerate(STATEMENTS, start=2):
+    for number, sql in enumerate(statements, start=2):
         log.info("Migration %d/%d: %s", number, total, _short(sql))
         _run_step(_short(sql), lambda sql=sql: _run_statement(sql))
         log.info("Migration %d/%d done", number, total)

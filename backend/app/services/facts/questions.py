@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core import trade_scope
 from app.models import Classification, OpenQuestion, Project, Sheet, TakeoffItem
 from app.services.takeoff import wall_runs
 from app.services.takeoff.materials import second_face
@@ -24,14 +25,15 @@ SHORT_BY_FT = 1.0  # a rated wall this much lower than its floor's height is ask
 def _wanted(db: Session, project: Project) -> dict[str, dict]:
     """dedupe_key -> the question as it should stand now."""
     sheets = db.query(Sheet).filter(Sheet.project_id == project.id, Sheet.archived_at.is_(None)).all()
-    items = (db.query(TakeoffItem).join(Sheet, Sheet.id == TakeoffItem.sheet_id)
+    items = (trade_scope.items_of(db.query(TakeoffItem).join(Sheet, Sheet.id == TakeoffItem.sheet_id)
              .filter(Sheet.project_id == project.id, Sheet.archived_at.is_(None), TakeoffItem.deleted_at.is_(None),
-                     TakeoffItem.kind == "linear").all())
+                     TakeoffItem.kind == "linear")).all())
     by_sheet: dict[str, list] = {}
     for item in items:
         if (item.evidence or {}).get("kind") == "wall_run":
             by_sheet.setdefault(item.sheet_id, []).append(item)
-    conditions = {c.id: c for c in db.query(Classification).filter(Classification.project_id == project.id)}
+    conditions = {c.id: c for c in db.query(Classification).filter(Classification.project_id == project.id,
+                                                                    Classification.trade == "drywall")}
     wanted: dict[str, dict] = {}
     for sheet in sheets:
         walls = by_sheet.get(sheet.id)
@@ -94,7 +96,8 @@ def _wanted(db: Session, project: Project) -> dict[str, dict]:
 def refresh(db: Session, project: Project) -> list[OpenQuestion]:
     """Bring the stored questions in line with the project; returns the ones still open. The caller commits."""
     wanted = _wanted(db, project)
-    stored = {q.dedupe_key: q for q in db.query(OpenQuestion).filter(OpenQuestion.project_id == project.id)}
+    stored = {q.dedupe_key: q for q in db.query(OpenQuestion).filter(OpenQuestion.project_id == project.id,
+                                                                     OpenQuestion.trade == "drywall")}
     now = datetime.now(timezone.utc)
     for key, spec in wanted.items():
         spec = {**spec, "prompt": spec["prompt"][:400], "subject_key": str(spec["subject_key"])[:100]}  # column sizes
@@ -113,5 +116,5 @@ def refresh(db: Session, project: Project) -> list[OpenQuestion]:
         if key not in wanted and q.status == "open":
             q.status, q.resolved_at = "closed", now
     db.flush()
-    return db.query(OpenQuestion).filter(OpenQuestion.project_id == project.id,
+    return db.query(OpenQuestion).filter(OpenQuestion.project_id == project.id, OpenQuestion.trade == "drywall",
                                          OpenQuestion.status == "open").order_by(OpenQuestion.created_at).all()

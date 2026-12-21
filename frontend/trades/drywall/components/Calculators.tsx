@@ -2,8 +2,8 @@
 
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import Icon from "@/components/layout/Icon";
-import { CALCULATORS, GROUPS, RULES, readInput, type CalcDef } from "@/lib/calculators";
-import "./calculators.css";
+import { CALCULATORS, GROUPS, RULES, readInput, type CalcDef } from "@/trades/drywall/lib/calculators";
+import "@/components/viewer/calculators.css";
 
 /** One open calculator: a window the estimator can move, with the formula, the numbers and the answer. */
 function CalcWindow({ def, index, front, onFront, onClose }: { def: CalcDef; index: number; front: boolean; onFront: () => void; onClose: () => void }) {

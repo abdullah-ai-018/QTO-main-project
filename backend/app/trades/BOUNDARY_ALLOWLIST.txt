@@ -1,0 +1,27 @@
+# Shared code that still reaches into drywall code through the old import paths (kept alive by shim files).
+# This list may only get SHORTER: tests/test_trade_boundaries.py fails if shared code gains a new entry.
+# To remove a line: make the shared code ask the trade registry (app/trades/registry.py) instead of importing drywall.
+app/routers/assistant.py -> app.services.ai.section_heights
+app/routers/items.py -> app.services.ai.wall_workflow
+app/routers/items.py -> app.services.takeoff.materials
+app/routers/reports.py -> app.services.takeoff.materials
+app/schemas.py -> app.services.takeoff.materials
+app/services/ai/ai_tasks.py -> app.services.ai.wall_workflow
+app/services/ai/assistant_retrieval.py -> app.services.ai.wall_pipeline_providers
+app/services/ai/assistant_retrieval.py -> app.services.ai.wall_workflow
+app/services/ai/assistant_traced.py -> app.services.ai.section_heights
+app/services/ai/assistant_traced.py -> app.services.ai.wall_pipeline_providers
+app/services/ai/assistant_traced.py -> app.services.takeoff.materials
+app/services/ai/local_page_kind.py -> app.services.ai.wall_pipeline_providers
+app/services/ai/page_analysis.py -> app.services.ai.wall_pipeline_providers
+app/services/ai/qto_assistant.py -> app.services.ai.wall_pipeline_providers
+app/services/ai/qto_assistant.py -> app.services.ai.wall_workflow
+app/services/ai/tag_locator.py -> app.services.ai.wall_pipeline_providers
+app/services/context/extract.py -> app.services.ai.wall_pipeline_providers
+app/services/detection/runs.py -> app.services.detection.raster_walls
+app/services/detection/runs.py -> app.services.detection.wall_detect
+app/services/documents/pdf_processing.py -> app.services.ai.wall_workflow
+app/services/facts/questions.py -> app.services.takeoff.materials
+app/services/facts/questions.py -> app.services.takeoff.wall_runs
+app/services/takeoff/export.py -> app.services.takeoff.materials
+app/services/takeoff/markup_pdf.py -> app.services.takeoff.materials

@@ -128,6 +128,7 @@ class DuplicateIn(BaseModel):
 
 
 class ClassificationIn(BaseModel):
+    trade: Literal["drywall", "flooring", "roofing"] = "drywall"  # which trade owns this condition
     name: str = Field(min_length=1, max_length=200)
     kind: Kind
     color: str = "#2563eb"
@@ -171,6 +172,7 @@ class ClassificationPatch(BaseModel):
 
 class ClassificationOut(ORM):
     id: str
+    trade: str = "drywall"
     project_id: str
     name: str
     kind: str

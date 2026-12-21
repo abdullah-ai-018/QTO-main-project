@@ -36,7 +36,8 @@ def find_walls(db: Session, s: Sheet, body: DetectRoomsIn) -> dict:
 def _rooms(db: Session, run: AiRun, s: Sheet, body: DetectRoomsIn) -> None:
     walls = find_walls(db, s, body)
     source = walls["stats"].get("source", "vector")
-    tags = {c.tag.strip().lower() for c in db.query(Classification).filter(Classification.project_id == s.project_id)
+    tags = {c.tag.strip().lower() for c in db.query(Classification).filter(Classification.project_id == s.project_id,
+                                                         Classification.trade == "drywall")
             if c.tag}
     if source == "vector":
         with fitz.open(db.get(PlanFile, s.file_id).path) as doc:
