@@ -84,7 +84,11 @@ export default function RightPanel({ open, tab, onTab, sheet, workflow, locked, 
 
   const sel = items.find((i) => i.id === selectedId) || null;
   const selClass = sel ? classById.get(sel.classification_id) : undefined;
-  const ev = (sel?.evidence || {}) as { kind?: string; height_ft?: number; height_label?: string; face?: string };
+  const ev = (sel?.evidence || {}) as { kind?: string; height_ft?: number; height_label?: string; face?: string;
+    parts?: { share: number; height_ft: number; height_label?: string }[] };
+  const heightLabel = ev.parts?.length
+    ? ev.parts.map((part) => part.height_label || `${part.height_ft} ft`).join(" · ")
+    : ev.height_label || (ev.height_ft ? `${ev.height_ft} ft` : "Not set");
   const isWall = sel?.kind === "linear" && ev.kind === "wall_run";
 
   return (
@@ -184,7 +188,7 @@ export default function RightPanel({ open, tab, onTab, sheet, workflow, locked, 
               {selClass?.name && selClass.name !== selClass.tag && <p className="rp-muted">{selClass.name}</p>}
               <dl className="rp-props">
                 <dt>Quantity</dt><dd>{formatQty(sel.kind, sel.quantity).split("  ")[0]}</dd>
-                {sel.kind === "linear" && <><dt>Height</dt><dd>{ev.height_label || (ev.height_ft ? `${ev.height_ft} ft` : "Not set")}</dd></>}
+                {sel.kind === "linear" && <><dt>Height</dt><dd>{heightLabel}</dd></>}
                 {isWall && <><dt>Trace</dt><dd>{ev.face ? "Double (one per face)" : "Single"}</dd></>}
                 <dt>Points</dt><dd>{sel.points.length}</dd>
                 {sel.holes?.length ? <><dt>Cutouts</dt><dd>{sel.holes.length}</dd></> : null}

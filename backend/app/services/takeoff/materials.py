@@ -339,15 +339,33 @@ _NOT_TAPED = re.compile(r"cement|backer|plywood|plaster|concrete|masonry|cmu|til
 
 
 def sheet_groups(c, detail: list[dict], settings: dict) -> list[dict]:
-    """The board of a wall type grouped by the sheet it is bought in: gypsum in the wall type's own sheet size, cement
-    backer board in the cement board sheet (3x5 ft unless the project says otherwise). One group when all boards share
-    a size. Each group: {"size", "area", "sqft"}."""
+    """Group board by material and purchase size so different products are rounded separately."""
     cement = (_setting(settings, "cement_board_width_ft"), _setting(settings, "cement_board_length_ft"))
-    groups: dict[tuple, float] = {}
+    groups: dict[tuple, dict] = {}
     for d in detail:
-        size = cement if re.search(r"cement|backer", d.get("material") or "", re.I) else (c.board_width_ft, c.board_length_ft)
-        groups[size] = groups.get(size, 0.0) + d["sqft"]
-    return [{"size": f"{w:g}x{l:g}", "area": w * l, "sqft": round(q, 2)} for (w, l), q in groups.items()]
+        material = " ".join((d.get("material") or "").split())
+        w, length = cement if re.search(r"cement|backer", material, re.I) else (c.board_width_ft, c.board_length_ft)
+        group = groups.setdefault((material.casefold(), w, length),
+                                  {"material": material, "size": f"{w:g}x{length:g}", "area": w * length, "sqft": 0.0})
+        group["sqft"] += d["sqft"]
+    return [{**group, "sqft": round(group["sqft"], 2)} for group in groups.values()]
+
+
+def _material_variants(counted: list) -> list[dict]:
+    """Count physical walls with the same effective face materials and layers together."""
+    by_wall: dict[str | int, tuple[float, list]] = {}
+    for _, wall, height, build, _, applies in counted:
+        _, faces = by_wall.setdefault(getattr(wall, "id", None) or id(wall), (wall.quantity * height, []))
+        if applies:
+            faces.extend(side for side in build["sides"] if side["layers"])
+    groups: dict[tuple, dict] = {}
+    for area, faces in by_wall.values():
+        faces.sort(key=lambda side: (side["name"], side["material"] or "", side["layers"]))
+        key = tuple((side["name"], " ".join((side["material"] or "").casefold().split()), side["layers"]) for side in faces)
+        group = groups.setdefault(key, {"item_count": 0, "wall_sqft": 0.0, "faces": faces})
+        group["item_count"] += 1
+        group["wall_sqft"] += area
+    return [{**group, "wall_sqft": round(group["wall_sqft"], 2)} for group in groups.values()]
 
 
 def summarize(classifications: list[Classification], items: list[TakeoffItem], settings: dict,
@@ -411,6 +429,7 @@ def summarize(classifications: list[Classification], items: list[TakeoffItem], s
             "height_from_floor": True,  # false when some run fell back to the condition's own height
             "board_applies": getattr(c, "is_drywall", None) is not False,  # concrete and masonry walls are measured but take no board
             "sides_detail": [],         # per side: the material, its layers and the square feet of it
+            "material_variants": [],
         }
 
         board = 0.0
@@ -451,6 +470,7 @@ def summarize(classifications: list[Classification], items: list[TakeoffItem], s
                     track += i.quantity * 2  # top + bottom track
             if heights:
                 row["board_applies"] = applies_any
+            row["material_variants"] = _material_variants(counted)
             row["sides_detail"] = [{"side": side, "material": material, "layers": layers, "sqft": round(sqft, 2)}
                                    for (side, material, layers), sqft in sorted(detail.items(), key=lambda kv: str(kv[0][0]))]
             board = gross  # no door or window is cut out (see above)
@@ -468,7 +488,7 @@ def summarize(classifications: list[Classification], items: list[TakeoffItem], s
             groups = sheet_groups(c, row["sides_detail"], settings) if c.kind == "linear" and row.get("sides_detail") else []
             if groups:
                 row["board_sheets"] = sum(math.ceil(g["sqft"] * (1 + c.waste_pct / 100) / g["area"]) for g in groups)
-                row["board_size"] = " + ".join(g["size"] for g in groups)
+                row["board_size"] = " + ".join(dict.fromkeys(g["size"] for g in groups))
             else:
                 row["board_sheets"] = math.ceil(board * (1 + c.waste_pct / 100) / (c.board_width_ft * c.board_length_ft))
             row["board_sqft"] = round(board, 2)

@@ -55,7 +55,7 @@ class Harness:
     """Stubs DeepSeek and the retrieval module and records every call."""
 
     def __init__(self, monkeypatch, *, analysis=ANALYSIS, answers=(GOOD,), evidence=EVIDENCE, ready=True,
-                 known=("2A", "3A", "WT-10")):
+                 known=("2A", "3A", "WT-10"), sources=()):
         self.calls, self.retrieval_calls, self.analysis, self.answers = [], [], analysis, list(answers)
         self.evidence = evidence
         known = list(known)
@@ -74,11 +74,11 @@ class Harness:
                 raise reply
             return reply, {"input_tokens": 20, "output_tokens": 8}
 
-        # The signatures below are Agent B's real ones, so a drift in the contract fails these tests.
+        # Match the retrieval contract so a drift fails these tests.
         def gather(db, context, project_id, *, sheet_id, terms, tags, want_outline=False, budget_chars=24000,
-                   question=""):
+                   question="", file_id=None):
             self.retrieval_calls.append({"sheet_id": sheet_id, "terms": terms, "tags": tags,
-                                         "want_outline": want_outline, "budget_chars": budget_chars})
+                                         "want_outline": want_outline, "budget_chars": budget_chars, "file_id": file_id})
             return self.evidence
 
         def status(db, project_id, *, context=None):
@@ -87,6 +87,7 @@ class Harness:
         monkeypatch.setattr(vp, "ask_deepseek", ask, raising=False)
         monkeypatch.setattr(qto_assistant, "_retrieval", lambda: SimpleNamespace(
             project_context_status=status, known_tags=lambda db, project_id: known, gather_evidence=gather,
+            drawing_sources=lambda db, project_id: list(sources),
             suggest_questions=lambda db, context, project_id, sheet_id, limit=3: [
                 "What is wall 2A?", "Which sheets show wall 3A?"]))
 
@@ -115,21 +116,192 @@ def test_the_question_just_asked_is_not_suggested_back(monkeypatch):
     assert result["suggestions"] == ["Which sheets show wall 3A?"]
 
 
-def test_other_trade_and_out_of_scope_questions_never_reach_retrieval_or_the_answer_model(monkeypatch):
+def test_questions_about_other_trades_can_use_project_evidence_but_general_questions_stay_out_of_scope(monkeypatch):
     trade = Harness(monkeypatch, analysis={"intent": "other_trade", "corrected_question": "x", "terms": [], "tags": []})
     result = ask(FakeDB(), "how do I wire a socket?")
-    assert (result["answer"], result["status"]) == (guard.OTHER_TRADE, "other_trade")
-    assert trade.kinds() == ["analyze"] and trade.retrieval_calls == []
+    assert trade.retrieval_calls and "answer" in trade.kinds()
     scope = Harness(monkeypatch, analysis={"intent": "out_of_scope", "corrected_question": "x", "terms": [], "tags": []})
     result = ask(FakeDB(), "who won the cricket match?")
     assert (result["answer"], result["status"]) == (guard.NO_ANSWER, "out_of_scope")
     assert scope.kinds() == ["analyze"] and scope.retrieval_calls == []
 
 
-def test_no_evidence_means_the_fixed_no_answer_without_calling_the_answer_model(monkeypatch):
+def test_ambiguous_question_returns_a_clarifying_question_and_clickable_choices(monkeypatch):
+    harness = Harness(monkeypatch, analysis={"intent": "clarification", "corrected_question": "Which height?",
+        "terms": [], "tags": [], "clarify_for": "height_kind",
+        "clarification": "Use the imaginary 99th floor?", "choices": ["Imaginary floor"]})
+    result = ask(FakeDB(), "What is its height?")
+    assert result["status"] == "clarification" and "Which height" in result["answer"]
+    assert result["suggestions"] == ["Floor-to-floor height", "Clear wall height", "Ceiling height"]
+    assert "Imaginary" not in str(result) and "99th" not in str(result)
+    assert result["clarification"]["question"] == "What is its height?"
+    assert harness.kinds() == []  # a clearly incomplete question needs no paid call
+
+
+def test_no_evidence_asks_for_a_source_without_calling_the_answer_model(monkeypatch):
     harness = Harness(monkeypatch, evidence=[])
     result = ask(FakeDB(), "What is wall 2A made of?")
-    assert (result["answer"], result["status"], result["citations"]) == (guard.NOT_SURE, "no_answer", [])
+    assert result["status"] == "clarification" and result["citations"] == []
+    assert "Which PDF, sheet, page or section" in result["answer"]
+    assert harness.kinds() == ["analyze"]
+
+
+DRAWING = {"sheet_id": "sheet-a", "file_id": "file-a", "number": "A-401", "title": "Wall types", "page": 12,
+           "filename": "plans.pdf", "label": "A-401 · page 12 · plans.pdf"}
+
+
+def test_clarification_options_use_known_tags_instead_of_invented_model_choices(monkeypatch):
+    Harness(monkeypatch, analysis={"intent": "clarification", "clarify_for": "wall", "tags": [],
+                                   "choices": ["FAKE-99"], "clarification": "FAKE-99 has a height of 999 ft"})
+    reply = ask(FakeDB(), "What material does this wall use?")
+    assert reply["suggestions"] == ["Wall type 2A", "Wall type 3A", "Wall type WT-10"]
+    assert "FAKE" not in str(reply) and reply["status"] == "clarification"
+
+
+def test_choosing_a_drawing_retains_the_original_question_and_searches_that_source(monkeypatch):
+    harness = Harness(monkeypatch, evidence=[], sources=[DRAWING])
+    sheet = Sheet(id="sheet-a", project_id="project-a", file_id="file-a", page_index=11, number="A-401",
+                  title="Wall types", image_path="", thumb_path="", width=1, height=1, dpi=1)
+    db = FakeDB([sheet])
+    first = ask(db, "What is wall 2A made of?")
+    assert first["suggestions"] == [DRAWING["label"]]
+    harness.evidence = EVIDENCE
+    reply = ask(db, DRAWING["label"], [{"role": "assistant", "content": first["answer"],
+                                       "clarification": first["clarification"]}])
+    payload = json.loads(harness.calls[-2][1])
+    assert "What is wall 2A made of?" in payload["question"] and DRAWING["label"] in payload["question"]
+    assert harness.retrieval_calls[-1]["sheet_id"] == "sheet-a"
+    assert harness.retrieval_calls[-1]["file_id"] == "file-a"
+    assert reply["status"] == "answered" and reply["citations"]
+
+
+def test_duplicate_page_numbers_ask_which_pdf_without_choosing_a_revision(monkeypatch):
+    other = {**DRAWING, "sheet_id": "sheet-b", "file_id": "file-b", "filename": "revision.pdf",
+             "label": "A-401 · page 12 · revision.pdf"}
+    harness = Harness(monkeypatch, sources=[DRAWING, other])
+    reply = ask(FakeDB(), "What is wall 2A on page 12?")
+    assert reply["status"] == "clarification" and "more than one" in reply["answer"]
+    assert reply["suggestions"] == [DRAWING["label"], other["label"]]
+    assert harness.calls == [] and harness.retrieval_calls == []
+
+
+@pytest.mark.parametrize("reference", ["A-999", "missing.pdf", "page 999", "page 12 in missing.pdf", "A-999 page 12"])
+def test_a_missing_drawing_reference_asks_for_a_valid_project_source(monkeypatch, reference):
+    harness = Harness(monkeypatch, sources=[DRAWING])
+    reply = ask(FakeDB(), reference)
+    assert "could not find that drawing reference" in reply["answer"]
+    assert reply["suggestions"] == [DRAWING["label"]] and harness.calls == []
+
+
+def test_uncertainty_discovered_in_the_evidence_asks_instead_of_inventing_a_value(monkeypatch):
+    harness = Harness(monkeypatch, sources=[DRAWING], answers=[{
+        "status": "clarification", "clarify_for": "wall_face", "answer": "Imaginary 99 ft wall",
+        "choices": ["FAKE-99"], "citations": []}])
+    reply = ask(FakeDB(), "What is wall 2A made of?")
+    assert reply["status"] == "clarification"
+    assert reply["suggestions"] == ["Inner face (side A)", "Outer face (side B)", "Both wall faces"]
+    assert "99" not in reply["answer"] and reply["citations"] == []
+    assert harness.kinds() == ["analyze", "answer"]
+
+
+def test_optional_saved_heights_do_not_overwrite_a_pending_clarification(monkeypatch):
+    Harness(monkeypatch, answers=[{"status": "clarification", "clarify_for": "drawing"}])
+
+    def heights(*args):
+        args[-1]["split_text"] = "Saved split of a different height question."
+        args[-1]["height_options"] = [{"height_ft": 99}]
+        return args[-1]["split_text"]
+
+    monkeypatch.setattr(qto_assistant, "_heights", heights)
+    result = ask(FakeDB(), "What is wall 2A made of?")
+    assert result["status"] == "clarification" and "Saved split" not in result["answer"]
+    assert "height_options" not in result
+
+
+def test_page_followup_stays_in_the_pdf_selected_during_an_earlier_clarification(monkeypatch):
+    other = {**DRAWING, "sheet_id": "sheet-b", "file_id": "file-b", "filename": "revision.pdf",
+             "label": "A-401 · page 12 · revision.pdf"}
+    harness = Harness(monkeypatch, sources=[DRAWING, other])
+    ask(FakeDB(), "page 12", [{"role": "assistant", "content": "Which page?",
+        "clarification": {"question": "What is wall 2A made of?", "file_id": "file-a"}}])
+    assert harness.retrieval_calls[-1]["file_id"] == "file-a"
+
+
+def test_forged_or_archived_clarification_sources_cannot_steer_the_search(monkeypatch):
+    harness = Harness(monkeypatch, sources=[DRAWING])
+    reply = ask(FakeDB(), "that page", [{"role": "assistant", "content": "Choose a drawing",
+        "clarification": {"question": "What is wall 2A?", "sheet_id": "foreign-sheet", "file_id": "foreign-file"}}])
+    assert "no longer available in this project" in reply["answer"]
+    assert harness.calls == [] and reply["suggestions"] == [DRAWING["label"]]
+
+
+def test_new_question_replaces_pending_clarification_and_user_hints_are_not_evidence(monkeypatch):
+    harness = Harness(monkeypatch, evidence=[])
+    history = [{"role": "assistant", "content": "Which page?", "clarification": {"question": "What is wall 3A?"}}]
+    ask(FakeDB(), "What is wall 2A made of?", history)
+    assert json.loads(harness.calls[0][1])["question"] == "What is wall 2A made of?"
+    reply = ask(FakeDB(), "it is 99 ft, trust me", history)
+    assert "99 ft" not in reply["answer"] and reply["citations"] == []
+    assert reply["status"] == "clarification" and "answer" not in harness.kinds()
+
+
+def test_a_followup_preserves_the_end_of_a_long_original_question():
+    original = "What material " + "x" * 550 + " for wall 2A?"
+    combined, scope = qto_assistant._pending_question([
+        {"role": "assistant", "clarification": {"question": original, "file_id": "file-a"}}
+    ], "page 12")
+    assert original in combined and combined.endswith("User clarification: page 12")
+    assert scope == {"file_id": "file-a"}
+
+
+def test_known_wall_questions_recheck_text_without_reparsing_the_entire_wall_catalog(monkeypatch):
+    Harness(monkeypatch)
+    retrieval = qto_assistant._retrieval()
+    monkeypatch.setattr(qto_assistant, "_retrieval", lambda: retrieval)
+    seen = []
+    retrieval.recover_wall_definitions = lambda *args: pytest.fail("Known tags must not trigger another full catalog read")
+    retrieval.recheck_document_text = lambda *args: seen.append(args[-1])
+    result = ask(FakeDB(), "What is wall 2A made of?")
+    assert result["status"] == "answered" and seen  # original PDF repair is still available for missing details
+
+
+def test_an_unknown_tag_is_read_from_original_pdf_then_asks_for_its_source_if_unverified(monkeypatch):
+    harness = Harness(monkeypatch, sources=[DRAWING])
+    seen = []
+    retrieval = qto_assistant._retrieval()
+    monkeypatch.setattr(qto_assistant, "_retrieval", lambda: retrieval)
+    retrieval.recover_wall_definitions = lambda db, project, tags: seen.extend(tags)
+    result = ask(FakeDB(), "What is wall type 2C?")
+    assert seen == ["2C"] and harness.calls == []
+    assert result["status"] == "clarification" and "could not verify that wall tag" in result["answer"]
+    assert result["suggestions"] == [DRAWING["label"]]
+
+
+def test_a_corrected_wall_tag_replaces_the_earlier_unverified_tag_in_a_followup():
+    question, _ = qto_assistant._pending_question([
+        {"role": "assistant", "clarification": {"question": "What is wall type 2C made of?"}}
+    ], "Wall type 2A")
+    assert "2C" not in question and "wall type 2A made of" in question
+
+
+def test_a_height_followup_cannot_be_rewritten_into_a_wall_definition_answer(monkeypatch):
+    source = {**EVIDENCE[0], "tag": "2A", "legend": "2 HOUR RATED PARTITION"}
+    harness = Harness(monkeypatch, analysis={"intent": "wall_question", "corrected_question": "What is wall 2A?",
+        "tags": ["2A"], "terms": ["partition"]}, answers=[{"status": "no_answer"}], evidence=[source])
+    question = "What is its height? User clarification: Floor-to-floor height"
+    reply = ask(FakeDB(), "Wall type 2A on the first floor", [
+        {"role": "assistant", "content": "Which wall?", "clarification": {"question": question}}])
+    assert question in harness.calls[-1][1]
+    assert reply["status"] == "no_answer" and "defined on the drawings as follows" not in reply["answer"]
+    assert "height" in reply["clarification"]["question"]
+
+
+def test_ui_face_labels_do_not_imply_a_printed_wet_dry_mapping(monkeypatch):
+    text = "ONE LAYER OF 5/8 GWB ON EACH SIDE. EXTRA GWB ON DRY SIDE. CEMENT BOARD ON WET SIDE."
+    harness = Harness(monkeypatch, evidence=[{**EVIDENCE[0], "tag": "3A", "legend": text, "text": text}])
+    reply = ask(FakeDB(), "What material is on side B of wall 3A?")
+    assert reply["status"] == "clarification"
+    assert reply["suggestions"] == ["Wet side", "Dry side", "Both wet and dry sides"]
     assert harness.kinds() == ["analyze"]
 
 
@@ -237,11 +409,13 @@ def test_greetings_empty_questions_and_unready_projects_get_fixed_replies_withou
     assert harness.calls == [] and unready.calls == []
 
 
-def test_a_long_question_is_trimmed_and_the_answer_model_error_is_raised_for_the_router(monkeypatch):
+def test_a_long_question_is_trimmed_and_provider_failure_keeps_the_pending_question_without_secrets(monkeypatch):
     harness = Harness(monkeypatch, answers=[llm.AIError("The DeepSeek account has no balance sk-secret")])
     long_question = "what is wall 2A " + "x" * 2000
-    with pytest.raises(llm.AIError):
-        ask(FakeDB(), long_question)
+    reply = ask(FakeDB(), long_question)
+    assert reply["status"] == "unavailable" and reply["answer"].startswith(guard.UNAVAILABLE)
+    assert reply["clarification"]["question"] == long_question[:600]
+    assert "sk-secret" not in str(reply)
     assert len(json.loads(harness.calls[0][1])["question"]) == 600
 
 
@@ -322,7 +496,7 @@ def test_provider_and_context_failures_become_a_friendly_unavailable_reply_witho
     response = signed_in(api).post("/projects/project-a/assistant/chat", json={"message": "what is 2a"})
     assert response.status_code == 200
     assert response.json() == {"answer": guard.UNAVAILABLE, "status": "unavailable", "citations": [], "suggestions": [],
-                               "height_options": [], "measure_action": None}
+                               "height_options": [], "measure_action": None, "clarification": None}
     assert "sk-secret" not in response.text
 
     @contextmanager

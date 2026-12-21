@@ -1060,6 +1060,10 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     && !(selectedWall.evidence as { face?: string } | null)?.face);
   const buildItem = !pendingRun ? items.find((it) => it.id === buildId && it.kind === "linear") : undefined;
   const buildCond = buildItem ? classes.find((c) => c.id === buildItem.classification_id) : undefined;
+  const buildEvidence = buildItem?.evidence as { parts?: WallPart[]; height_ft?: number } | null | undefined;
+  const buildHeight = buildEvidence?.parts?.length
+    ? buildEvidence.parts.reduce((sum, part) => sum + part.share * part.height_ft, 0)
+    : buildEvidence?.height_ft ?? sheet?.wall_height_ft ?? null;
   const showBuild = !!(buildItem && buildCond?.tag);
   // The counted materials of the selected wall, shown read-only (right-click, Show materials, or the panel).
   const shownRow = showFor && selectedId === showFor && !showBuild
@@ -1478,6 +1482,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
 
         {pendingRun && sheet && takeoff && (
           <TagPicker palette={takeoff.palette} tags={takeoff.tags}
+            points={pendingRun}
             lengthFt={sheet.pixels_per_foot ? polylineLength(pendingRun) / sheet.pixels_per_foot : null}
             sheetId={sheetId} onSave={saveWallRun} onCancel={() => setPendingRun(null)}
             suggested={pickedTag.current ? { tag: pickedTag.current, why: "the wall type you picked in the list" }
@@ -1487,7 +1492,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         {showBuild && buildItem && buildCond && (
           // A double trace (or its undo) changes which sides the form is for, so it starts again.
           <WallBuildPopup key={`${buildItem.id}:${(buildItem.evidence as { face?: string } | null)?.face || ""}`} item={buildItem} condition={buildCond}
-            lengthFt={buildItem.quantity} heightFt={(buildItem.evidence as { height_ft?: number } | null)?.height_ft ?? sheet?.wall_height_ft ?? null}
+            lengthFt={buildItem.quantity} heightFt={buildHeight}
             activeSide={buildSide} onActiveSide={setBuildSide} onSave={saveBuild} auto={asked.current === buildItem.id}
             onClose={() => { setBuildFor(null); }} />
         )}
@@ -1503,9 +1508,12 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
           const cls = item ? classes.find((c) => c.id === item.classification_id) : undefined;
           const ev = (item?.evidence || {}) as { parts?: WallPart[]; height_ft?: number; height_label?: string };
           if (!item || !cls) return null;
-          const current = ev.height_ft ? { feet: ev.height_ft, label: ev.height_label || "" } : null;
+          const current = ev.parts?.length === 1
+            ? { feet: ev.parts[0].height_ft, label: ev.parts[0].height_label }
+            : ev.height_ft ? { feet: ev.height_ft, label: ev.height_label || "" } : null;
           return (
             <WallHeightsPopup key={item.id} sheetId={sheetId} tag={cls.tag || cls.name} color={cls.color} lengthFt={item.quantity || 0}
+              points={item.points}
               parts={ev.parts || []} current={current}
               onSave={(parts) => saveHeights(item.id, parts)} onClear={() => saveHeights(item.id, null)} onCancel={() => setHeightsFor(null)} />
           );

@@ -224,7 +224,8 @@ def _traced(client, sheet="s0", tag="2A", points=None):
 def test_the_materials_set_for_a_wall_type_apply_to_every_wall_of_that_type(api):
     client, _ = api
     first, second = _traced(client), _traced(client, points=[[0, 0], [0, 100]])
-    reply = client.put(f"/items/{first}/wall-build", json={"sides": SIDES, "include_framing": True, "stud_spacing_in": 24})
+    reply = client.put(f"/items/{first}/wall-build", json={"sides": SIDES, "include_framing": True,
+                                                        "stud_spacing_in": 24, "scope": "type"})
     assert reply.status_code == 200, reply.text
     body = reply.json()
     assert body["classification"]["build"]["sides"][0]["material"] == "5/8\" Type X GWB"
@@ -246,6 +247,38 @@ def test_materials_set_for_one_wall_only_leave_the_wall_type_alone(api):
     assert any(run["own_build"] for run in row["runs"]) and {d["material"] for d in row["sides_detail"]} >= {"cement board"}
     back = client.put(f"/items/{second}/wall-build", json={"sides": SIDES, "scope": "type"}).json()["takeoff"]["rows"][0]
     assert not any(run["own_build"] for run in back["runs"])                      # saved for the type: the own choice is cleared
+
+
+def test_sixth_wall_material_change_defaults_to_this_run_and_counts_a_separate_group(api):
+    client, session = api
+    ids = [_traced(client, tag="2A") for _ in range(6)]
+    reply = client.put(f"/items/{ids[-1]}/wall-build", json={
+        "sides": [{"name": "Side A", "material": "Moisture resistant GWB", "layers": 1},
+                  {"name": "Side B", "material": "Moisture resistant GWB", "layers": 1}],
+    })
+    assert reply.status_code == 200, reply.text
+    body = reply.json()
+    assert body["classification"]["build"] is None
+    assert body["classification"]["color"] == "#16a34a"
+    groups = body["takeoff"]["rows"][0]["material_variants"]
+    assert sorted(g["item_count"] for g in groups) == [1, 5]
+    assert next(g for g in groups if g["item_count"] == 1)["faces"][0]["material"] == "Moisture resistant GWB"
+    with session() as db:
+        assert all(not (db.get(TakeoffItem, item_id).evidence or {}).get("build") for item_id in ids[:-1])
+    # Reopening the takeoff reads the saved override and the same group counts.
+    assert client.get("/sheets/s0/wall-takeoff").json()["rows"][0]["material_variants"] == groups
+
+
+def test_different_boards_of_the_same_size_are_purchased_separately():
+    from app.services.takeoff.materials import sheet_groups
+
+    groups = sheet_groups(_condition(), [
+        {"material": "Type X GWB", "sqft": 20},
+        {"material": "Moisture resistant GWB", "sqft": 20},
+        {"material": " type x   gwb ", "sqft": 5},
+    ], {})
+    assert len(groups) == 2
+    assert sorted(g["sqft"] for g in groups) == [20, 25]
 
 
 def test_a_wall_type_the_legend_does_not_have_can_be_added_by_the_estimator(api):

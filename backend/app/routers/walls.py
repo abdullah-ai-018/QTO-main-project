@@ -39,6 +39,13 @@ def _catalog_ready(db: Session, sheet: Sheet, *, marked_is_enough: bool = False)
         raise HTTPException(409, "Finish wall information analysis on the project page first.")
     if not page or (page.classification or {}).get("kind") != workflow.FLOOR_PLAN:
         raise HTTPException(409, "Wall annotations are available on classified floor plans only.")
+    if not workflow.catalog(db, sheet) and not page.detected_at:
+        rows = workflow._sheet_rows(db, project_id=sheet.project_id, file_id=sheet.file_id).all()
+        unreadable = next((page.catalog_warning for _, page in rows if page and page.catalog_warning
+                           and "No wall tag rows could be read" in page.catalog_warning), None)
+        if unreadable:
+            raise HTTPException(409, f"Wall type information could not be read. Retry wall analysis first. {unreadable}")
+        raise HTTPException(409, "No wall type definitions are available yet. Analyze the PDF's wall schedules before running takeoff.")
 
 
 @router.get("/projects/{project_id}/wall-workflow")
@@ -57,7 +64,8 @@ def start_catalog(db: Session, plan: PlanFile, user: User) -> dict:
     # A finished analysis runs again only for floor plans its tag search missed (nothing already read is paid again).
     if prior and (prior.status in workflow.ACTIVE
                   or prior.status == "done" and not workflow.unsearched_plans(db, plan)
-                  and not workflow.unclassified_pages(db, plan)):
+                  and not workflow.unclassified_pages(db, plan)
+                  and not workflow.catalog_retry_pages(db, plan)):
         return workflow.file_state(db, plan)
     if not workflow.configured("jev"):
         raise HTTPException(503, "Set TYPESAFE_API_KEY and turn off AI mock mode to analyze wall information.")
@@ -122,6 +130,26 @@ def rescan_workflow(sheet_id: str, db: Session = Depends(get_db), user: User = D
     sheet = get_sheet(db, sheet_id, user)
     _refresh_stalled(db, sheet.project_id)
     sheet = _lock_sheet(db, sheet)
+    page = db.get(WallPage, sheet.id)
+    if not page or (page.classification or {}).get("kind") != workflow.FLOOR_PLAN:
+        if not workflow.scale_verified(sheet):
+            raise HTTPException(409, "Verify this page's scale before running takeoff.")
+        source = workflow.latest_run(db, file_id=sheet.file_id)
+        if source and source.status in workflow.ACTIVE:
+            return workflow.sheet_state(db, sheet)
+        if not workflow.configured("jev"):
+            raise HTTPException(503, "Configure Jev before rechecking this page's drawing type.")
+        if page is None:
+            page = WallPage(sheet_id=sheet.id)
+            db.add(page)
+        page.classification = None
+        page.catalog_stage, page.catalog_error = "page_classification", None
+        db.commit()
+        # A verified scale is enough to request a fresh page-kind check. If the page is confirmed as a floor plan,
+        # the existing catalog job finds its wall tags and the viewer's normal polling reports progress.
+        start_catalog(db, db.get(PlanFile, sheet.file_id), user)
+        db.expire_all()
+        return workflow.sheet_state(db, sheet)
     _catalog_ready(db, sheet)
     prior = workflow.latest_run(db, sheet_id=sheet.id)
     # Only a run that is going on blocks a rescan. A plan with no sheet run yet (its tags were marked while the PDF was

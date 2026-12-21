@@ -35,6 +35,19 @@ def test_every_row_of_a_schedule_table_is_a_wall_type_with_its_columns():
     assert "SLAB TO SLAB PARTITION" in text and 'STUD SIZE 3-5/8"' in text and 'GWB 5/8"' in text and "STC 47" in text
 
 
+def test_code_compliance_table_reads_single_letter_and_alphanumeric_wall_tags():
+    rows = [line("FIRE RATING", 100, 100), line("STC", 260, 100), line("GA FILE NO.", 330, 100)]
+    for index, (tag, fire, sound, file_no) in enumerate((
+        ("D", "1 HR", "45", "UL U419"), ("F", "2 HR", "55", "GA WP 1234"), ("E1", "1 HR", "50", "UL U465")
+    )):
+        y = 146 + 56 * index
+        rows.extend((line(tag, 60, y), line(fire, 100, y), line(sound, 260, y), line(file_no, 330, y)))
+
+    found = tags(rows)
+    assert set(found) == {"D", "F", "E1"}
+    assert "GA FILE NO." in found["D"]["description"]
+
+
 def test_tables_side_by_side_keep_their_own_rows():
     found = tags(table() + table(left=1300, tags=("9B", "10C"), title="GLASS PARTITION"))
     assert set(found) == {"1A", "1C", "2C", "9B", "10C"}

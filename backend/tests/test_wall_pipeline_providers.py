@@ -374,3 +374,14 @@ def test_a_specification_sentence_is_not_a_wall_type():
     lines = _rows("MASONRY UNITS SHALL BE TYPE N-1 MEDIUM WEIGHT", 'A3 3 5/8" METAL STUD W/ (1) LAYER 5/8" TYPE X GWB')
     records, _ = wp.extract_wall_types(BLANK, [*lines, HEADING], 35)
     assert [record["tag"] for record in records] == ["A3"]
+
+
+def test_gemini_rescan_accepts_only_definitions_quoted_from_source_text(monkeypatch):
+    lines = [{"text": "2C 5/8-inch gypsum board on metal studs", "box": [0, 0, 200, 20]}]
+    monkeypatch.setattr(wp.vp, "ask_gemini", lambda *args, **kwargs: ({"rows": [
+        {"tag": "2C", "quote": "5/8-inch gypsum board on metal studs"},
+        {"tag": "2C", "quote": "Moisture resistant board not printed here"},
+        {"tag": "9Z", "quote": "5/8-inch gypsum board on metal studs"},
+    ]}, {"calls": 1}))
+    found, _ = wp.recheck_wall_types(BLANK, lines, 1)
+    assert len(found) == 1 and found[0]["tag"] == "2C" and found[0]["requires_review"]

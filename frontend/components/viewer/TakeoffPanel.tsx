@@ -72,6 +72,16 @@ export function WallDetail({ row, selectedId, onRemoveRun, onSelectRun, onShowMa
       ) : (
         <p className="tk-empty">Concrete or masonry: length and area only.</p>
       )}
+      {!!row.material_variants && row.material_variants.length > 1 && (
+        <ul className="tk-mats" aria-label={`Material groups for ${row.tag}`}>
+          {row.material_variants.map((group, index) => (
+            <li key={index}>
+              <span>{group.faces.map((f) => `${f.name}: ${f.material || "Unspecified board"} × ${f.layers}`).join(" · ") || "No board"}</span>
+              <b>{group.item_count} {group.item_count === 1 ? "wall" : "walls"} · {n(group.wall_sqft, 0)} sq ft</b>
+            </li>
+          ))}
+        </ul>
+      )}
       {row.project.item_count > row.item_count && (
         <p className="tk-all">All floors · {n(row.project.quantity)} ft · {n(row.project.wall_sqft, 0)} sq ft{row.board_applies ? ` · ${row.project.board_sheets} sheets` : ""}</p>
       )}

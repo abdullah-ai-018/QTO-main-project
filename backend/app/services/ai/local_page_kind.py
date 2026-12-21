@@ -60,20 +60,20 @@ MAX_TITLE_WORDS = 7
 
 
 def has_printed_plan_scale(lines: list[dict]) -> bool:
-    """Is a scale a floor plan can be drawn at (1/4" = 1'-0", 1:100 ...) printed anywhere on the page? A plan with no
-    printed scale cannot be measured, so it is not treated as a floor plan."""
+    """Is a scale a floor plan can be drawn at printed anywhere on the page? Used for measurement readiness only."""
     return any(ratio <= PLAN_MAX_INCHES_PER_FOOT for line in lines for _, ratio in printed_scales(line["text"]))
 
 
 def require_printed_scale(classification: dict, lines: list[dict]) -> dict:
-    """The rule for every way a page can be classified (text rules, Gemini or Jev): a floor plan has a scale printed on
-    it, or it cannot be measured. A page with too little text to tell (a picture) is left as it was."""
-    if classification.get("kind") != "floor_plan" or len(lines) < 5 or has_printed_plan_scale(lines):
+    """Keep drawing identity separate from whether it can be measured yet.
+
+    Scale verification is an estimator workflow gate. It must not erase a floor-plan classification, because the
+    estimator may set a custom scale later and still needs the plan's wall tags.
+    """
+    if classification.get("kind") != "floor_plan":
         return classification
-    return {**classification, "kind": "other", "has_wall_types": False,
-            "reason": "No scale is printed on this page, so it cannot be measured as a floor plan.",
-            "evidence": {**(classification.get("evidence") or {}), "printed_scale": False,
-                         "was": "floor_plan", "was_decided_by": classification.get("model") or "page text"}}
+    return {**classification, "evidence": {**(classification.get("evidence") or {}),
+                                             "printed_scale": has_printed_plan_scale(lines)}}
 
 
 # A sheet whose title block names an egress or life safety drawing: its plans show exit paths, not the walls to be built.
@@ -183,8 +183,6 @@ def classify_page_from_text(lines: list[dict], number: str | None = None, title:
     plan_sheet = bool(title and re.search(r"\bPLANS?\b", title, re.I) and not NOT_A_PLAN_SHEET.search(title))
     # A plan title with its scale beside it is a drawing. A title alone counts only when the sheet itself is named a plan.
     plan_line = strong[0] if strong else (titles[0] if titles and plan_sheet else None)
-    if plan_line and not has_printed_plan_scale(lines):
-        plan_line = None  # no scale is printed on the page: it cannot be a measurable floor plan
     if other_trade:
         plan_line = None  # a plan on an electrical, mechanical, plumbing or structural sheet: Jev looks at it
     wall_headings = [text for text in texts if len(text) <= 80 and WALL_INFORMATION.search(text) and heading(text.upper())]

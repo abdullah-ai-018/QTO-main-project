@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import type { SectionHeightVariant, SectionHeightsReply, User } from "@/lib/types";
+import type { Point, SectionHeightVariant, SectionHeightsReply, User } from "@/lib/types";
 import SectionPointPicker from "./SectionPointPicker";
 
 const METHOD_NAME: Record<SectionHeightVariant["method"], string> = {
@@ -14,6 +14,69 @@ const METHOD_NAME: Record<SectionHeightVariant["method"], string> = {
 /** The wall height a section chip stands for (the label says where it came from). */
 export function variantHeight(v: SectionHeightVariant): { feet: number; label: string } {
   return { feet: v.height_ft, label: `Section ${v.label || v.top}: ${v.height_ft.toFixed(2)} ft (${METHOD_NAME[v.method]})` };
+}
+
+export function LowWallHeight({ sheetId, tag, points, onPick, onStart, onChecking }: {
+  sheetId: string; tag: string; points: Point[];
+  onPick: (height: { feet: number; label: string }) => void;
+  onStart: () => void;
+  onChecking: (busy: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [reference, setReference] = useState("");
+  const [checking, setChecking] = useState(false);
+  const [reply, setReply] = useState<SectionHeightsReply | null>(null);
+  const [error, setError] = useState("");
+  const controller = useRef<AbortController | null>(null);
+  const checkingCallback = useRef(onChecking);
+  checkingCallback.current = onChecking;
+  useEffect(() => () => { controller.current?.abort(); checkingCallback.current(false); }, []);
+
+  async function check() {
+    if (!tag || checking) return;
+    const request = new AbortController();
+    controller.current = request;
+    onStart();
+    onChecking(true);
+    setChecking(true);
+    setReply(null);
+    setError("");
+    try {
+      const result = await api<SectionHeightsReply>(`/sheets/${sheetId}/section-heights`, {
+        method: "POST", body: { tag, trace_points: points, section_reference: reference.trim() || null },
+        signal: request.signal,
+      });
+      if (!request.signal.aborted) setReply(result);
+    } catch (error) {
+      if (!request.signal.aborted) setError((error as Error).message);
+    } finally {
+      if (!request.signal.aborted) { setChecking(false); onChecking(false); }
+    }
+  }
+
+  return <div className="tp-hgroup">
+    <button type="button" className="small ghost" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+      Low wall height from section or elevation
+    </button>
+    {open && <>
+      <label className="xs muted">Drawing callout (optional)
+        <input value={reference} maxLength={60} placeholder="Auto-detect, or enter 3/A-501" disabled={checking}
+          onChange={(e) => { setReference(e.target.value); setReply(null); }}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); void check(); } }} />
+      </label>
+      <button type="button" className="small" disabled={!tag || checking} onClick={() => void check()}>
+        {checking ? "Checking drawing…" : "Check low wall height with Gemini"}
+      </button>
+      {error && <p className="xs warn" role="alert">{error}</p>}
+      {reply?.warnings.map((warning) => <p key={warning} className="xs warn" role="status">{warning}</p>)}
+      {reply?.variants.map((variant) => <div key={variant.label}>
+        <button type="button" className="tp-hchip" onClick={() => onPick(variantHeight(variant))}>
+          Use {variant.height_ft.toFixed(2)} ft · {variant.label}
+        </button>
+        <p className="xs muted">{variant.note}</p>
+      </div>)}
+    </>}
+  </div>;
 }
 
 export interface SectionHeightsState {

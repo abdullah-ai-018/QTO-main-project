@@ -502,11 +502,16 @@ html:root[data-theme] .viewer-shell .lp-search input { flex: 1; min-width: 0; he
 
 /* ---------------------------------------------------------------- bottom bar, floating tools, quick bar, banner, status bar */
 :root[data-theme] .viewer-shell .vb {
-  position: absolute; z-index: 28; bottom: 40px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 6px; padding: 6px 8px;
+  position: absolute; z-index: 28; bottom: 40px; left: 50%; transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; align-items: center; width: max-content; max-width: calc(100% - 24px); gap: 6px; padding: 6px 8px;
   border: 1px solid rgba(255, 255, 255, .12); border-radius: 14px; background: rgba(20, 20, 23, .94); backdrop-filter: blur(12px); box-shadow: 0 14px 30px -14px rgba(0, 0, 0, .9); color: #e4e4e7;
 }
 :root[data-theme] .viewer-shell .lp.open ~ .vb, :root[data-theme] .viewer-shell .lp.open ~ .scale-banner { left: calc(50% + 195px); }
 :root[data-theme] .viewer-shell .lp:not(.open) ~ .vb, :root[data-theme] .viewer-shell .lp:not(.open) ~ .scale-banner { left: calc(50% + 30px); }
+:root[data-theme] .viewer-shell .lp.open ~ .vb { max-width: calc(100% - 414px); }
+:root[data-theme] .viewer-shell .lp:not(.open) ~ .vb { max-width: calc(100% - 84px); }
+@media screen and (max-width: 1000px) {
+  :root[data-theme] .viewer-shell .lp.open ~ .vb { left: calc(50% + 155px); max-width: calc(100% - 334px); }
+}
 :root[data-theme] .viewer-shell .vb-pager { display: flex; align-items: center; gap: 2px; padding-right: 8px; margin-right: 2px; border-right: 1px solid rgba(255, 255, 255, .1); font-size: 13px; }
 :root[data-theme] .viewer-shell .vb-pager span { padding: 0 8px; white-space: nowrap; }
 :root[data-theme] .viewer-shell .vb-pager button, :root[data-theme] .viewer-shell .vb-btn, :root[data-theme] .viewer-shell .vb-pct {

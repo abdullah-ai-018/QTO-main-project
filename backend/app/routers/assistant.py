@@ -151,7 +151,7 @@ def _answer_chat(db, project_id, user, body, open_sheet):
     try:
         with _context_session() as context:
             result = qto_assistant.answer(db, context, project_id, user, body.message, open_sheet,
-                                          [turn.model_dump() for turn in body.history])
+                                          [turn.model_dump(exclude_none=True) for turn in body.history])
         return AssistantChatOut(**result)
     except llm.AIError as exc:
         # Provider messages can mention keys or accounts, so only the type is logged and nothing is returned.
@@ -238,6 +238,21 @@ def _find_section_heights(sheet_id: str, body: SectionHeightsIn, db: Session, us
 
     sheet = get_sheet(db, sheet_id, user)
     tag = body.tag.strip().upper()
+    if body.trace_points:
+        from app.services.takeoff.geometry import validate_points
+
+        if problem := validate_points("linear", body.trace_points):
+            raise HTTPException(422, problem)
+        try:
+            with _context_session() as context:
+                over_budget = qto_assistant._budget_used(db, user)
+                result = sh.find_low_wall_height(db, context, sheet, tag, body.trace_points, body.section_reference,
+                                                 ask=None if over_budget else sh.default_ask)
+        except (ContextUnavailable, SQLAlchemyError) as exc:
+            raise HTTPException(503, "The saved drawing text is not available right now.") from exc
+        # This reading is for one trace, so it must not become a cached height for every wall of the same type.
+        sh.record_usage(db, sheet.project_id, sheet.id, user, result["usage"])
+        return SectionHeightsOut(**result)
     if body.sections:  # the estimator named the sections: measure exactly those, every time
         try:
             with _context_session() as context:

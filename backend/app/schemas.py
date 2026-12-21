@@ -289,9 +289,16 @@ class ApplyRoomsIn(BaseModel):
 
 
 # ---------- QTO Assistant ----------
+class AssistantClarification(BaseModel):
+    question: str = Field(min_length=1, max_length=600)
+    sheet_id: str | None = Field(default=None, max_length=36)
+    file_id: str | None = Field(default=None, max_length=36)
+
+
 class AssistantTurn(BaseModel):
     role: Literal["user", "assistant"]
     content: str = Field(max_length=4000)
+    clarification: AssistantClarification | None = None
 
 
 class AssistantChatIn(BaseModel):
@@ -349,9 +356,10 @@ class MeasureAction(BaseModel):
 
 class AssistantChatOut(BaseModel):
     answer: str
-    status: Literal["answered", "no_answer", "out_of_scope", "other_trade", "unavailable", "not_ready"]
+    status: Literal["answered", "clarification", "no_answer", "out_of_scope", "other_trade", "unavailable", "not_ready"]
     citations: list[AssistantCitation] = Field(default_factory=list)
     suggestions: list[str] = Field(default_factory=list)
+    clarification: AssistantClarification | None = None
     height_options: list[HeightOption] = Field(default_factory=list)
     measure_action: MeasureAction | None = None
 
@@ -383,6 +391,8 @@ class SectionHeightsIn(BaseModel):
     measure: bool = False  # the estimator asks for a measurement even when a height is printed
     sections: list[str] = Field(default_factory=list, max_length=2)  # sheet names to measure, e.g. ["A-501", "A-502"]
     points: dict[str, list[float]] = Field(default_factory=dict)  # optional: {sheet name: [x, y]} the cut point, sheet px
+    trace_points: list[tuple[float, float]] | None = Field(default=None, min_length=2, max_length=5000)
+    section_reference: str | None = Field(default=None, max_length=60)
 
 
 class SectionHeightSource(BaseModel):
@@ -444,7 +454,7 @@ class MarkupOut(ORM):
 class WallPartIn(BaseModel):
     """One part of a traced wall: the fraction of its length that goes to one height."""
     share: float = Field(gt=0, le=1, allow_inf_nan=False)
-    height_ft: float = Field(ge=3, le=60, allow_inf_nan=False)
+    height_ft: float = Field(gt=0, le=200, allow_inf_nan=False)
     height_label: str = Field(default="", max_length=120)
     # "estimator" typed or chose it; "legend", "room" and "section" are filled in by the system and flagged to check.
     source: Literal["estimator", "legend", "room", "section"] = "estimator"

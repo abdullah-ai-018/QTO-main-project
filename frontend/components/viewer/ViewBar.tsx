@@ -7,7 +7,7 @@ import type { Tool } from "./Viewer";
 const PRESETS = [25, 50, 75, 100, 150, 200, 400];
 
 /**
- * The bar at the bottom middle of the plan: previous and next plan, hand, zoom window, the zoom (a list of percents),
+ * The bar at the bottom middle of the plan: previous and next plan, select, hand, zoom window, the zoom (a list of percents),
  * zoom out and in, fit the sheet, the gallery of all plans, then Comment, Erase and Resize.
  */
 export default function ViewBar({ tool, onTool, index, count, onPrev, onNext, percent, onZoomTo, onZoomBy, onFit, onGallery, canAct, onComment, onErase, onResize }: {
@@ -36,6 +36,8 @@ export default function ViewBar({ tool, onTool, index, count, onPrev, onNext, pe
         <span><b>{index + 1}</b> / {count || 1}</span>
         <button type="button" disabled={index < 0 || index >= count - 1} onClick={onNext} aria-label="Next plan" title="Next plan"><Icon name="next" size={15} /></button>
       </div>
+      <button type="button" className={`vb-btn ${tool === "select" ? "on" : ""}`} aria-pressed={tool === "select"} onClick={() => onTool("select")}
+        title="Select: click a wall or area to select and edit it (V)" aria-label="Select"><Icon name="select" size={17} /></button>
       <button type="button" className={`vb-btn ${tool === "pan" ? "on" : ""}`} aria-pressed={tool === "pan"} onClick={() => onTool(tool === "pan" ? "select" : "pan")}
         title="Hand: drag to move around the sheet (H, or hold Space)" aria-label="Hand"><Icon name="pan" size={17} /></button>
       <button type="button" className={`vb-btn ${tool === "zoom" ? "on" : ""}`} aria-pressed={tool === "zoom"} onClick={() => onTool(tool === "zoom" ? "select" : "zoom")}
