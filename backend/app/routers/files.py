@@ -59,12 +59,12 @@ def upload_file(project_id: str, file: UploadFile, replaces: str | None = None, 
     if not name.lower().endswith(".pdf"):
         raise HTTPException(400, "Only PDF files are supported")
 
-    fid = uid()
-    folder = os.path.join(settings.storage_dir, "projects", project_id, "files")
-    os.makedirs(folder, exist_ok=True)
     if settings.min_free_disk_mb > 0 and disk_state()["free_mb"] < settings.min_free_disk_mb:
         raise HTTPException(507, "The server is nearly out of disk space, so this PDF was not accepted. "
                                  "Free some space or contact the administrator.")
+    fid = uid()
+    folder = os.path.join(settings.storage_dir, "projects", project_id, "files")
+    os.makedirs(folder, exist_ok=True)
     path = Path(folder, f"{fid}.pdf")
     limit = settings.max_upload_mb * CHUNK
     size = 0
