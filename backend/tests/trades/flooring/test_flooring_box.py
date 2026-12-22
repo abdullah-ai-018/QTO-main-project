@@ -10,8 +10,8 @@ http = TestClient(app)
 
 def test_flooring_status_says_what_works_and_what_does_not():
     assert http.get("/trades/flooring/status").json() == {
-        "trade": "flooring", "status": "ready", "manual_takeoff": True, "auto_rooms": False,
-        "reads_finish_schedule": False}
+        "trade": "flooring", "status": "ready", "manual_takeoff": True, "auto_rooms": True,
+        "reads_finish_schedule": True}
 
 
 def test_the_trade_list_and_the_status_route_tell_the_same_story():

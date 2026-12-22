@@ -4,7 +4,7 @@ import { useMemo } from "react";
 import Icon from "@/components/layout/Icon";
 import { SCALE_PRESETS } from "@/lib/geometry";
 import type { Classification, Sheet, TakeoffItem } from "@/lib/types";
-import { billed, quantityText, unitOf } from "../lib/quantity";
+import { billed, netOf, quantityText, unitOf } from "../lib/quantity";
 import type { ConditionType } from "../lib/conditionTypes";
 
 export type RightTab = "takeoff" | "floors";
@@ -15,7 +15,7 @@ export type RightTab = "takeoff" | "floors";
  * piece.
  */
 export default function FlooringRightPanel({ open, tab, onTab, sheet, locked, finding, items, classes, types, hidden, onShow,
-  selectedId, onFindRooms, onVerifyScale, onPresetScale, onCalibrate, onWaste, onDelete, conditions, floorsTree }: {
+  selectedId, onFindRooms, review, onVerifyScale, onPresetScale, onCalibrate, onWaste, onDelete, conditions, floorsTree }: {
   open: boolean;
   tab: RightTab; onTab: (tab: RightTab) => void;
   sheet: Sheet | null; locked: boolean; finding: boolean;
@@ -23,6 +23,8 @@ export default function FlooringRightPanel({ open, tab, onTab, sheet, locked, fi
   hidden: Set<string>; onShow: (ids: string[], show: boolean) => void;
   selectedId: string | null;
   onFindRooms: () => void;
+  /** The proposed rooms waiting for the estimator, when there are any. */
+  review?: React.ReactNode;
   onVerifyScale: () => void; onPresetScale: (label: string) => void; onCalibrate: () => void;
   onWaste: (c: Classification, percent: number) => void;
   onDelete: (id: string) => void;
@@ -39,7 +41,7 @@ export default function FlooringRightPanel({ open, tab, onTab, sheet, locked, fi
     const mine = items.filter((i) => i.classification_id === c.id);
     if (!mine.length) return [];
     const measured = mine.filter((i) => i.quantity !== null);
-    const total = measured.reduce((sum, i) => sum + billed(c, i.quantity || 0), 0);
+    const total = measured.reduce((sum, i) => sum + billed(c, netOf(c, i)), 0);
     return [{ c, total, unmeasured: mine.length - measured.length }];
   });
 
@@ -57,14 +59,6 @@ export default function FlooringRightPanel({ open, tab, onTab, sheet, locked, fi
       <div className="rp-body side-body">
         {tab === "takeoff" && (
           <>
-            <section className="rp-card">
-              <h3>Drawing Analysis</h3>
-              <div className="rp-status todo">
-                <i><Icon name="alert" size={14} /></i>
-                <div><b>Manual takeoff</b><span>The finish schedule is not read yet. Pick a condition and measure it.</span></div>
-              </div>
-            </section>
-
             <section className="rp-card">
               <div className="rp-head">
                 <h3>Scale</h3>
@@ -91,17 +85,14 @@ export default function FlooringRightPanel({ open, tab, onTab, sheet, locked, fi
               <div className="rp-head">
                 <h3><Icon name="sparkle" size={14} /> Auto Measure</h3>
               </div>
-              <label className="rp-preset">
-                <span>Preset:</span>
-                <select defaultValue="rooms" aria-label="What to measure">
-                  <option value="rooms">Rooms (floor areas)</option>
-                </select>
-              </label>
-              <button type="button" className="rp-primary rp-wide" disabled={locked || finding || !has} onClick={onFindRooms}
-                title={has ? "Find the closed rooms and offer them as floor areas" : "Set the scale first"}>
-                <Icon name="next" size={14} />Run Takeoff
+              <p className="rp-muted">Rooms, their finishes and wall base are read from the drawings. You check them before anything is added.</p>
+              <button type="button" className="rp-primary rp-wide" disabled={locked || finding || !verified} onClick={onFindRooms}
+                title={verified ? "Read this plan's rooms and finishes" : "Verify the scale first"}>
+                <Icon name="next" size={14} />{finding ? "Reading the drawings…" : "Run Takeoff"}
               </button>
             </section>
+
+            {review}
 
             <section className="rp-card">
               <h3>Measured Quantities</h3>
@@ -145,7 +136,7 @@ export default function FlooringRightPanel({ open, tab, onTab, sheet, locked, fi
                   <span className="rp-badge">{sel.kind === "linear" ? "Line" : sel.kind === "area" ? "Area" : "Count"}</span>
                 </div>
                 <dl className="rp-props">
-                  <dt>Quantity</dt><dd>{quantityText(selClass, sel.quantity)}</dd>
+                  <dt>Quantity</dt><dd>{quantityText(selClass, sel.quantity === null ? null : netOf(selClass, sel))}</dd>
                   {selClass.tag === "wall_tile" && <><dt>Tile height</dt><dd>{round(selClass.height_ft)} ft</dd></>}
                   <dt>Points</dt><dd>{sel.points.length}</dd>
                   {sel.holes?.length ? <><dt>Cutouts</dt><dd>{sel.holes.length}</dd></> : null}

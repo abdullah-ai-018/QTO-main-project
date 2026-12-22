@@ -1,6 +1,6 @@
 # Flooring trade: final plan
 
-Status: plan only, nothing built yet. Everything marked (verify) was not checked against real plans or licence files.
+Status (2026-12-22): steps 1-8 are built (backend/app/trades/flooring/analyze.py). Rooms and finishes are proposals an estimator checks. Tested on four real sets: clean on an enlarged finish plan with room tags; open-plan and small-scale plans still merge or miss rooms, and apartment plans with one- or two-letter room labels mostly do not work yet. Parts of this plan below may differ from what was built.
 
 ## 1. Goal
 Open a project once, pick Flooring, and get per-room floor areas with the finish from the finish schedule, plus base LF,

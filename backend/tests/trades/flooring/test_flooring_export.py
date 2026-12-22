@@ -82,9 +82,9 @@ def test_the_excel_lists_the_quantities_and_the_assumptions_on_their_own_sheet(p
     book = load_workbook(io.BytesIO(data))
     assert book.sheetnames == ["Flooring", "Assumptions"]
     rows = list(book["Flooring"].values)
-    assert rows[0] == ("Condition", "Type", "Kind", "Quantity", "Unit", "Pieces", "Note", "Waste %", "Total with waste")
-    assert ("Porcelain tile", "Floor finish", "area", 200.75, "SF", 2, None, 10, round(200.75 * 1.1, 2)) in rows
-    assert ("Carpet, not drawn yet", "Floor finish", "area", 0, "SF", 0, None, 10, 0) in rows  # nothing looks forgotten
+    assert rows[0] == ("Condition", "Type", "Kind", "Quantity", "Unit", "Pieces", "Note", "Waste %", "Total with waste", "Attic stock")
+    assert ("Porcelain tile", "Floor finish", "area", 200.75, "SF", 2, None, 10, round(200.75 * 1.1, 2), 0) in rows
+    assert ("Carpet, not drawn yet", "Floor finish", "area", 0, "SF", 0, None, 10, 0, 0) in rows  # nothing looks forgotten
 
     notes = "\n".join(str(c) for row in book["Assumptions"].values for c in row if c)
     assert "porcelain tile" in notes and "Division 08" in notes and "6'-8\"" in notes
@@ -96,7 +96,7 @@ def test_the_csv_holds_the_same_rows(project):
     data, media, name = flooring_export.export(db, p, None, "csv")
     text = data.decode("utf-8").lstrip("\ufeff")
     assert name.endswith("_flooring_takeoff.csv") and media.startswith("text/csv")
-    assert text.splitlines()[0] == "Condition,Type,Kind,Quantity,Unit,Pieces,Note,Waste %,Total with waste"
+    assert text.splitlines()[0] == "Condition,Type,Kind,Quantity,Unit,Pieces,Note,Waste %,Total with waste,Attic stock"
     assert "Porcelain tile,Floor finish,area,200.75,SF,2," in text
 
 

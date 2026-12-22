@@ -37,7 +37,8 @@ import FlooringConditions from "./components/FlooringConditions";
 import FlooringRightPanel, { type RightTab } from "./components/FlooringRightPanel";
 import FlooringTree from "./components/FlooringTree";
 import { type ConditionType, useFlooringSetup } from "./lib/conditionTypes";
-import { billed, quantityText, unitOf } from "./lib/quantity";
+import { netOf, quantityText, unitOf } from "./lib/quantity";
+import FlooringReview, { isProposal, proposalItems, type Analysis } from "./components/FlooringReview";
 import "@/components/viewer/viewer-night.css";
 import "@/components/viewer/viewer-studio.css";
 import "./flooring.css";
@@ -117,7 +118,9 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const [planReady, setPlanReady] = useState<boolean | null>(null);
   const gated = planReady !== true;
   const [finding, setFinding] = useState(false); // rooms are being looked for
-  const [rooms, setRooms] = useState<{ runId: string; found: { points: Point[]; area_sqft?: number }[] } | null>(null);
+  const [analysis, setAnalysis] = useState<Analysis | null>(null);
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [tileHeight, setTileHeight] = useState("");
 
   // The open plans are kept per project; the plan on screen is always one of them.
   useEffect(() => {
@@ -699,7 +702,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     setBusy(true);
     try {
       const made = await api<Classification>(`/projects/${projectId}/classifications`, {
-        body: { trade: TRADE, name, kind: type.kind, color: type.color, tag: type.key, waste_pct: 0,
+        body: { trade: TRADE, name, kind: type.kind, color: type.color, tag: type.key, waste_pct: type.waste_pct ?? 0,
                 ...(heightFt ? { height_ft: heightFt } : {}) },
       });
       setClasses((list) => [...list, made]);
@@ -776,6 +779,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   }
 
   async function updateScale(values: Partial<Pick<Sheet, "pixels_per_foot" | "scale_text" | "scale_source">> = {}) {
+    setAnalysis(null); // rooms proposed at the old scale would carry wrong areas and door widths
     setBusy(true);
     setError("");
     try {
@@ -810,12 +814,13 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     const m = new Map<string, { q: number; n: number }>();
     for (const it of items) {
       const t = m.get(it.classification_id) || { q: 0, n: 0 };
-      t.q += it.quantity || 0;
+      const c = classes.find((x) => x.id === it.classification_id);
+      t.q += c ? netOf(c, it) : it.quantity || 0;
       t.n += 1;
       m.set(it.classification_id, t);
     }
     return m;
-  }, [items]);
+  }, [items, classes]);
 
   const idx = sheets.findIndex((s) => s.id === sheetId);
   const presetValue = sheet && sheet.scale_source !== "calibrated"
@@ -832,19 +837,21 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     else chooseClass(c);
   };
 
-  /** Rooms found from the drawing's walls, added as floor areas once the estimator says yes. */
+  /** Read this plan's rooms and finishes. Nothing is added until the estimator accepts them. */
   async function findRooms() {
     if (!sheet || finding) return;
-    if (!sheet.pixels_per_foot) { setError("Set this plan's scale first, then look for rooms."); return; }
+    if (!sheet.scale_verified || !sheet.pixels_per_foot) { setError("Verify this plan's scale first."); return; }
     setFinding(true);
-    say("Looking for rooms on this plan…");
+    say("Reading the drawings. A large set can take a minute the first time.");
     try {
-      const run = await api<{ id: string; error: string | null; result: { rooms?: { points: Point[]; area_sqft?: number }[] } | null }>(
-        `/sheets/${sheet.id}/detect-rooms`, { body: {} });
-      const found = run.result?.rooms || [];
-      if (!found.length) { setNotice(""); setError(run.error || "No closed rooms were found on this plan."); return; }
-      setRooms({ runId: run.id, found });
+      const found = await api<Analysis>(`/trades/${TRADE}/sheets/${sheet.id}/analyze`, { method: "POST", body: {} });
       setNotice("");
+      if (!found.rooms.length) { setError(found.warnings[0] || "No closed rooms were found on this plan."); return; }
+      setAnalysis(found);
+      // Rooms the reading is unsure of start unticked: the estimator ticks them after looking.
+      setPicked(new Set(found.rooms.filter((r) => r.confidence >= 0.45 && (r.floor_key || r.base)).map((r) => r.index)));
+      setRightTab("takeoff");
+      setShowSide(true);
     } catch (e) {
       setNotice("");
       setError((e as Error).message);
@@ -853,27 +860,26 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     }
   }
   async function addRooms() {
-    if (!rooms) return;
+    if (!analysis || !sheet) return;
+    const rooms = analysis.rooms.filter((r) => picked.has(r.index));
+    if (!rooms.length) return;
+    setBusy(true);
     try {
-      let floor = active?.kind === "area" ? active : classes.find((c) => c.kind === "area" && c.tag === "floor" && c.name === FLOOR_NAME);
-      if (!floor) {
-        floor = await api<Classification>(`/projects/${projectId}/classifications`, {
-          body: { trade: TRADE, tag: "floor", name: FLOOR_NAME, kind: "area", color: "#38bdf8", waste_pct: 0 },
-        });
-        setClasses((cs) => [...cs, floor!]);
-      }
-      const into = floor.id;
-      const made = await api<TakeoffItem[]>(`/ai/runs/${rooms.runId}/apply-rooms`, {
-        body: { rooms: rooms.found.map((r, index) => ({ index, points: r.points, classification_id: into })) },
+      const done = await api<{ items: TakeoffItem[]; skipped: number }>(`/trades/${TRADE}/sheets/${sheet.id}/apply`, {
+        method: "POST", body: { rooms, tile_height_ft: tileHeight ? Number(tileHeight) : null },
       });
-      setItems((xs) => [...xs, ...made]);
-      recordCreate("rooms", made);
-      setRooms(null);
-      say(`${made.length} ${made.length === 1 ? "room" : "rooms"} added as floor areas. Undo takes them away.`);
+      setItems((xs) => [...xs, ...done.items]);
+      recordCreate("rooms", done.items);
+      setAnalysis(null);
+      setClasses(await api<Classification[]>(`/projects/${projectId}/classifications${OF_TRADE}`));
+      say(`${done.items.length} pieces added. Undo takes them away.${done.skipped ? ` ${done.skipped} rooms already had a floor and were left as they are.` : ""}`);
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setBusy(false);
     }
   }
+  const proposals = useMemo(() => proposalItems(analysis, picked, sheetId), [analysis, picked, sheetId]);
   const toolAction = (id: string, label: string, key: string, icon: RibbonAction["icon"], t: Tool, hint: string, disabled?: boolean): RibbonAction =>
     ({ id, label, key, icon, hint, disabled, on: tool === t, run: () => chooseTool(t) });
   const straightAction: RibbonAction = { id: "straight", label: "Straight", key: "O", icon: "ortho", on: ortho, run: () => setOrtho((v) => !v),
@@ -933,7 +939,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         toolAction("area", "Area", "A", "area", "area", "Click the corners of an area; double-click to close"),
         toolAction("single-click", "Fill floor", "F", "fill", "fill", "Click inside a closed room to measure its floor"),
         toolAction("count", "Count", "C", "count", "count", "Click each item to count it"),
-        { id: "rooms", label: "Find rooms", icon: "search", disabled: locked || finding, run: () => void findRooms(), hint: "Find the closed rooms of this plan and add them as floor areas" },
+        { id: "rooms", label: "Find rooms", icon: "search", disabled: locked || finding, run: () => void findRooms(), hint: "Read this plan's rooms and finishes for you to check" },
         { id: "new-section", label: "New section", icon: "plus", run: () => setAsk({ kind: "section" }), hint: "Start a new area condition with its own name" },
       ] },
       { name: "Edit", actions: [
@@ -1025,8 +1031,8 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         snapPoints={snapPoints} onSnapPoints={() => setSnapPoints((v) => !v)}
         grid={showGrid} onGrid={() => setShowGrid((v) => !v)}
         snapGrid={snapGrid} onSnapGrid={() => setSnapGrid((v) => !v)}
-        onAutoCount={() => void findRooms()} autoCountDisabled={locked || finding || !sheet?.pixels_per_foot}
-        hints={BAR_HINTS} auto={{ label: "Find Rooms", title: "Find the closed rooms of this plan and add them as floor areas", disabledTitle: "Set the scale first" }}
+        onAutoCount={() => void findRooms()} autoCountDisabled={locked || finding || !sheet?.scale_verified}
+        hints={BAR_HINTS} auto={{ label: "Find Rooms", title: "Read this plan's rooms and finishes for you to check", disabledTitle: "Verify the scale first" }}
         scaleText={sheet?.pixels_per_foot ? sheet.scale_text || "Custom" : "Not set"} presetValue={presetValue}
         onPreset={(label) => {
           const p = SCALE_PRESETS.find((x) => x.label === label);
@@ -1106,12 +1112,12 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             width={sheet.width}
             height={sheet.height}
             ppf={sheet.pixels_per_foot}
-            items={items.filter((x) => !hidden.has(x.classification_id))}
-            classifications={classes}
+            items={[...proposals.items, ...items.filter((x) => !hidden.has(x.classification_id))]}
+            classifications={proposals.items.length ? [...classes, proposals.condition] : classes}
             active={active}
             tool={tool}
             selectedId={selectedId}
-            onSelect={(id) => { if (id && locks.has(items.find((x) => x.id === id)?.classification_id || "")) return; setSelectedId(id); setSelectedMarkupId(null); }}
+            onSelect={(id) => { if (id && isProposal(id)) return; if (id && locks.has(items.find((x) => x.id === id)?.classification_id || "")) return; setSelectedId(id); setSelectedMarkupId(null); }}
             onCreate={createItem}
             onDelete={deleteItem}
             onCalibrate={calibrate}
@@ -1123,6 +1129,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             wallOverlays={[]}
             hints={HINTS}
             onWallMenu={(id, x, y, at) => {
+              if (isProposal(id)) return;
               setSelectedId(id);
               setSelectedMarkupId(null);
               setStageMenu(null);
@@ -1203,19 +1210,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             { label: "Fit the sheet", icon: "fit", shortcut: "0", onClick: () => setFitSignal((n) => n + 1) },
           ]} />
         )}
-        {rooms && (
-          <div className="mark-card" role="dialog" aria-label="Rooms found">
-            <div className="mark-head"><b>{rooms.found.length} {rooms.found.length === 1 ? "room" : "rooms"} found</b>
-              <button type="button" onClick={() => setRooms(null)} aria-label="Close"><Icon name="close" size={13} /></button>
-            </div>
-            <p>{Math.round(rooms.found.reduce((sum, r) => sum + (r.area_sqft || 0), 0)).toLocaleString()} sq ft in all. Add them as floor areas? Check them on the plan afterwards.</p>
-            <div className="mark-row">
-              <button type="button" className="primary" onClick={() => void addRooms()}>Add them</button>
-              <button type="button" onClick={() => setRooms(null)}>No</button>
-            </div>
-          </div>
-        )}
-
         {notice && <div className="toast-info" role="status">{notice}</div>}
 
         {helpOpen && <ShortcutsDialog onClose={() => setHelpOpen(false)} />}
@@ -1233,6 +1227,10 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         <FlooringRightPanel open={showSide} tab={rightTab} onTab={setRightTab} sheet={sheet} locked={locked} finding={finding}
           items={items} classes={classes} types={types} hidden={hidden} onShow={showTypes} selectedId={selectedId}
           onFindRooms={() => void findRooms()}
+          review={analysis ? (
+            <FlooringReview analysis={analysis} picked={picked} onPick={setPicked} tileHeight={tileHeight} onTileHeight={setTileHeight}
+              tileHeights={setup?.wall_tile_heights || []} busy={busy} onAdd={() => void addRooms()} onClose={() => setAnalysis(null)} />
+          ) : null}
           onVerifyScale={() => updateScale()}
           onPresetScale={(label) => {
             const p = SCALE_PRESETS.find((x) => x.label === label);
@@ -1273,8 +1271,8 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         <span className="spacer" />
         <span>Cursor: X: <b>{cursorAt && sheet?.pixels_per_foot ? `${(cursorAt[0] / sheet.pixels_per_foot).toFixed(2)} ft` : "–"}</b></span>
         <span>Y: <b>{cursorAt && sheet?.pixels_per_foot ? `${(cursorAt[1] / sheet.pixels_per_foot).toFixed(2)} ft` : "–"}</b></span>
-        <span>Length: <b>{sel && selClass && sel.kind === "linear" ? formatQty("linear", sel.quantity).split("  ")[0] : "–"}</b></span>
-        <span>Area: <b>{sel && selClass && (sel.kind === "area" || selClass.tag === "wall_tile") ? quantityText(selClass, sel.quantity) : "–"}</b></span>
+        <span>Length: <b>{sel && selClass && sel.kind === "linear" ? quantityText(selClass, netOf(selClass, sel)) : "–"}</b></span>
+        <span>Area: <b>{sel && selClass && (sel.kind === "area" || selClass.tag === "wall_tile") ? quantityText(selClass, netOf(selClass, sel)) : "–"}</b></span>
       </footer>
     </div>
   );

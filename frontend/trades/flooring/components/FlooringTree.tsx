@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Icon from "@/components/layout/Icon";
 import type { Classification, Sheet, SheetSummary, TakeoffItem } from "@/lib/types";
-import { quantityText } from "../lib/quantity";
+import { netOf, quantityText } from "../lib/quantity";
 
 const COLOURS = ["#ef4444", "#f97316", "#fce011", "#22c55e", "#06b6d4", "#3b82f6", "#a855f7", "#ec4899"];
 const n = (value: number) => (Math.round(value * 10) / 10).toLocaleString();
@@ -127,7 +127,7 @@ export default function FlooringTree({ sheets, floors, classes, currentId, items
                             <li key={it.id} className={`tk-run ${it.id === selectedId ? "on" : ""}`}>
                               <div className="tk-run-head">
                                 <button type="button" className="tk-pick" onClick={() => onSelectPiece(it.id)}>
-                                  {it.kind === "area" ? "Area" : it.kind === "linear" ? "Line" : "Count"} {i + 1} · {quantityText(c, it.quantity)}
+                                  {it.kind === "area" ? "Area" : it.kind === "linear" ? "Line" : "Count"} {i + 1} · {quantityText(c, it.quantity === null ? null : netOf(c, it))}
                                 </button>
                                 <button type="button" className="tk-ib tk-del" onClick={() => onRemovePiece(it.id)} title="Delete this piece" aria-label="Delete this piece">
                                   <Icon name="trash" size={13} />

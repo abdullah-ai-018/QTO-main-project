@@ -6,7 +6,7 @@ from app.trades.flooring import rules
 
 
 @pytest.mark.parametrize("name", ["RESTROOM", "RESTROOM ACCESSIBLE 102", "Women's Washroom", "Staff Toilet 204",
-                                  "BATHROOM", "LOCKER ROOM"])
+                                  "BATHROOM"])
 def test_a_restroom_is_recognised_whatever_the_plan_calls_it(name):
     assert rules.is_wet_room(name)
 
@@ -90,3 +90,8 @@ def test_a_store_room_for_restroom_supplies_is_not_a_restroom():
 def test_wall_tile_is_traced_along_the_wall_not_filled_like_a_floor():
     kind = next(t for t in rules.CONDITION_TYPES if t["key"] == "wall_tile")
     assert kind["kind"] == "linear" and kind["unit"] == "SF"
+
+
+def test_a_locker_room_is_not_a_restroom():
+    """The estimator counts locker rooms on their own: they are not tiled or left without a base by rule."""
+    assert not rules.is_wet_room("LOCKER ROOM")

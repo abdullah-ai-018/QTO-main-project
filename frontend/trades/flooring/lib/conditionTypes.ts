@@ -12,6 +12,8 @@ export interface ConditionType {
   unit: string;    // how it is billed: SF, LF or EA
   color: string;
   hint: string;
+  waste_pct?: number;  // the usual waste of this material, a starting figure the estimator changes
+  attic_pct?: number;  // spare stock left with the owner
 }
 
 export interface FlooringSetup {

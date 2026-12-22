@@ -15,10 +15,11 @@ from app.core import trade_scope
 from app.core.safe_cell import safe_cell
 from app.models import Classification, Sheet, TakeoffItem
 from app.trades.flooring import rules
+from app.trades.flooring.estimating import ATTIC_STOCK_PCT
 
 TRADE = "flooring"
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-HEAD = ["Condition", "Type", "Kind", "Quantity", "Unit", "Pieces", "Note", "Waste %", "Total with waste"]
+HEAD = ["Condition", "Type", "Kind", "Quantity", "Unit", "Pieces", "Note", "Waste %", "Total with waste", "Attic stock"]
 NO_SCALE = "{n} of them could not be measured: that sheet has no scale set"
 
 
@@ -35,6 +36,25 @@ def _label(condition: Classification) -> str:
         if kind["key"] == condition.tag:
             return kind["label"]
     return "Condition"
+
+
+def _net(condition: Classification, item: TakeoffItem) -> float:
+    """A wall base or wall tile made from a room outline runs across its doorways; their width comes off."""
+    if condition.tag not in ("wall_base", "wall_tile"):
+        return item.quantity
+    note = item.evidence or {}
+    doors, outline_ft = float(note.get("door_width_ft") or 0), float(note.get("outline_ft") or 0)
+    # A redrawn or moved line is the estimator's own: nothing comes off it. A new scale rescales the doors with it.
+    if not doors or not outline_ft or item.points != note.get("outline"):
+        return item.quantity
+    return max(0.0, item.quantity * (1 - doors / outline_ft))
+
+
+def _attic(condition: Classification, total: float | None) -> float | None:
+    """Spare material left with the owner, figured on the net quantity and kept apart from waste."""
+    if condition.kind == "count" or total is None:
+        return 0
+    return round(total * ATTIC_STOCK_PCT.get(condition.tag or "", 0) / 100, 2)
 
 
 def _measured(db: Session, project, sheet_id: str | None = None) -> list[tuple[Classification, float | None, int, int]]:
@@ -57,7 +77,7 @@ def _measured(db: Session, project, sheet_id: str | None = None) -> list[tuple[C
         mine = [i for i in items if i.classification_id == condition.id]
         counted = condition.kind == "count"
         unmeasured = 0 if counted else sum(1 for i in mine if i.quantity is None)
-        total = len(mine) if counted else sum(i.quantity for i in mine if i.quantity is not None)
+        total = len(mine) if counted else sum(_net(condition, i) for i in mine if i.quantity is not None)
         if condition.tag == "wall_tile" and condition.kind == "linear":
             total *= condition.height_ft  # traced length x tile height = the square feet of tile
         # Nothing measurable at all is left blank: a nought would read as "there is none here".
@@ -148,7 +168,7 @@ def _workbook(db: Session, project) -> bytes:
     sheet.append(HEAD)
     for condition, total, pieces, unmeasured in measured:
         sheet.append([safe_cell(condition.name), _label(condition), condition.kind, total, _unit(condition), pieces,
-                      _note(condition, unmeasured), *_waste(condition, total)])
+                      _note(condition, unmeasured), *_waste(condition, total), _attic(condition, total)])
     if not measured:
         sheet.append(["Nothing measured for flooring yet."])
 
@@ -162,7 +182,7 @@ def _workbook(db: Session, project) -> bytes:
     for tab in (sheet, notes):
         for cell in tab[1]:
             cell.font = Font(bold=True)
-        for column, width in zip(tab.columns, (34, 20, 10, 12, 8, 8, 52, 10, 18), strict=False):
+        for column, width in zip(tab.columns, (34, 20, 10, 12, 8, 8, 52, 10, 18, 12), strict=False):
             tab.column_dimensions[column[0].column_letter].width = width
     out = io.BytesIO()
     wb.save(out)
@@ -182,6 +202,6 @@ def export(db: Session, project, user, fmt: str) -> tuple[bytes, str, str]:
         writer.writerow(HEAD)
         for condition, total, pieces, unmeasured in _measured(db, project):
             writer.writerow([safe_cell(condition.name), _label(condition), condition.kind, total, _unit(condition),
-                             pieces, _note(condition, unmeasured), *_waste(condition, total)])
+                             pieces, _note(condition, unmeasured), *_waste(condition, total), _attic(condition, total)])
         return ("\ufeff" + buf.getvalue()).encode("utf-8"), "text/csv; charset=utf-8", f"{base}.csv"
     raise HTTPException(409, "The flooring marked-up PDF is not built yet. The Excel and CSV downloads are ready.")

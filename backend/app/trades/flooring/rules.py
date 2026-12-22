@@ -18,7 +18,7 @@ DEFAULT = "default"  # a rule below filled the gap; the estimator must confirm i
 
 # Rooms the estimator treats as wet: tiled floor, tile up the walls, and no wall base. "Restroom" and "washroom" are the
 # same room in this estimator's words. Matched as whole words against the room name, so "STORAGE" never becomes wet.
-WET_ROOM_WORDS = ("restroom", "washroom", "toilet", "bathroom", "bath", "wc", "lavatory", "shower", "locker")
+WET_ROOM_WORDS = ("restroom", "washroom", "toilet", "bathroom", "bath", "wc", "lavatory", "shower")
 
 # The floor of a wet room, when the schedule is silent.
 WET_ROOM_FLOOR = "porcelain tile"
