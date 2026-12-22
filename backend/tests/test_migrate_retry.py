@@ -99,6 +99,34 @@ def test_migrate_runs_every_step_in_order_and_logs_each(monkeypatch, caplog):
     assert f"Migration {total}/{total} done" in caplog.text
 
 
+# Statements that are safe to run again without saying "IF NOT EXISTS", each with the reason it is safe. Keeping them
+# listed here rather than loosening the rule means a careless new statement still fails this test.
+IDEMPOTENT_WITHOUT_IF_NOT_EXISTS = {
+    # Fills in the trades of projects made before the column existed. Re-running matches nothing: the rows it set are
+    # no longer NULL.
+    "UPDATE projects p SET trades": "only touches rows still NULL",
+    # Setting the same default and the same NOT NULL again is a no-op in PostgreSQL.
+    "ALTER TABLE projects ALTER COLUMN trades SET DEFAULT": "setting the same default twice changes nothing",
+    "ALTER TABLE projects ALTER COLUMN trades SET NOT NULL": "the column is already NOT NULL the second time",
+}
+
+
 def test_statements_are_all_idempotent():
     for sql in migrate.STATEMENTS:
+        if any(sql.lstrip().startswith(start) for start in IDEMPOTENT_WITHOUT_IF_NOT_EXISTS):
+            continue
         assert "IF NOT EXISTS" in sql, sql
+
+
+def test_every_listed_exception_is_still_in_the_migration():
+    """An exception left behind after its statement is gone would quietly excuse a future statement."""
+    for start in IDEMPOTENT_WITHOUT_IF_NOT_EXISTS:
+        assert any(sql.lstrip().startswith(start) for sql in migrate.STATEMENTS), start
+
+
+def test_the_project_trades_backfill_runs_after_the_column_it_reads():
+    """On a database from before trades existed, reading classifications.trade too early stops the app from starting."""
+    at = {name: next(i for i, sql in enumerate(migrate.STATEMENTS) if sql.lstrip().startswith(start))
+          for name, start in (("column", "ALTER TABLE classifications ADD COLUMN IF NOT EXISTS trade "),
+                              ("backfill", "UPDATE projects p SET trades"))}
+    assert at["column"] < at["backfill"]

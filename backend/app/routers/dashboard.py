@@ -78,7 +78,7 @@ def dashboard(db: Session = Depends(get_db), user: User = Depends(get_current_us
                  .join(Sheet, Sheet.id == TakeoffItem.sheet_id)
                  .join(Classification, Classification.id == TakeoffItem.classification_id)
                  .filter(Sheet.project_id.in_(ids), Sheet.archived_at.is_(None), TakeoffItem.deleted_at.is_(None),
-                         TakeoffItem.kind == "linear"))
+                         TakeoffItem.kind == "linear", Classification.trade == "drywall"))  # another trade's lines are not walls
         for project_id, quantity, created, condition, layers in items:
             if condition == SEGMENT_NAME and not layers:
                 continue

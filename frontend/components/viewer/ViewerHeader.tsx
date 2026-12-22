@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState } from "react";
 import Brand from "@/components/layout/Brand";
 import TestSignOut from "@/components/layout/TestSignOut";
-import TradeSwitcher from "@/components/layout/TradeSwitcher";
 import Icon from "@/components/layout/Icon";
 import { useProcessing } from "@/components/project/ProcessingPopup";
 import { api } from "@/lib/api";
@@ -26,8 +25,8 @@ function initials(user: User | null): string {
 export default function ViewerHeader({ projectId, tabs, onSearch, onHelp }: {
   projectId: string;
   tabs: RibbonTab[];
-  onSearch: (text: string) => void;
-  onHelp: () => void;
+  onSearch?: (text: string) => void;
+  onHelp?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [user, setUser] = useState<User | null>(null);
@@ -65,25 +64,23 @@ export default function ViewerHeader({ projectId, tabs, onSearch, onHelp }: {
     <header className="viewer-toolbar vh" aria-label="Plan viewer">
       <Brand href={`/projects/${projectId}`} title="Back to the project" />
 
-      <TradeSwitcher projectId={projectId} />
-
       <MenuBar tabs={tabs} />
 
       <div className="vh-right">
-        <form className="vh-search" role="search" onSubmit={(e) => { e.preventDefault(); onSearch(query); }}>
+        {onSearch && <form className="vh-search" role="search" onSubmit={(e) => { e.preventDefault(); onSearch(query); }}>
           <Icon name="search" size={15} />
           <input ref={input} type="search" aria-label="Search plans, elements, or takeoff" placeholder="Search plans, elements, or takeoff..."
             value={query} onChange={(e) => setQuery(e.target.value)} />
           <kbd aria-hidden="true">{mac ? "⌘K" : "Ctrl K"}</kbd>
-        </form>
-        <button type="button" className="vh-icon" title={bellTitle} aria-label={bellTitle}
-          onClick={() => processing?.requestOpen()}>
+        </form>}
+        {processing && <button type="button" className="vh-icon" title={bellTitle} aria-label={bellTitle}
+          onClick={() => processing.requestOpen()}>
           <Icon name="bell" size={18} />
           {(running || warnings > 0) && <i className={`vh-dot ${running ? "busy" : ""}`} aria-hidden="true" />}
-        </button>
-        <button type="button" className="vh-icon" title="Help: every tool and its key" aria-label="Help" onClick={onHelp}>
+        </button>}
+        {onHelp && <button type="button" className="vh-icon" title="Help: every tool and its key" aria-label="Help" onClick={onHelp}>
           <Icon name="help" size={18} />
-        </button>
+        </button>}
         <span className="vh-avatar" title={user ? `${user.name || user.email} · ${user.email}` : "Account"}
           aria-label={user ? `Account: ${user.name || user.email}` : "Account"}>
           {initials(user)}

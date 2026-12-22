@@ -54,8 +54,8 @@ body:has(.shell.night) { background: #09090b; }
 .shell.night .pj-title h1 { font-size: 30px; font-weight: 800; line-height: 1.15; letter-spacing: -.02em; color: var(--ink); overflow-wrap: anywhere; }
 .pj-title .pj-meta { color: var(--graphite); font-size: 12.5px; }
 .pj-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.shell.night .pj-acts button, .shell.night .pj-acts select { height: 36px; border-radius: 999px; padding-inline: 14px; font-size: 13px; }
-.shell.night .pj-acts button { display: inline-flex; align-items: center; gap: 7px; }
+.shell.night .pj-acts > button, .shell.night .pj-acts select { height: 36px; border-radius: 999px; padding-inline: 14px; font-size: 13px; }
+.shell.night .pj-acts > button { display: inline-flex; align-items: center; gap: 7px; }
 .shell.night .pj-acts button.wanted { animation: pj-wanted 1.2s ease-in-out infinite; }
 @keyframes pj-wanted { 50% { box-shadow: 0 0 0 8px rgba(252, 224, 17, .18); } }
 

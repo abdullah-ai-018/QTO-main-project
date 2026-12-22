@@ -56,6 +56,8 @@ def summary_by_sheet(project_id: str, db: Session = Depends(get_db), user: User 
 def export_xlsx(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user),
                 trade: str = "drywall"):
     p = get_project(db, project_id, user)
+    if trade == "drywall":
+        exports.require_bid(p, "drywall")
     if trade != "drywall":  # another trade, or all of them together (services/exports.py)
         return exports.all_trades(db, p, user, "xlsx") if exports.check_trade(trade) == "all" else exports.other_trade(db, p, user, "xlsx", trade)
     classes, items, ppf = _load(db, p.id)
@@ -101,6 +103,8 @@ def export_csv(project_id: str, db: Session = Depends(get_db), user: User = Depe
                trade: str = "drywall"):
     """One row per condition with its quantity and materials, for estimating software."""
     p = get_project(db, project_id, user)
+    if trade == "drywall":
+        exports.require_bid(p, "drywall")
     if trade != "drywall":
         return exports.all_trades(db, p, user, "csv") if exports.check_trade(trade) == "all" else exports.other_trade(db, p, user, "csv", trade)
     classes, items, ppf = _load(db, p.id)
@@ -125,6 +129,8 @@ def export_markup_pdf(project_id: str, walls_only: bool = False, db: Session = D
     followed by the wall schedule with floor and project totals.
     walls_only=true leaves ceilings and counts off, for a walls-only bid markup."""
     p = get_project(db, project_id, user)
+    if trade == "drywall":
+        exports.require_bid(p, "drywall")
     if trade != "drywall":
         return exports.all_trades(db, p, user, "pdf") if exports.check_trade(trade) == "all" else exports.other_trade(db, p, user, "pdf", trade)
     classes, items, ppf = _load(db, p.id)

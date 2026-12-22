@@ -25,11 +25,15 @@ const SMALLEST = 150;
  * The quantity table under the plan, opened with the arrow at the very bottom: what was taken off, with the plan and
  * kind filters, grouping, a choice of columns, search, totals and the exports. Every number is read from the takeoff.
  */
-export default function QuantityDrawer({ floors, classes, currentId, hidden, onShow, open, onOpen, onOpenPlan, onExport }: {
+export default function QuantityDrawer({ floors, classes, currentId, hidden, onShow, open, onOpen, onOpenPlan, onExport, words }: {
   floors: SheetSummary[] | null; classes: Classification[]; currentId: string; hidden: Set<string>; onShow: (ids: string[], show: boolean) => void;
   open: boolean; onOpen: (open: boolean) => void;
   onOpenPlan: (sheetId: string) => void; onExport: (kind: "xlsx" | "csv" | "pdf") => void;
+  /** A trade that is not about walls: its names for the line rows, without wall columns, wall filters or a marked PDF. */
+  words?: { linear: string; type: string; empty: string };
 }) {
+  const columns = words ? EXTRA.filter((c) => c.key === "item_count") : EXTRA;
+  const kinds = words ? KINDS.filter(([id]) => id !== "finish" && id !== "assembly").map(([id, label]) => [id, id === "linear" ? words.linear : label] as const) : KINDS;
   const [everywhere, setEverywhere] = useState(true);
   const [kind, setKind] = useState<KindFilter>("all");
   const [find, setFind] = useState("");
@@ -87,7 +91,7 @@ export default function QuantityDrawer({ floors, classes, currentId, hidden, onS
   const byId = new Map(classes.map((c) => [c.id, c]));
   const rows: Row[] = (floors || []).flatMap((f) => f.rows.map((r) => {
     const waste = byId.get(r.classification_id)?.waste_pct ?? 0;
-    return { ...r, sheet_id: f.sheet_id, plan: `${f.number} ${f.title || ""}`.trim(), category: CATEGORY[r.kind] || "", waste, total: r.quantity * (1 + waste / 100) };
+    return { ...r, tag: words ? "" : r.tag, sheet_id: f.sheet_id, plan: `${f.number} ${f.title || ""}`.trim(), category: (words && r.kind === "linear" ? words.linear : CATEGORY[r.kind]) || "", waste, total: r.quantity * (words && r.kind === "count" ? 1 : 1 + waste / 100) };
   }));
   const kindOk = (r: Row) => kind === "all" || (kind === "finish" ? r.kind === "area" && FINISH.test(r.name) : kind === "assembly" ? r.kind === "linear" && !!byId.get(r.classification_id)?.build : r.kind === kind);
   const q = find.trim().toLowerCase();
@@ -95,7 +99,7 @@ export default function QuantityDrawer({ floors, classes, currentId, hidden, onS
     && r.plan.toLowerCase().includes(planFind.trim().toLowerCase())
     && `${r.tag} ${r.name}`.toLowerCase().includes(typeFind.trim().toLowerCase())
     && (!q || `${r.category} ${r.tag} ${r.name} ${r.plan} ${r.unit}`.toLowerCase().includes(q)));
-  const extra = EXTRA.filter((c) => shownExtra.has(c.key));
+  const extra = columns.filter((c) => shownExtra.has(c.key));
   const groups: { name: string; rows: Row[] }[] = [];
   for (const r of shown) {
     const name = group === "category" ? r.category : group === "plan" ? r.plan : group === "type" ? r.tag || r.name : "";
@@ -137,20 +141,20 @@ export default function QuantityDrawer({ floors, classes, currentId, hidden, onS
             <button type="button" className={everywhere ? "on" : ""} onClick={() => setEverywhere(true)}>All Plans</button>
             <button type="button" className={everywhere ? "" : "on"} onClick={() => setEverywhere(false)}>This Plan</button>
           </div>
-          <div className="qd-chips plain" role="group" aria-label="Kind">{KINDS.map(([id, label]) => chip(id, label))}</div>
+          <div className="qd-chips plain" role="group" aria-label="Kind">{kinds.map(([id, label]) => chip(id, label))}</div>
           <label className="qd-select">Group by:
             <select value={group} onChange={(e) => setGroup(e.target.value as typeof group)} aria-label="Group by">
               <option value="none">None</option>
               <option value="category">Category</option>
               <option value="plan">Floor plan</option>
-              <option value="type">Wall type</option>
+              <option value="type">{words?.type ?? "Wall type"}</option>
             </select>
           </label>
           <div className="qd-menu-host">
             <button type="button" className="qd-tool" aria-expanded={menu === "columns"} onClick={() => flip("columns")}><Icon name="list" size={14} /> Columns</button>
             {menu === "columns" && (
               <div className="qd-pop" role="group" aria-label="Columns">
-                {EXTRA.map((c) => (
+                {columns.map((c) => (
                   <label key={c.key}>
                     <input type="checkbox" checked={shownExtra.has(c.key)} onChange={() => setShownExtra((s2) => {
                       const next = new Set(s2);
@@ -167,7 +171,7 @@ export default function QuantityDrawer({ floors, classes, currentId, hidden, onS
             {menu === "filters" && (
               <div className="qd-pop qd-filters" role="group" aria-label="Filters">
                 <label>Floor plan<input value={planFind} onChange={(e) => setPlanFind(e.target.value)} placeholder="Part of a plan name" /></label>
-                <label>Description<input value={typeFind} onChange={(e) => setTypeFind(e.target.value)} placeholder="Part of a wall type" /></label>
+                <label>Description<input value={typeFind} onChange={(e) => setTypeFind(e.target.value)} placeholder={words ? "Part of a condition name" : "Part of a wall type"} /></label>
                 <button type="button" onClick={() => { setPlanFind(""); setTypeFind(""); }}>Clear filters</button>
               </div>
             )}
@@ -179,7 +183,7 @@ export default function QuantityDrawer({ floors, classes, currentId, hidden, onS
           <span className="spacer" />
           <button type="button" className="qd-tool" onClick={() => onExport("xlsx")}><Icon name="excel" size={14} /> Excel</button>
           <button type="button" className="qd-tool" onClick={() => onExport("csv")}><Icon name="list" size={14} /> CSV</button>
-          <button type="button" className="qd-tool" onClick={() => onExport("pdf")}><Icon name="pdf" size={14} /> PDF</button>
+          {!words && <button type="button" className="qd-tool" onClick={() => onExport("pdf")}><Icon name="pdf" size={14} /> PDF</button>}
           <div className="qd-menu-host">
             <button type="button" className="qd-tool qd-gear" aria-expanded={menu === "settings"} onClick={() => flip("settings")} aria-label="Table settings" title="Table settings"><Icon name="gear" size={15} /></button>
             {menu === "settings" && (
@@ -266,7 +270,7 @@ export default function QuantityDrawer({ floors, classes, currentId, hidden, onS
             )}
           </table>
           {shown.length === 0 && (
-            <p className="qd-empty">{!floors ? "Reading quantities…" : rows.length ? "Nothing matches these filters." : "Nothing is traced yet. Trace a wall and its quantities appear here."}</p>
+            <p className="qd-empty">{!floors ? "Reading quantities…" : rows.length ? "Nothing matches these filters." : words?.empty ?? "Nothing is traced yet. Trace a wall and its quantities appear here."}</p>
           )}
         </div>
       </section>

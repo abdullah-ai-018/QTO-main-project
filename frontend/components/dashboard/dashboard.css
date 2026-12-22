@@ -119,3 +119,21 @@
 @media (prefers-reduced-motion: reduce) {
   .dx *, .dx *::before, .dx *::after { animation-duration: .01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* ---------------------------------------------------------------- which trades this job is bid on (new project) */
+.dx-trades { margin: 16px 0 0; padding: 0; border: 0; }
+.dx-trades legend { padding: 0; font-size: 12px; font-weight: 700; color: var(--soft); }
+.dx-trades-why { margin: 4px 0 9px; font-size: 11.5px; color: var(--faint); line-height: 1.5; }
+.dx-trade-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.dx-trade {
+  display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
+  padding: 9px 13px; border: 1px solid var(--line); border-radius: 12px;
+  font-size: 13px; font-weight: 700; color: var(--ink); transition: border-color .18s, background .18s;
+}
+.dx-trade:hover { border-color: var(--ink); }
+.dx-trade.on { border-color: var(--y); background: rgba(252, 224, 17, .16); }
+.dx-trade.planned { opacity: .72; }
+.dx-trade small { font-size: 10px; font-weight: 600; color: var(--faint); }
+/* the sheet's own input rule sizes text boxes; a tickbox has to win it back */
+.dx .dx-sheet .dx-trade input { width: 15px; height: 15px; min-width: 0; margin: 0; padding: 0; border-radius: 4px; accent-color: var(--y); box-shadow: none; }
+.dx-trades-warn { margin: 8px 0 0; font-size: 11.5px; color: var(--faint); }

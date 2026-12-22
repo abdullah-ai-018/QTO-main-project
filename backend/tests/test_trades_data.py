@@ -27,7 +27,7 @@ def world():
     sessions = sessionmaker(engine, expire_on_commit=False)
     user = User(id="u", org_id="org", email="e@x.test", password_hash="x", role="editor")
     with sessions() as db:
-        db.add_all([Organization(id="org", name="Org"), user, Project(id="p", org_id="org", name="Hospital"),
+        db.add_all([Organization(id="org", name="Org"), user, Project(id="p", org_id="org", name="Hospital", trades=["drywall", "flooring"]),
                     PlanFile(id="f", project_id="p", filename="f.pdf", path="f.pdf", status="ready", page_count=1),
                     Sheet(id="s", project_id="p", file_id="f", page_index=0, number="A-101", image_path="i",
                           thumb_path="t", width=100, height=100, dpi=72, pixels_per_foot=10.0, scale_verified=True)])
@@ -97,12 +97,16 @@ def test_downloads_per_trade_and_all_trades_together(world):
     http, _ = world
     alone = http.get("/projects/p/export.csv")
     assert alone.status_code == 200 and "drywall_takeoff" in alone.headers["content-disposition"]
-    assert http.get("/projects/p/export.csv?trade=flooring").status_code == 409  # not built yet: a clear message
-    assert "not built yet" in http.get("/projects/p/export.csv?trade=flooring").json()["detail"]
+    assert http.get("/projects/p/export.csv?trade=roofing").status_code == 409  # not built yet: a clear message
+    assert "not built yet" in http.get("/projects/p/export.csv?trade=roofing").json()["detail"]
     assert http.get("/projects/p/export.csv?trade=plumbing").status_code == 404
+
+    flooring = http.get("/projects/p/export.csv?trade=flooring")
+    assert flooring.status_code == 200 and "flooring_takeoff" in flooring.headers["content-disposition"]
+    assert "Carpet" in flooring.text and "Wall 2A" not in flooring.text  # its own rows, never drywall's
     both = http.get("/projects/p/export.csv?trade=all")
     assert both.status_code == 200 and "all_trades" in both.headers["content-disposition"]
-    assert both.text.splitlines()[0].lstrip("\ufeff") == "Trade,Condition,Kind,Quantity,Unit,Items"
+    assert both.text.splitlines()[0].lstrip("\ufeff") == "Trade,Condition,Kind,Quantity,Unit,Items,Note"
     assert "drywall,Wall 2A" in both.text
     book = load_workbook(io.BytesIO(http.get("/projects/p/export.xlsx?trade=all").content))
     assert book.sheetnames[0] == "All trades" and "Drywall" in book.sheetnames

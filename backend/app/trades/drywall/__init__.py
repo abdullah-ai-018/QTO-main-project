@@ -38,6 +38,12 @@ def _export(db, project, user, fmt):
     return export(db, project, user, fmt)
 
 
+def _processing_steps(db, plan, shared):
+    from app.trades.drywall.processing import steps
+
+    return steps(db, plan, shared)
+
+
 MODULE = TradeModule(key="drywall", label="Drywall", status=READY, export_slug="drywall_takeoff",
                      assistant_title="Drywall project assistant", routers=_routers, on_pdf_ready=_on_pdf_ready,
-                     summary_rows=_summary_rows, export=_export)
+                     summary_rows=_summary_rows, export=_export, processing_steps=_processing_steps)

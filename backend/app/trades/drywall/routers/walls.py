@@ -10,6 +10,7 @@ from app.core.limits import rate_limit
 from app.models import AiRun, PlanFile, Project, Sheet, User, WallInstance, WallPage
 from app.routers.ai import clear_stuck, enqueue
 from app.schemas import WallReviewIn
+from app.trades.drywall.bid import require_drywall
 from app.services.ai import wall_workflow as workflow
 from app.services.documents.pdf_processing import require_processed
 
@@ -59,6 +60,7 @@ def project_workflow(project_id: str, db: Session = Depends(get_db),
 
 
 def start_catalog(db: Session, plan: PlanFile, user: User) -> dict:
+    require_drywall(db, plan.project_id)
     _refresh_stalled(db, plan.project_id)
     _lock_project(db, plan.project_id)
     prior = workflow.latest_run(db, file_id=plan.id)
@@ -99,6 +101,7 @@ def read_workflow(sheet_id: str, db: Session = Depends(get_db), user: User = Dep
 @router.post("/sheets/{sheet_id}/wall-workflow", dependencies=[Depends(rate_limit("ai", "rate_ai_start_per_min"))])
 def run_workflow(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)):
     sheet = get_sheet(db, sheet_id, user)
+    require_drywall(db, sheet.project_id)
     require_processed(db, sheet)  # the floor-plan marking step starts only once the PDF's processing is done
     _refresh_stalled(db, sheet.project_id)
     sheet = _lock_sheet(db, sheet)
@@ -129,6 +132,7 @@ def run_workflow(sheet_id: str, db: Session = Depends(get_db), user: User = Depe
 @router.post("/sheets/{sheet_id}/wall-workflow/rescan", dependencies=[Depends(rate_limit("ai", "rate_ai_start_per_min"))])
 def rescan_workflow(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(require_editor)):
     sheet = get_sheet(db, sheet_id, user)
+    require_drywall(db, sheet.project_id)
     _refresh_stalled(db, sheet.project_id)
     sheet = _lock_sheet(db, sheet)
     page = db.get(WallPage, sheet.id)
@@ -172,6 +176,7 @@ def rescan_workflow(sheet_id: str, db: Session = Depends(get_db), user: User = D
 def review_wall(sheet_id: str, wall_id: str, body: WallReviewIn, db: Session = Depends(get_db),
                 user: User = Depends(require_editor)):
     sheet = get_sheet(db, sheet_id, user)
+    require_drywall(db, sheet.project_id)
     _refresh_stalled(db, sheet.project_id)
     sheet = _lock_sheet(db, sheet)
     _catalog_ready(db, sheet, marked_is_enough=True)

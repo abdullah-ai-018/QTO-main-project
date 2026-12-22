@@ -1,4 +1,4 @@
-"""Downloads across trades: one trade on its own, or all trades together.
+"""Downloads across trades: one trade on its own, or all the job's trades together.
 
     ?trade=drywall   the drywall download exactly as before (default)
     ?trade=flooring  that trade's own download (409 until the trade has built one)
@@ -14,10 +14,11 @@ import re
 from fastapi import HTTPException, Response
 from sqlalchemy.orm import Session
 
+from app.core.safe_cell import safe_cell
 from app.trades import registry
 
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-HEAD = ["Trade", "Condition", "Kind", "Quantity", "Unit", "Items"]
+HEAD = ["Trade", "Condition", "Kind", "Quantity", "Unit", "Items", "Note"]
 
 
 def _project_slug(project) -> str:
@@ -34,17 +35,24 @@ def check_trade(trade: str) -> str:
     return trade
 
 
+def require_bid(project, trade: str) -> None:
+    """A trade the job is not bid on has nothing to download: its work is hidden until the trade is added again."""
+    if trade not in [m.key for m in registry.of_project(project)]:
+        raise HTTPException(409, f"This job is not bid on {trade}. Add it to the job's trades to download its work.")
+
+
 def other_trade(db: Session, project, user, fmt: str, trade: str) -> Response:
     """A trade other than drywall, on its own."""
     module = registry.get(check_trade(trade))
     if module.export is None:
         raise HTTPException(409, f"The {module.label} takeoff is not built yet, so there is nothing to download.")
+    require_bid(project, trade)
     return _attachment(*module.export(db, project, user, fmt))
 
 
 def _rows(db: Session, project) -> tuple[list[dict], list[str]]:
     rows, skipped = [], []
-    for module in registry.enabled():
+    for module in registry.of_project(project):
         if module.summary_rows is None:
             skipped.append(module.label)
             continue
@@ -60,7 +68,8 @@ def all_trades(db: Session, project, user, fmt: str) -> Response:
         writer = csv.writer(buf)
         writer.writerow(HEAD)
         for r in rows:
-            writer.writerow([r["trade"], r["condition"], r["kind"], r["quantity"], r["unit"], r["items"]])
+            writer.writerow([r["trade"], safe_cell(r["condition"]), r["kind"], r["quantity"], r["unit"], r["items"],
+                             r.get("note", "")])
         return _attachment(("\ufeff" + buf.getvalue()).encode("utf-8"), "text/csv; charset=utf-8", f"{base}.csv")
     if fmt == "xlsx":
         return _attachment(_combined_workbook(db, project), XLSX, f"{base}.xlsx")
@@ -79,13 +88,14 @@ def _combined_workbook(db: Session, project) -> bytes:
     summary.title = "All trades"
     summary.append(HEAD)
     for r in rows:
-        summary.append([r["trade"], r["condition"], r["kind"], r["quantity"], r["unit"], r["items"]])
+        summary.append([r["trade"], safe_cell(r["condition"]), r["kind"], r["quantity"], r["unit"], r["items"],
+                        r.get("note", "")])
     if skipped:
         summary.append([])
         summary.append([f"Not included (nothing built yet): {', '.join(skipped)}"])
     for cell in summary[1]:
         cell.font = Font(bold=True)
-    for module in registry.enabled():
+    for module in registry.of_project(project):
         mine = [r for r in rows if r["trade"] == module.key]
         if not mine:
             continue
@@ -93,7 +103,7 @@ def _combined_workbook(db: Session, project) -> bytes:
         detail_keys = sorted({k for r in mine for k in r.get("details", {})})
         sheet.append(HEAD[1:] + detail_keys)
         for r in mine:
-            sheet.append([r["condition"], r["kind"], r["quantity"], r["unit"], r["items"]]
+            sheet.append([safe_cell(r["condition"]), r["kind"], r["quantity"], r["unit"], r["items"], r.get("note", "")]
                          + [r.get("details", {}).get(k) for k in detail_keys])
         for cell in sheet[1]:
             cell.font = Font(bold=True)
@@ -106,7 +116,7 @@ def _merged_pdf(db: Session, project, user) -> bytes:
     import fitz
 
     merged = fitz.open()
-    for module in registry.enabled():
+    for module in registry.of_project(project):
         if module.export is None:
             continue
         try:

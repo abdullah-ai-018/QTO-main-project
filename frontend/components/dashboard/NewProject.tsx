@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, uploadWithProgress } from "@/lib/api";
+import { useTradeCatalogue } from "@/lib/trades";
 import { usePopup } from "@/lib/popup";
 import type { Project } from "@/lib/types";
 import DashIcon from "./Icons";
@@ -22,6 +23,12 @@ const isPdf = (f: File) => f.type === "application/pdf" || f.name.toLowerCase().
 export default function NewProject({ initialFiles = [], onClose, onOpen }: Props) {
   const [project, setProject] = useState<Project | null>(null);
   const [form, setForm] = useState({ name: "", client: "", address: "", bid_due_date: "" });
+  // Which trades this job is bid on. Drywall is ticked to start with because most jobs are, and a job must have at
+  // least one trade; the rest is the estimator's choice and can still be changed on the project page later.
+  const { trades: catalogue } = useTradeCatalogue();
+  const [trades, setTrades] = useState<string[]>(["drywall"]);
+  const toggle = (key: string) =>
+    setTrades((on) => (on.includes(key) ? on.filter((k) => k !== key) : [...on, key]));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -90,7 +97,7 @@ export default function NewProject({ initialFiles = [], onClose, onOpen }: Props
     setError("");
     setBusy(true);
     try {
-      const made = await api<Project>("/projects", { body: { ...form, bid_due_date: form.bid_due_date || null } });
+      const made = await api<Project>("/projects", { body: { ...form, bid_due_date: form.bid_due_date || null, trades } });
       setProject(made);
       if (initialFiles.length) addFiles(initialFiles, made);
     } catch (err) {
@@ -119,6 +126,26 @@ export default function NewProject({ initialFiles = [], onClose, onOpen }: Props
               <label>Bid due<input type="date" value={form.bid_due_date} onChange={set("bid_due_date")} /></label>
               <label className="wide">Site address<input value={form.address} onChange={set("address")} /></label>
             </div>
+            {catalogue.length > 1 && (
+              <fieldset className="dx-trades">
+                <legend>Which trades are you bidding?</legend>
+                <p className="dx-trades-why">Only these are offered inside the job, and only their work is processed. You can change this later.</p>
+                <div className="dx-trade-row">
+                  {catalogue.map((t) => {
+                    const on = trades.includes(t.key);
+                    const planned = t.status === "planned";
+                    return (
+                      <label key={t.key} className={`dx-trade${on ? " on" : ""}${planned ? " planned" : ""}`}>
+                        <input type="checkbox" checked={on} onChange={() => toggle(t.key)} />
+                        <span>{t.label}</span>
+                        {planned && <small>not built yet</small>}
+                      </label>
+                    );
+                  })}
+                </div>
+                {!trades.length && <p className="dx-trades-warn">Pick at least one, or the job opens as drywall.</p>}
+              </fieldset>
+            )}
             {initialFiles.length > 0 && <p className="dx-ready">Ready to upload: {initialFiles.map((f) => f.name).join(", ")}</p>}
             {error && <div className="dx-error" role="alert">{error}</div>}
             <footer>

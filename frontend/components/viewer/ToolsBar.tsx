@@ -36,7 +36,7 @@ type Menu = "select" | "annotate" | "scale" | null;
  * (snap, grid, straight lines, corner snap), the scale and full screen.
  */
 export default function ToolsBar({ tool, onChoose, locked, ortho, onOrtho, snapPoints, onSnapPoints, grid, onGrid, snapGrid, onSnapGrid,
-  onAutoCount, autoCountDisabled, scaleText, presetValue, onPreset, onVerify, verifyDisabled }: {
+  onAutoCount, autoCountDisabled, scaleText, presetValue, onPreset, onVerify, verifyDisabled, hints, auto }: {
   tool: Tool; onChoose: (t: Tool) => void; locked: boolean;
   ortho: boolean; onOrtho: () => void;
   snapPoints: boolean; onSnapPoints: () => void;
@@ -44,7 +44,12 @@ export default function ToolsBar({ tool, onChoose, locked, ortho, onOrtho, snapP
   snapGrid: boolean; onSnapGrid: () => void;
   onAutoCount: () => void; autoCountDisabled: boolean;
   scaleText: string; presetValue: string; onPreset: (label: string) => void; onVerify: () => void; verifyDisabled: boolean;
+  /** A trade's own words for a tool, where the usual hint speaks of walls. */
+  hints?: Partial<Record<Tool, string>>;
+  /** A trade's own automatic button, in place of the wall-tag count. */
+  auto?: { label: string; title: string; disabledTitle: string };
 }) {
+  const word = (t: ToolButton) => ({ ...t, hint: hints?.[t.id] ?? t.hint });
   const [open, setOpen] = useState<Menu>(null);
   const [full, setFull] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -66,7 +71,7 @@ export default function ToolsBar({ tool, onChoose, locked, ortho, onOrtho, snapP
 
   const pick = (t: Tool) => { setOpen(null); onChoose(t); };
   const toggle = (m: Menu) => setOpen((v) => (v === m ? null : m));
-  const selectTool = SELECT_TOOLS.find((t) => t.id === tool) || SELECT_TOOLS[0];
+  const selectTool = word(SELECT_TOOLS.find((t) => t.id === tool) || SELECT_TOOLS[0]);
   const selectOn = SELECT_TOOLS.some((t) => t.id === tool);
   const annotateOn = ANNOTATE_TOOLS.some((t) => t.id === tool);
   const fullScreen = () => {
@@ -74,7 +79,7 @@ export default function ToolsBar({ tool, onChoose, locked, ortho, onOrtho, snapP
     else void document.documentElement.requestFullscreen?.();
   };
 
-  const menuItems = (list: ToolButton[]) => list.map((t) => (
+  const menuItems = (list: ToolButton[]) => list.map(word).map((t) => (
     <button key={t.id} type="button" role="menuitemradio" aria-checked={tool === t.id} title={t.hint}
       disabled={locked && t.id === "calibrate"} onClick={() => pick(t.id)}>
       <Icon name={t.icon} size={15} /><span>{t.label}</span><kbd>{t.key}</kbd>
@@ -96,7 +101,7 @@ export default function ToolsBar({ tool, onChoose, locked, ortho, onOrtho, snapP
         {open === "select" && <div className="tb-pop" role="menu">{menuItems(SELECT_TOOLS)}</div>}
       </div>
 
-      {MAIN.map((t) => t === "angle" ? (
+      {MAIN.map((t) => (t === "angle" ? t : word(t))).map((t) => t === "angle" ? (
         <button key="angle" type="button" className={`tb-btn ${tool === "angle" ? "on" : ""}`} aria-pressed={tool === "angle"}
           onClick={() => onChoose("angle")} title="Click the end of one line, the corner, then the end of the other line to read the angle (J)">
           <Icon name="angle" size={15} /><span>Angle</span>
@@ -122,8 +127,8 @@ export default function ToolsBar({ tool, onChoose, locked, ortho, onOrtho, snapP
         <Icon name="fill" size={15} /><span>One-Click Area</span><Icon name="sparkle" size={13} className="tb-spark" />
       </button>
       <button type="button" className="tb-ai" disabled={autoCountDisabled} onClick={onAutoCount}
-        title={autoCountDisabled ? "Verify the scale first, then the wall tags can be found and counted" : "Find and count the printed wall tags of this plan again"}>
-        <Icon name="count" size={15} /><span>Auto Count</span><Icon name="sparkle" size={13} className="tb-spark" />
+        title={autoCountDisabled ? auto?.disabledTitle ?? "Verify the scale first, then the wall tags can be found and counted" : auto?.title ?? "Find and count the printed wall tags of this plan again"}>
+        <Icon name="count" size={15} /><span>{auto?.label ?? "Auto Count"}</span><Icon name="sparkle" size={13} className="tb-spark" />
       </button>
 
       <span className="tb-gap" />

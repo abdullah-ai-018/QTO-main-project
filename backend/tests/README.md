@@ -81,6 +81,14 @@ evaluate the live Jev, Gemini and Claude results.
 | `test_markup_pdf.py` | Marked-up PDF: items drawn where measured (also on rotated pages), legend totals |
 | `test_search.py` | Text search on sheets: positions in sheet pixels, repaired text, rotated pages, cache |
 | `test_compare.py` | Revision compare: alignment after a shift and resize, added and removed work, affected takeoff |
+| `test_hardening.py` | Deployment guards: AI spend cap, rate limits, stuck-work reaper, migrate lock, disk check |
+| `test_trade_boundaries.py` | One trade never imports another, shared code never imports a trade, the old drywall paths still point at the moved modules |
+| `test_project_trades.py` | A job is bid on the trades its estimator ticked: stored in order, changeable later, never empty, and dropping one never deletes work |
+| `test_trades_data.py` | Each trade sees only its own conditions, items, questions and downloads; `?trade=all` merges them |
+| `trades/flooring/test_flooring_box.py` | The flooring box is mounted and says honestly what works; the conditions it offers |
+| `trades/flooring/test_flooring_rules.py` | The estimator's standing rules, and that a filled gap is always flagged |
+| `trades/flooring/test_flooring_export.py` | Flooring totals in their own units, its Excel and CSV, and the assumptions sheet |
+| `trades/roofing/test_roofing_box.py` | The roofing box is mounted and reports that it is not built yet |
 | `regression/test_regression_offline.py` | Skipped unless `PLAN_DIR` is set; runs `regression/run_regression.py` (offline text rules on the known plan sets, no AI, no database) and fails on any difference from `regression/expected.json` |
 
 | File | Covers |

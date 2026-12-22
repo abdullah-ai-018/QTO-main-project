@@ -1,5 +1,53 @@
-.trade-switcher { display: inline-flex; gap: 4px; padding: 3px; border-radius: 10px; background: rgba(127, 127, 127, 0.14); }
-.ts-tab { border: 0; background: transparent; color: inherit; font: inherit; font-size: 13px; font-weight: 600; padding: 5px 12px;
-  border-radius: 8px; cursor: pointer; opacity: 0.75; }
-.ts-tab:hover { opacity: 1; }
-.ts-tab.on { opacity: 1; background: var(--ts-accent); color: #fff; }
+/* "Choose your trade" on the project page. Only the app's own theme variables are used, so it follows the light and
+   dark themes with the rest of the page and never introduces a colour of its own. */
+
+.tsw { position: relative; display: inline-block; }
+
+.tsw-btn {
+  display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px;
+  border: 1px solid var(--rule-strong); border-radius: 10px;
+  background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; cursor: pointer;
+  transition: border-color .18s;
+}
+.tsw-btn:hover, .tsw-btn[aria-expanded="true"] { border-color: var(--cyan); }
+.tsw-btn b { font-weight: 700; }
+.tsw-label { font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+
+.tsw-chev {
+  width: 6px; height: 6px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor;
+  transform: translateY(-2px) rotate(45deg); transition: transform .22s; opacity: .7;
+}
+.tsw-btn[aria-expanded="true"] .tsw-chev { transform: translateY(1px) rotate(225deg); }
+
+.tsw-menu {
+  position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; min-width: 100%; width: max-content;
+  display: flex; flex-direction: column; gap: 2px; padding: 5px;
+  border: 1px solid var(--rule-strong); border-radius: 12px; background: var(--surface);
+  box-shadow: var(--shadow-pop);
+}
+
+.tsw-item {
+  display: flex; align-items: center; gap: 10px; min-width: 170px;
+  padding: 7px 10px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--ink); font: inherit; font-size: 13px; font-weight: 600;
+  text-align: left; cursor: pointer;
+}
+.tsw-item span { flex: 1; }
+.tsw-item:hover:not(:disabled) { background: var(--sunken); }
+.tsw-item.on { background: var(--cyan-wash); color: var(--cyan); }
+.tsw-item:disabled { opacity: .55; cursor: default; }
+.tsw-item small { font-size: 10px; font-weight: 600; color: var(--faint); }
+
+.tsw-edit {
+  margin-top: 4px; padding: 7px 10px; border: 0; border-top: 1px solid var(--rule); border-radius: 0;
+  background: transparent; color: var(--cyan); font: inherit; font-size: 11.5px; font-weight: 700;
+  text-align: left; cursor: pointer;
+}
+.tsw-edit:hover { text-decoration: underline; }
+
+/* A job bid on one trade only: there is nothing to choose, so it is said rather than offered. */
+.tsw-only {
+  display: inline-flex; align-items: center; height: 34px; padding: 0 12px;
+  border: 1px solid var(--rule); border-radius: 10px; background: var(--sunken);
+  font-size: 13px; font-weight: 700; color: var(--graphite);
+}

@@ -13,6 +13,7 @@ from app.core.db import get_db
 from app.core.deps import get_sheet
 from app.models import SheetMarkup, User
 from app.schemas import MarkupIn, MarkupOut
+from app.trades import registry as trade_registry
 
 router = APIRouter(tags=["markups"])
 
@@ -34,19 +35,24 @@ def _check(body: MarkupIn) -> None:
 
 
 @router.get("/sheets/{sheet_id}/markups", response_model=list[MarkupOut])
-def list_markups(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+def list_markups(sheet_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user),
+                 trade: str = "drywall"):
     get_sheet(db, sheet_id, user)
-    return (db.query(SheetMarkup).filter(SheetMarkup.sheet_id == sheet_id, SheetMarkup.deleted_at.is_(None))
+    return (db.query(SheetMarkup).filter(SheetMarkup.sheet_id == sheet_id, SheetMarkup.deleted_at.is_(None),
+                                         SheetMarkup.trade == trade)
             .order_by(SheetMarkup.created_at).all())
 
 
 @router.post("/sheets/{sheet_id}/markups", response_model=MarkupOut, status_code=201)
-def create_markup(sheet_id: str, body: MarkupIn, db: Session = Depends(get_db), user: User = Depends(require_editor)):
+def create_markup(sheet_id: str, body: MarkupIn, db: Session = Depends(get_db), user: User = Depends(require_editor),
+                  trade: str = "drywall"):
     s = get_sheet(db, sheet_id, user)
     _check(body)
+    if trade not in trade_registry.ALL:
+        raise HTTPException(422, "Unknown trade")
     m = SheetMarkup(sheet_id=s.id, kind=body.kind, points=body.points, color=body.color,
                     text=((body.text or "").strip() or None) if body.kind == "note" else None,
-                    data=body.data if body.kind == "image" else None, created_by=user.id)
+                    data=body.data if body.kind == "image" else None, created_by=user.id, trade=trade)
     db.add(m)
     db.commit()
     return m

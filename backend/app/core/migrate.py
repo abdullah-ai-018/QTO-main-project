@@ -74,6 +74,18 @@ STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS ix_open_questions_trade ON open_questions (trade)",
     "ALTER TABLE project_facts ADD COLUMN IF NOT EXISTS trade VARCHAR(20) NOT NULL DEFAULT 'drywall'",
     "CREATE INDEX IF NOT EXISTS ix_project_facts_trade ON project_facts (trade)",
+    "ALTER TABLE sheet_markups ADD COLUMN IF NOT EXISTS trade VARCHAR(20) NOT NULL DEFAULT 'drywall'",
+    # The trades an estimator chose for a project. This block must stay BELOW the `trade` columns above: the backfill
+    # reads classifications.trade. Every older project was a drywall job, plus whatever else it holds work for.
+    # Added empty first, so the backfill can tell an old project (NULL) from a new one that really chose its trades.
+    "ALTER TABLE projects ADD COLUMN IF NOT EXISTS trades JSON",
+    """UPDATE projects p SET trades = (
+           SELECT json_agg(t.trade ORDER BY t.trade)
+           FROM (SELECT 'drywall' AS trade
+                 UNION SELECT c.trade FROM classifications c WHERE c.project_id = p.id) t)
+       WHERE p.trades IS NULL""",
+    """ALTER TABLE projects ALTER COLUMN trades SET DEFAULT '["drywall"]'""",
+    "ALTER TABLE projects ALTER COLUMN trades SET NOT NULL",
 ]
 
 

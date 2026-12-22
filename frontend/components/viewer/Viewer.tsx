@@ -113,6 +113,8 @@ interface Props {
   markColor?: string;
   /** Another plan drawn under this one, from its top left corner, at its own size, with its strength (0 to 1). */
   overlay?: { url: string; width: number; height: number; opacity: number } | null;
+  /** A trade's own words for the line of help under the plan, before the first click of a tool. */
+  hints?: Partial<Record<Tool, string>>;
 }
 
 /** Outer ring + holes in one path. Holes are wound the other way so the non-zero fill leaves them empty. */
@@ -614,6 +616,7 @@ export default function Viewer(props: Props) {
   else if (tool === "count") hud = "Click each item to count it";
   else if (tool === "select") hud = selectedId ? "Drag corners to edit · drag a small dot to add a corner · Alt+click a corner to remove it · Delete removes · Esc deselects · Right-click a wall for double trace" : "Click an item to select it";
   else hud = "Drag to move around · scroll to zoom";
+  if (!draft.length && props.hints?.[tool] && !(tool === "select" && !selectedId)) hud = props.hints[tool]!;
 
   const selected = items.find((i) => i.id === selectedId);
   const cursorStyle = space || tool === "pan" ? "grab" : tool === "select" ? "default" : tool === "zoom" ? "zoom-in" : "crosshair";

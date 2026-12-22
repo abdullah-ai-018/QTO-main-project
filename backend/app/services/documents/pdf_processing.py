@@ -22,7 +22,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.db import SessionLocal
-from app.models import PlanFile, Sheet, WallPage, uid
+from app.models import PlanFile, Project, Sheet, WallPage, uid
+from app.trades.base import SharedProcessing
 from app.services.context.store import PAGE_FINAL, PAGE_OK
 from app.services.documents.ocr import split_glued_title, title_block_info
 
@@ -1055,10 +1056,8 @@ PROCESSING_STEPS = {
     "render": "Rendering pages",
     "page_text": "Saving page text",
     "title_block": "Reading sheet numbers and titles",
-    "classify": "Classifying pages",
     "ocr": "Reading scanned pages with OCR",
-    "wall_tags": "Finding wall tags",
-}
+}  # a trade's own steps carry their own labels; see app/trades/<trade>/processing.py
 DONE, RUNNING, FAILED = "done", "running", "failed"
 
 
@@ -1131,6 +1130,26 @@ def _shown(numbers: list[int]) -> str:
 # OCR of scanned pages takes minutes per page on a CPU. It goes on in the background and never locks the PDF: the steps
 # still say how many pages are left, and each page's text arrives when its read ends.
 BACKGROUND_STEPS = ("title_block", "ocr")
+
+
+def _trade_steps(db: Session, plan: PlanFile, shared: SharedProcessing) -> list[dict]:
+    """The steps of every trade this PDF's project is bid on. One trade raising never hides another's progress, and
+    never locks the PDF: its step is reported as failed instead."""
+    from app.trades import registry
+
+    project = db.get(Project, plan.project_id)
+    out: list[dict] = []
+    for module in registry.of_project(project):
+        if module.processing_steps is None:
+            continue
+        try:
+            out.extend(module.processing_steps(db, plan, shared))
+        except Exception:  # noqa: BLE001 - the pages still open; the trade reports its own problem
+            db.rollback()  # a failed query would otherwise break every later one in this request
+            logging.getLogger(__name__).exception("Trade %s could not report its processing of PDF %s", module.key, plan.id)
+            out.append({"key": f"{module.key}_steps", "label": f"{module.label} checks", "state": FAILED,
+                        "message": f"{module.label} could not report its progress. The pages can still be opened."})
+    return out
 
 
 def processing_state(db: Session, plan: PlanFile) -> dict:
@@ -1233,36 +1252,17 @@ def processing_state(db: Session, plan: PlanFile) -> dict:
         ocr_step("title_block", [row for row in waiting if row.reason == CORNER_REASON],
                  "Reading sheet numbers and titles", "Sheet numbers and titles were not read", "Sheet numbers and titles read")
 
-    # 4. classify: every page has its page classification (the wall analysis of the PDF).
-    if not rendered:
-        after_render("classify", "Waiting for the pages to render")
-    else:
-        from app.services.ai.wall_workflow import classification_stopped
-
-        done = sum(
-            classification is not None
-            for (classification,) in db.query(WallPage.classification).filter(WallPage.sheet_id.in_(pages))
-        )
-        reason = classification_stopped(db, plan) if done < count else None
-        if done >= count:
-            steps.append(_step("classify", DONE, f"{count} pages classified"))
-        elif reason:
-            steps.append(_step("classify", FAILED, f"{count - done} of {count} pages were not classified: {reason[:300]} "
-                                                   "They are treated as other pages and can be opened. Retry the analysis "
-                                                   "on the project page."))
-        else:
-            steps.append(_step("classify", RUNNING, f"Classifying pages: {done} of {count}"))
-
-    # 5. ocr: no scanned page is still waiting for its OCR.
+    # 4. ocr: no scanned page is still waiting for its OCR.
     ocr_step("ocr", waiting, "Reading scanned pages with OCR", "Scanned text was not read", "No scanned page is waiting for OCR")
 
-    # 6. wall_tags: every floor plan was searched for the wall tags (or there is nothing to search).
-    if not rendered:
-        after_render("wall_tags", "Waiting for the pages to render")
-    else:
-        from app.services.ai.wall_workflow import tag_search_state
-
-        steps.append(_step("wall_tags", *tag_search_state(db, plan)))
+    # 5. Each trade this project is bid on adds its own steps (drywall classifies pages and finds wall tags; flooring
+    #    and roofing need nothing of their own yet). A trade the project did not choose is never waited for.
+    steps.extend(_trade_steps(db, plan, SharedProcessing(
+        rendered=rendered, render_failed=steps[0]["state"] == FAILED, pages=pages, overdue=overdue)))
+    # Classifying is shown before the OCR, the order estimators know.
+    at = {step["key"]: index for index, step in enumerate(steps)}
+    if "classify" in at:
+        steps.insert(at["ocr"], steps.pop(at["classify"]))
 
     blocking = next((step["message"] for step in steps
                      if step["state"] == RUNNING and step["key"] not in BACKGROUND_STEPS

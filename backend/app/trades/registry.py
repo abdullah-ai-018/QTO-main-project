@@ -28,16 +28,40 @@ def get(key: str) -> TradeModule | None:
     return ALL[key] if key in enabled_keys() else None
 
 
+def clean(wanted: list[str] | None) -> list[str]:
+    """The trades a project may actually use: what was asked for, kept to the ones switched on, in the order of ALL.
+    An empty or unknown list falls back to drywall, so a project is never left with no trade at all."""
+    asked = {k.strip() for k in (wanted or []) if isinstance(k, str)}
+    keys = [k for k in enabled_keys() if k in asked]
+    return keys or ["drywall"]
+
+
+def of_project(project: object) -> list[TradeModule]:
+    """The trade modules of one project: the trades its estimator chose, minus any since switched off."""
+    return [ALL[k] for k in clean(getattr(project, "trades", None))]
+
+
 def all_migrations() -> list[str]:
     return [sql for module in ALL.values() for sql in module.migrations]
 
 
-def run_pdf_ready_hooks(file_id: str, created_by: str) -> None:
-    """After shared processing of a PDF: every enabled trade may start its own follow-up. One trade failing never stops
+def run_pdf_ready_hooks(file_id: str, created_by: str, only: set[str] | None = None) -> None:
+    """After shared processing of a PDF: every trade THIS PROJECT is bid on may start its own follow-up. A job that is
+    not bid on a trade never starts that trade's work, so nothing is spent on it. One trade failing never stops
     another."""
     import logging
 
-    for module in enabled():
+    from app.core.db import SessionLocal
+    from app.models import PlanFile, Project
+
+    with SessionLocal() as db:
+        plan = db.get(PlanFile, file_id)
+        project = db.get(Project, plan.project_id) if plan else None
+    modules = of_project(project) if project else enabled()
+
+    for module in modules:
+        if only is not None and module.key not in only:
+            continue
         if module.on_pdf_ready:
             try:
                 module.on_pdf_ready(file_id, created_by)

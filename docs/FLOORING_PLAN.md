@@ -70,7 +70,8 @@ Rules: no import of another trade; rows use `trade="flooring"`; every query filt
 | Phase | Work | Done when |
 |---|---|---|
 | 0 | Estimator answers (section 10); collect 15-30 real plan sets with their takeoffs | Plans and answers in hand |
-| 1 | Ground truth + eval harness (room IoU, area error %, schedule match rate); baseline with current tools; flooring workspace shell replacing the "being built" page | Baseline numbers recorded |
+| 1 | DONE 22 Dec 2026: the estimator's rules in `trades/flooring/rules.py`, the five condition types, the flooring workspace (shared viewer + conditions panel), Excel/CSV download with an assumptions sheet | An estimator can measure a floor by hand and download it |
+| 1b | Ground truth + eval harness (room IoU, area error %, schedule match rate); baseline with the current tools | Baseline numbers recorded |
 | 2 | Vector rooms on flooring: clean image, door gaps, hatch / furniture filter, room tags, `trade` param on detect/apply | Beats baseline on held-out sheets |
 | 3 | Finish-schedule parsing, matcher, confidence, flooring page classifier | Schedule match rate measured |
 | 4 | Review UI (hover fill, confidence queue, merge / split, finish dropdown), quantities (base, transitions, waste, attic) | Estimator can finish a floor without leaving the tool |
@@ -78,6 +79,25 @@ Rules: no import of another trade; rows use `trade="flooring"`; every query filt
 | 6 | SAM click-assist and scan fallback tested on real sheets; decide on fine-tuning; Kreo benchmark | Decision recorded |
 
 Each phase ends with tests green, a drywall regression check, and an estimator review before the next starts.
+
+## 9b. The estimator's standing rules (answered 22 Dec 2026)
+
+These are in `backend/app/trades/flooring/rules.py`; change them there, not here.
+
+| Rule | Answer |
+|---|---|
+| Source drawing | the finish plan, with the room finish schedule |
+| Restroom and washroom | the same room |
+| Restroom floor, when not scheduled | porcelain tile |
+| Restroom wall base | none; tile runs up the wall instead |
+| Restroom wall tile height, when not given | the estimator picks 5'-0", 6'-8" or 7'-0" |
+| Wall base elsewhere | 4 in, measured in LF; material from the schedule |
+| Wall base material, when not named | rubber cove base, ASTM F1861 Type TS (confirm: rubber against vinyl is a price difference) |
+| Room with nothing scheduled | sealed concrete. NOT a blanket default: a scheduled room keeps its own finish |
+| Transition strip | LF, measured along the transition line the finish plan draws, at doors and room breaks |
+| Exterior threshold | counted per exterior door (EA). Usually Division 08 door hardware, so left out of the bid until confirmed |
+
+Still open: waste percentages per material, attic stock, production rates, and the deduction rules in section 10.
 
 ## 10. Questions for the estimator
 1. Plan vs schedule disagree: which wins, how is the conflict recorded?

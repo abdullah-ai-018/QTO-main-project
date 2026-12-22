@@ -13,7 +13,10 @@ import ProcessingPopup, { GatedLink, ProcessingGateLine } from "@/components/pro
 import TrainingData from "@/trades/drywall/components/TrainingData";
 import WallDocuments, { type WallDocumentStatus } from "@/trades/drywall/components/WallDocuments";
 import { api, API_URL } from "@/lib/api";
-import { sheetHref, useTrade } from "@/lib/routes";
+import { rememberTrade, sheetHref } from "@/lib/routes";
+import { useJobTrade } from "@/lib/trades";
+import TradeExport from "@/components/project/TradeExport";
+import ProjectTrades from "@/components/project/ProjectTrades";
 import { dueText, sheetTypeLabel, STATUS } from "@/lib/format";
 import type { PlanFile, Project, Sheet } from "@/lib/types";
 
@@ -38,7 +41,13 @@ const kindOf = (sheetType: string | null): SheetFilter =>
 
 export default function ProjectPage() {
   const { id } = useParams<{ id: string }>();
-  const trade = useTrade();
+  const [tradesKey, setTradesKey] = useState(0);        // bumped when the job's trades are edited
+  const [editingTrades, setEditingTrades] = useState(false);
+  // A job is worked in the trades it was bid on, never just the last trade used on some other job.
+  const { trade, trades: projectTrades, loading: tradesLoading, error: tradesError } = useJobTrade(id, tradesKey);
+  const tradesReady = !tradesLoading || projectTrades.length > 0; // no links are offered until the trade is known
+  const drywall = trade === "drywall";
+  const tradeInfo = projectTrades.find((t) => t.key === trade) || null;
   const [project, setProject] = useState<Project | null>(null);
   const [files, setFiles] = useState<PlanFile[]>([]);
   const [sheets, setSheets] = useState<Sheet[]>([]);
@@ -188,6 +197,7 @@ export default function ProjectPage() {
   }, [sheets, pageKinds]);
   const shown = sheets.filter((s) => (filter === "all" || kindOf(pageKinds.get(s.id) || s.sheet_type) === filter)
     && (!q.trim() || `${s.number} ${s.title}`.toLowerCase().includes(q.trim().toLowerCase())));
+  const view: Tab = !drywall && tab === "conditions" ? "sheets" : tab; // drywall's tab is gone for other trades
   const due = dueText(project?.bid_due_date || null);
 
   return (
@@ -216,7 +226,8 @@ export default function ProjectPage() {
               </div>
             </div>
             <div className="pj-acts">
-              <TradeSwitcher projectId={id} />
+              <TradeSwitcher trades={projectTrades} current={trade} onEdit={() => setEditingTrades(true)}
+                onPick={(key) => rememberTrade(key)} />
               <button className={`primary ${wantUpload ? "wanted" : ""}`} disabled={uploading} title="Vector PDFs only. You can also drop a PDF anywhere on this page."
                 onClick={() => fileInput.current?.click()}>
                 <Icon name="upload" size={15} /> {uploading ? "Uploading…" : "Add PDF"}
@@ -230,21 +241,37 @@ export default function ProjectPage() {
         )}
         <input ref={fileInput} type="file" accept="application/pdf,.pdf" multiple hidden onChange={(e) => upload(e.target.files)} />
 
+        {editingTrades && project && (
+          <ProjectTrades projectId={id} current={project.trades || []} onClose={() => setEditingTrades(false)}
+            onSaved={(trades) => { setProject({ ...project, trades }); setTradesKey((n) => n + 1); }} />
+        )}
+
         <div className="tabs" role="tablist">
-          {([["sheets", "Sheets"], ["conditions", "Wall types & conditions"], ["summary", "Quantities & export"]] as [Tab, string][]).map(([t, label]) => (
-            <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? "active" : ""} onClick={() => setTab(t)}>
+          {([["sheets", "Sheets"], ...(drywall ? [["conditions", "Wall types & conditions"]] : []),
+            ["summary", "Quantities & export"]] as [Tab, string][]).map(([t, label]) => (
+            <button key={t} role="tab" aria-selected={view === t} className={view === t ? "active" : ""} onClick={() => setTab(t)}>
               {label}{t === "sheets" && <span className="count">{sheets.length}</span>}
             </button>
           ))}
         </div>
         {error && <div className="error" role="alert">{error}</div>}
+        {tradesError && <div className="error" role="alert">{tradesError} Reload the page to try again.</div>}
         {info && <div className="notice-ok" role="status">{info}<button className="ghost small" onClick={() => setInfo("")} aria-label="Close">×</button></div>}
 
-        {tab === "sheets" && (
+        {view === "sheets" && (
           <>
             {workflowError && <p className="small error" role="alert">{workflowError}</p>}
-            <WallDocuments projectId={id} files={files} workflows={workflows} onRefresh={loadWorkflow} onDelete={removeFile}
-              onReplace={(f) => { replacing.current = f; replaceInput.current?.click(); }} />
+            {drywall && <WallDocuments projectId={id} files={files} workflows={workflows} onRefresh={loadWorkflow} onDelete={removeFile}
+              onReplace={(f) => { replacing.current = f; replaceInput.current?.click(); }} />}
+            {!drywall && files.map((f) => (
+              <div key={f.id} className="row small" style={{ gap: 8, margin: "0 0 6px" }}>
+                <Icon name="pdf" size={15} />
+                <span>{f.filename}</span>
+                <span className="spacer" />
+                <button className="ghost small" onClick={() => { replacing.current = f; replaceInput.current?.click(); }}>Replace</button>
+                <button className="ghost small danger" onClick={() => removeFile(f)}>Delete</button>
+              </div>
+            ))}
             <input ref={replaceInput} type="file" accept="application/pdf,.pdf" hidden onChange={(e) => void replaceFile(e.target.files)} />
 
             {sheets.length === 0 ? (
@@ -273,7 +300,7 @@ export default function ProjectPage() {
                 </div>
                 <ProcessingGateLine />
                 <div className="grid pj-sheets">
-                  {shown.map((s, index) => {
+                  {tradesReady && shown.map((s, index) => {
                     const sheetType = pageKinds.get(s.id) || s.sheet_type;
                     return (
                       <GatedLink key={s.id} href={sheetHref(id, s.id, trade)} className="sheet-card"
@@ -288,10 +315,10 @@ export default function ProjectPage() {
                           <div className="small muted condensed" style={{ minHeight: 19, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
                             {s.title || "Untitled"}
                           </div>
-                          {(sheetType || s.walls_complete) && (
+                          {(sheetType || (drywall && s.walls_complete)) && (
                             <div className="row" style={{ gap: 4 }}>
                               {sheetType && <span className="badge">{sheetTypeLabel(sheetType)}</span>}
-                              {s.walls_complete && <span className="badge ok">Walls done</span>}
+                              {drywall && s.walls_complete && <span className="badge ok">Walls done</span>}
                             </div>
                           )}
                         </div>
@@ -305,13 +332,13 @@ export default function ProjectPage() {
           </>
         )}
 
-        {tab === "conditions" && <ConditionsTable projectId={id} />}
-        {tab === "summary" && project && (
+        {view === "conditions" && <ConditionsTable projectId={id} />}
+        {view === "summary" && project && (drywall ? (
           <>
             <SummaryTable project={project} onProjectChange={setProject} />
             <TrainingData projectId={id} />
           </>
-        )}
+        ) : tradeInfo && <TradeExport projectId={id} trade={tradeInfo} />)}
       </main>
       </ProcessingPopup>
     </AppShell>

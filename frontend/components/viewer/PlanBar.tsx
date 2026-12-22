@@ -93,7 +93,7 @@ export default function PlanBar({ projectId, sheet, activeId, tabs, onClose, onA
           {open === "project" && (
             <div className="pb-pop" role="menu">
               <button type="button" role="menuitem" onClick={() => go(`/projects/${projectId}`)}><Icon name="back" size={15} />Project page</button>
-              <button type="button" role="menuitem" onClick={() => go(`/projects/${projectId}?tab=conditions`)}><Icon name="layers" size={15} />Wall types and conditions</button>
+              {trade === "drywall" && <button type="button" role="menuitem" onClick={() => go(`/projects/${projectId}?tab=conditions`)}><Icon name="layers" size={15} />Wall types and conditions</button>}
               <button type="button" role="menuitem" onClick={() => go("/projects")}><Icon name="folder" size={15} />All projects</button>
             </div>
           )}

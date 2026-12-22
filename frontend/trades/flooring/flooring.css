@@ -1,0 +1,15 @@
+/* What the flooring screen adds to the viewer's own styles. Every rule sits inside .viewer-shell, so it takes the viewer's
+   theme variables (viewer-night.css) and can never leak into another screen. */
+
+:root[data-theme] .viewer-shell .rp-qty li.fl-on { outline: 1px solid #fce011; border-radius: 8px; background: rgba(252, 224, 17, .1); }
+/* `.rp-qty button` makes every button in the list a small square; the condition's name is not one. */
+:root[data-theme] .viewer-shell .rp-qty button.fl-pick {
+  display: block; flex: 1; width: auto; height: auto; min-width: 0; text-align: left; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; background: transparent; border: 0; padding: 0; cursor: pointer;
+  color: var(--ink); font: inherit;
+}
+:root[data-theme] .viewer-shell .fl-add-form { display: flex; flex-direction: column; gap: 7px; }
+html:root[data-theme] .viewer-shell .fl-input, html:root[data-theme] .viewer-shell .fl-waste {
+  padding: 6px 8px; border: 1px solid var(--rule-strong); border-radius: 8px; font-size: 12.5px;
+}
+html:root[data-theme] .viewer-shell .fl-waste { width: 62px; padding: 3px 6px; }

@@ -661,6 +661,7 @@ def _document_rescan(db, project_id: str, user, question: str, sheet_id: str | N
     """Explicit chat commands enqueue resumable jobs. A status question never starts paid work."""
     from app.models import PlanFile, Project
     from app.routers.ai import enqueue
+    from app.trades import registry
     from app.services.ai import wall_workflow as ww
 
     if re.search(r"\b(?:rescan|re-scan|scan again|dobara scan)\b.*\b(?:progress|status)\b|"
@@ -679,6 +680,9 @@ def _document_rescan(db, project_id: str, user, question: str, sheet_id: str | N
         return None
     if getattr(user, "role", None) == "viewer":
         return _reply("An editor account is required to rescan project documents.", "answered")
+    bid = db.get(Project, project_id)
+    if bid is not None and "drywall" not in [m.key for m in registry.of_project(bid)]:
+        return _reply("This job is not bid on drywall, so there is no drywall analysis to rescan.", "answered")
     files = db.query(PlanFile).filter_by(project_id=project_id, archived_at=None).all()
     named = [plan for plan in files if plan.filename.casefold() in question.casefold()]
     all_files = bool(re.search(r"\b(?:all|entire project|saray|saare|sab)\b", question, re.I))

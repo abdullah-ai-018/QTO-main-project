@@ -22,6 +22,8 @@ export interface Project {
   address: string;
   bid_due_date: string | null;
   status: string;
+  /** The trades this job is bid on, e.g. ["drywall", "flooring"]. Only these are offered inside the project. */
+  trades: string[];
   settings: ProjectSettings;
   created_at: string;
   updated_at: string;

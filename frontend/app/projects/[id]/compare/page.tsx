@@ -5,7 +5,8 @@ import { useParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import AppShell from "@/components/layout/AppShell";
 import { api, useApiImage } from "@/lib/api";
-import { sheetHref, useTrade } from "@/lib/routes";
+import { sheetHref } from "@/lib/routes";
+import { useJobTrade } from "@/lib/trades";
 import { formatFeet } from "@/lib/geometry";
 import type { Classification, Point, Sheet } from "@/lib/types";
 
@@ -26,7 +27,7 @@ function label(s: Sheet, all: Sheet[]) {
 export default function ComparePage() {
   const ready = true;
   const { id } = useParams<{ id: string }>();
-  const trade = useTrade();
+  const { trade } = useJobTrade(id);
   const [sheets, setSheets] = useState<Sheet[]>([]);
   const [classes, setClasses] = useState<Classification[]>([]);
   const [oldId, setOldId] = useState("");
@@ -40,7 +41,7 @@ export default function ComparePage() {
 
   useEffect(() => {
     if (!ready) return;
-    Promise.all([api<Sheet[]>(`/projects/${id}/sheets`), api<Classification[]>(`/projects/${id}/classifications`)])
+    Promise.all([api<Sheet[]>(`/projects/${id}/sheets`), api<Classification[]>(`/projects/${id}/classifications?trade=${trade}`)])
       .then(([all, cs]) => {
         setSheets(all);
         setClasses(cs);
@@ -52,7 +53,7 @@ export default function ComparePage() {
         if (twin) setNewId(twin.id);
       })
       .catch((e) => setError(e.message));
-  }, [ready, id]);
+  }, [ready, id, trade]);
 
   const image = useApiImage(res ? `/sheets/${oldId}/compare/${newId}/image` : null);
 

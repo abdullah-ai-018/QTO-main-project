@@ -1,7 +1,8 @@
 "use client";
 
 import { useParams, useRouter } from "next/navigation";
-import { sheetHref, useTrade } from "@/lib/routes";
+import { sheetHref } from "@/lib/routes";
+import { useJobTrade } from "@/lib/trades";
 import { tradeOf } from "@/trades/registry";
 import { useCallback, useEffect, useRef, useState } from "react";
 import AssistantHeights from "@/trades/drywall/components/AssistantHeights";
@@ -144,7 +145,7 @@ export default function QtoAssistant() {
   const projectId = first(params?.id);
   const sheetId = first(params?.sheetId);
   const router = useRouter();
-  const trade = useTrade();
+  const { trade } = useJobTrade(projectId);
 
   const [open, setOpen] = useState(false);
   const [shown, setShown] = useState(false); // The panel is built on the first open and then kept, so drafts and scroll survive.

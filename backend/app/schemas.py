@@ -25,6 +25,8 @@ class ProjectIn(BaseModel):
     client: str = ""
     address: str = ""
     bid_due_date: date | None = None
+    # The trades this job is bid on. Empty means the caller did not choose, and the server falls back to drywall.
+    trades: list[str] = Field(default_factory=list)
 
 
 class ProjectPatch(BaseModel):
@@ -33,6 +35,7 @@ class ProjectPatch(BaseModel):
     address: str | None = None
     bid_due_date: date | None = None
     status: Literal["draft", "in_progress", "submitted", "won", "lost"] | None = None
+    trades: list[str] | None = None  # trades can be added to a job later; removing one hides its work, never deletes it
     settings: dict[str, float] | None = None
 
 
@@ -43,6 +46,7 @@ class ProjectOut(ORM):
     address: str
     bid_due_date: date | None
     status: str
+    trades: list[str]
     settings: dict
     created_at: datetime
     updated_at: datetime

@@ -18,6 +18,29 @@ PLANNED = "planned"    # the box exists (route, folder, tests) but its features 
 
 
 @dataclass(frozen=True)
+class SharedProcessing:
+    """What the shared processing of a PDF already worked out, handed to a trade so its own steps need not repeat it.
+
+    A trade's steps run after render, page text, title blocks and OCR, and only for projects that chose that trade."""
+
+    rendered: bool          # the pages exist and can be worked on
+    render_failed: bool     # the render step failed, so a step that needs pages never ran
+    pages: dict[str, int]   # sheet id -> its page number in the PDF, for messages like "page 3 and 7"
+    overdue: bool           # nothing has been saved for a while, so a silent step counts as stuck rather than running
+
+    @property
+    def count(self) -> int:
+        """How many pages a trade's steps have to get through."""
+        return len(self.pages)
+
+    def waiting(self, key: str, label: str) -> dict:
+        """The step to show while the pages are not ready: failed if the render failed, else still waiting."""
+        if self.render_failed:
+            return {"key": key, "label": label, "state": "failed", "message": "Not run: the PDF could not be read."}
+        return {"key": key, "label": label, "state": "running", "message": "Waiting for the pages to render"}
+
+
+@dataclass(frozen=True)
 class TradeModule:
     key: str                       # "drywall" - used in URLs, the `trade` column and ENABLED_TRADES
     label: str                     # "Drywall" - shown in the UI
@@ -38,6 +61,11 @@ class TradeModule:
 
     # Runs after a PDF has been read (shared processing done): (file_id, created_by_user_id) -> None.
     on_pdf_ready: Callable[[str, str], None] | None = None
+
+    # The trade's own steps in a PDF's processing gate, after the shared ones (render, page text, title blocks, OCR):
+    # (db, plan_file) -> [{"key", "label", "state", "message"}]. Only runs for projects that chose this trade.
+    # None = the trade needs nothing of its own, so a PDF is ready for it as soon as the shared steps are done.
+    processing_steps: Callable[[Session, object], list[dict]] | None = None
 
     # Extra database statements for this trade's own tables, applied by core/migrate.py. Idempotent SQL only.
     migrations: tuple[str, ...] = field(default_factory=tuple)

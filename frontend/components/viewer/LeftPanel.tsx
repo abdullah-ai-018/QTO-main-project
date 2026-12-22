@@ -38,7 +38,7 @@ const qty = (it: { kind: Kind; quantity: number | null }) => formatQty(it.kind, 
  * grouped by discipline.
  */
 export default function LeftPanel({ open, onOpen, tab, onTab, sheets, currentId, onOpenPlan, classes, items, hidden, onShow, locks, onLock,
-  selectedId, onSelectItem, onHome, onGallery, seed }: {
+  selectedId, onSelectItem, onHome, onGallery, seed, wallTools = true, words }: {
   open: boolean; onOpen: (open: boolean) => void;
   tab: LeftTab; onTab: (tab: LeftTab) => void;
   sheets: Sheet[]; currentId: string; onOpenPlan: (id: string) => void;
@@ -49,7 +49,12 @@ export default function LeftPanel({ open, onOpen, tab, onTab, sheets, currentId,
   onHome: () => void; onGallery: () => void;
   /** A search typed in the top bar: it fills the list search and opens that list. */
   seed?: { n: number; q: string; tab: LeftTab } | null;
+  /** The wall calculators and the open questions, which are drywall's. */
+  wallTools?: boolean;
+  /** A trade's own words for the line group and for an empty list of layers. */
+  words?: { linear: string; empty: string };
 }) {
+  const kindGroups = words ? KIND_GROUPS.map((g) => (g.kind === "linear" ? { ...g, label: words.linear } : g)) : KIND_GROUPS;
   const [query, setQuery] = useState("");
   const [usedOnly, setUsedOnly] = useState(false);
   const [calc, setCalc] = useState(false);
@@ -107,7 +112,7 @@ export default function LeftPanel({ open, onOpen, tab, onTab, sheets, currentId,
     const list = sheets.filter((s) => has(s.number, s.title));
     body = list.length ? list.map(sheetRow) : <p className="lp-empty">{sheets.length ? "No plan matches." : "This project has no plans yet."}</p>;
   } else if (tab === "layers") {
-    const groups = KIND_GROUPS.map((g) => ({
+    const groups = kindGroups.map((g) => ({
       ...g,
       list: classes.filter((c) => c.kind === g.kind && (!usedOnly || usedHere.has(c.id)) && has(c.name, c.tag)),
     })).filter((g) => g.list.length);
@@ -117,7 +122,7 @@ export default function LeftPanel({ open, onOpen, tab, onTab, sheets, currentId,
       return (
         <div key={c.id} className={`lp-layer ${shown ? "" : "off"}`}>
           <i className="lp-swatch" style={{ background: c.color }} aria-hidden="true" />
-          <span title={c.name}>{c.tag && !c.name.startsWith(c.tag) ? `${c.tag} ${c.name}` : c.name}</span>
+          <span title={c.name}>{!words && c.tag && !c.name.startsWith(c.tag) ? `${c.tag} ${c.name}` : c.name}</span>
           <button type="button" className="lp-mini" onClick={() => onShow([c.id], !shown)} aria-pressed={shown}
             title={shown ? "Hide on the plan" : "Show on the plan"} aria-label={`${shown ? "Hide" : "Show"} ${c.name}`}>
             <Icon name={shown ? "eye" : "eyeoff"} size={14} />
@@ -129,17 +134,17 @@ export default function LeftPanel({ open, onOpen, tab, onTab, sheets, currentId,
           </button>
         </div>
       );
-    }))) : <p className="lp-empty">{classes.length ? "No layer matches." : "No wall or area types yet. They come from the legend, or add one with a tool."}</p>;
+    }))) : <p className="lp-empty">{classes.length ? "No layer matches." : words?.empty ?? "No wall or area types yet. They come from the legend, or add one with a tool."}</p>;
   } else if (tab === "elements") {
     const list = items.filter((it) => { const c = classById.get(it.classification_id); return has(c?.name, c?.tag, qty(it)); });
-    const groups = KIND_GROUPS.map((g) => ({ ...g, list: list.filter((i) => i.kind === g.kind) })).filter((g) => g.list.length);
+    const groups = kindGroups.map((g) => ({ ...g, list: list.filter((i) => i.kind === g.kind) })).filter((g) => g.list.length);
     body = groups.length ? groups.map((g) => group(`e-${g.kind}`, g.label, g.list.length, g.list.map((it) => {
       const c = classById.get(it.classification_id);
       return (
         <button key={it.id} type="button" className={`lp-row lp-el ${it.id === selectedId ? "on" : ""}`} onClick={() => onSelectItem(it.id)}
           disabled={locks.has(it.classification_id)} title={locks.has(it.classification_id) ? "This layer is locked" : "Select it on the plan"}>
           <i className="lp-swatch" style={{ background: c?.color || "#888" }} aria-hidden="true" />
-          <span>{c?.tag || c?.name || "Item"}</span>
+          <span>{(!words && c?.tag) || c?.name || "Item"}</span>
           <b>{qty(it)}</b>
         </button>
       );
@@ -162,13 +167,15 @@ export default function LeftPanel({ open, onOpen, tab, onTab, sheets, currentId,
         ))}
         <span className="lp-rail-gap" />
         <button type="button" className="lp-ico" onClick={onGallery} title="Gallery of all plans" aria-label="Gallery of all plans"><Icon name="fit" size={18} /></button>
+        {wallTools && <>
         <button type="button" className={`lp-ico ${calc ? "on" : ""}`} onClick={() => setCalc((v) => !v)} aria-pressed={calc} title="Calculators and estimator rules" aria-label="Calculators"><Icon name="calc" size={18} /></button>
         <button type="button" className={`lp-ico ${asking ? "on" : ""}`} style={{ position: "relative" }} onClick={() => { setAsking((v) => !v); setCalc(false); }} aria-pressed={asking} title="Open questions for this project" aria-label="Open questions">
           <Icon name="bell" size={18} />{waiting > 0 && <span className="lp-badge">{waiting}</span>}
         </button>
+        </>}
       </nav>
-      {projectId && <Questions projectId={projectId} open={asking} onClose={() => setAsking(false)} onOpenPlan={onOpenPlan} onCount={setWaiting} />}
-      <Calculators open={calc} onClose={() => setCalc(false)} />
+      {wallTools && projectId && <Questions projectId={projectId} open={asking} onClose={() => setAsking(false)} onOpenPlan={onOpenPlan} onCount={setWaiting} />}
+      {wallTools && <Calculators open={calc} onClose={() => setCalc(false)} />}
       {open && (
         <section className="lp-panel" aria-label={TABS.find((t) => t.id === tab)?.label}>
           <div className="lp-tabs" role="tablist">
