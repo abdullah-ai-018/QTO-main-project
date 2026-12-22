@@ -38,11 +38,36 @@
 /* the new project card and its upload */
 .dx .dx-modal { background: rgba(5, 5, 7, .6); }
 .dx .dx-sheet, .dx .dx-sheet.dx-glass { background: linear-gradient(160deg, rgba(40, 40, 46, .9), rgba(20, 20, 24, .86)); }
-.dx .dx-sheet input { background: rgba(255, 255, 255, .06); color-scheme: dark; }
-.dx .dx-sheet input:focus { border-color: var(--y); }
+.dx .dx-sheet input,
+.dx .dx-sheet select { background: rgba(255, 255, 255, .06); color: #f4f4f6; color-scheme: dark; }
+.dx .dx-sheet select option { background: #18181b; color: #f4f4f6; }
+.dx .dx-sheet input:focus,
+.dx .dx-sheet select:focus { border-color: var(--y); }
 .dx .dx-sheet input::placeholder { color: #71717c; }
-.dx .dx-x { background: rgba(255, 255, 255, .09); }
-.dx .dx-btn.quiet { background: rgba(255, 255, 255, .07); border-color: var(--line); }
+.dx .dx-x { background: rgba(255, 255, 255, .09); color: #e4e4e7; cursor: pointer; }
+.dx .dx-x:hover:not(:disabled) { background: rgba(255, 255, 255, .16); color: #fff; }
+.dx .dx-btn.quiet { background: rgba(255, 255, 255, .07); border: 1px solid #2e2e36; color: #e4e4e7 !important; }
+.dx .dx-btn.quiet:hover:not(:disabled) { background: rgba(255, 255, 255, .12); color: #fff !important; }
+.dx .dx-sheet .dx-btn:not(.quiet),
+.dx .dx-sheet .dx-btn.primary-cta { background: #fce011 !important; color: #09090b !important; font-weight: 800 !important; }
+.dx .dx-sheet .dx-btn:not(.quiet):hover:not(:disabled),
+.dx .dx-sheet .dx-btn.primary-cta:hover:not(:disabled) { background: #ffe93d !important; }
+.dx .dx-sheet footer.dx-foot-split { justify-content: space-between; margin-top: 20px; padding-top: 14px; border-top: 1px solid rgba(255, 255, 255, .08); }
+.dx .dx-stepper { margin: 14px 0 4px; padding: 10px 12px; border-radius: 12px; background: rgba(255, 255, 255, .035); border: 1px solid rgba(255, 255, 255, .08); gap: 8px; }
+.dx .dx-step-item { font-size: 11.5px; color: #8b8b96; }
+.dx .dx-step-item i { width: 22px; height: 22px; font-size: 11px; background: rgba(255, 255, 255, .08); color: #a1a1aa; }
+.dx .dx-step-item.active { color: #fafafa; }
+.dx .dx-step-item.active i { background: #fce011; color: #09090b; font-weight: 800; }
+.dx .dx-step-item.done { color: #d4d4dc; }
+.dx .dx-step-item.done i { background: rgba(252, 224, 17, .2); color: #fce011; font-weight: 800; }
+.dx .dx-trade-hint { margin: 7px 0 0; font-size: 11.5px; line-height: 1.4; color: #a1a1aa; }
+.dx .dx-staged-card { display: flex; align-items: center; gap: 12px; margin-top: 14px; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(252, 224, 17, .32); background: rgba(252, 224, 17, .06); }
+.dx .dx-staged-badge { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 8px; background: #fce011; color: #09090b; font-size: 10.5px; font-weight: 850; letter-spacing: .04em; }
+.dx .dx-staged-meta { flex: 1; min-width: 0; }
+.dx .dx-staged-meta strong { display: block; font-size: 12.5px; font-weight: 700; color: #fafafa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dx .dx-staged-meta small { display: block; margin-top: 2px; font-size: 11px; color: #a1a1aa; }
+.dx .dx-staged-change { flex: none; height: 28px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(255, 255, 255, .14); background: rgba(255, 255, 255, .05); color: #e4e4e7; font-size: 11.5px; font-weight: 700; cursor: pointer; }
+.dx .dx-staged-change:hover { border-color: #fce011; color: #fce011; }
 .dx .dx-error { border-color: rgba(248, 113, 113, .4); background: rgba(127, 29, 29, .35); color: #fecaca; }
 /* the pill is white and yellow, so what is written on it stays dark */
 .dx .up { --ink: #101014; }

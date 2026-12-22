@@ -46,7 +46,7 @@ def _labeled_sheets(db: Session, project_id: str) -> list[Sheet]:
 
 @router.get("/projects/{project_id}/training/stats", response_model=TrainingStatsOut)
 def training_stats(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    p = get_project(db, project_id, user)
+    p = get_project(db, project_id, user, expected_trade="drywall")
     sheets = _labeled_sheets(db, p.id)
     labels = db.query(WallLabel).filter(WallLabel.project_id == p.id).all()
     labeled_items = {lb.item_id for lb in labels if lb.item_id}
@@ -98,7 +98,7 @@ def _sheet_files(db: Session, s: Sheet, tags: dict[str, str]) -> tuple[bytes, di
 @router.get("/projects/{project_id}/training/export.zip")
 def export_training(project_id: str, complete_only: bool = False, db: Session = Depends(get_db),
                     user: User = Depends(get_current_user)):
-    p = get_project(db, project_id, user)
+    p = get_project(db, project_id, user, expected_trade="drywall")
     sheets = [s for s in _labeled_sheets(db, p.id) if s.walls_complete or not complete_only]
     tags = {c.id: (c.tag or c.name) for c in db.query(Classification).filter(Classification.project_id == p.id)}
 

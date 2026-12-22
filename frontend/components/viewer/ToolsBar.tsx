@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import Icon, { type IconName } from "@/components/layout/Icon";
 import { SCALE_PRESETS } from "@/lib/geometry";
+import { getTradeStudioConfig } from "@/lib/trades";
+import type { Trade } from "@/lib/types";
 import type { Tool } from "./Viewer";
 
 interface ToolButton { id: Tool; label: string; key: string; icon: IconName; hint: string }
@@ -35,8 +37,9 @@ type Menu = "select" | "annotate" | "scale" | null;
  * The tools bar under the plan bar: the drawing and measuring tools, the two automatic ones, the drawing aids
  * (snap, grid, straight lines, corner snap), the scale and full screen.
  */
-export default function ToolsBar({ tool, onChoose, locked, ortho, onOrtho, snapPoints, onSnapPoints, grid, onGrid, snapGrid, onSnapGrid,
+export default function ToolsBar({ trade = "drywall", tool, onChoose, locked, ortho, onOrtho, snapPoints, onSnapPoints, grid, onGrid, snapGrid, onSnapGrid,
   onAutoCount, autoCountDisabled, scaleText, presetValue, onPreset, onVerify, verifyDisabled }: {
+  trade?: Trade;
   tool: Tool; onChoose: (t: Tool) => void; locked: boolean;
   ortho: boolean; onOrtho: () => void;
   snapPoints: boolean; onSnapPoints: () => void;
@@ -66,9 +69,14 @@ export default function ToolsBar({ tool, onChoose, locked, ortho, onOrtho, snapP
 
   const pick = (t: Tool) => { setOpen(null); onChoose(t); };
   const toggle = (m: Menu) => setOpen((v) => (v === m ? null : m));
-  const selectTool = SELECT_TOOLS.find((t) => t.id === tool) || SELECT_TOOLS[0];
-  const selectOn = SELECT_TOOLS.some((t) => t.id === tool);
-  const annotateOn = ANNOTATE_TOOLS.some((t) => t.id === tool);
+  const overrides = getTradeStudioConfig(trade).toolOverrides;
+  const apply = (list: ToolButton[]): ToolButton[] => list.map((t) => (overrides[t.id] ? { ...t, ...overrides[t.id] } : t));
+  const selectTools = apply(SELECT_TOOLS);
+  const annotateTools = apply(ANNOTATE_TOOLS);
+  const mainTools = MAIN.map((t) => (t === "angle" ? t : overrides[t.id] ? { ...t, ...overrides[t.id] } : t));
+  const selectTool = selectTools.find((t) => t.id === tool) || selectTools[0];
+  const selectOn = selectTools.some((t) => t.id === tool);
+  const annotateOn = annotateTools.some((t) => t.id === tool);
   const fullScreen = () => {
     if (document.fullscreenElement) void document.exitFullscreen();
     else void document.documentElement.requestFullscreen?.();
@@ -93,13 +101,13 @@ export default function ToolsBar({ tool, onChoose, locked, ortho, onOrtho, snapP
           onClick={() => toggle("select")} title={selectTool.hint}>
           <Icon name={selectTool.icon} size={15} /><span>{selectTool.label}</span><i className="mb-chev" aria-hidden="true" />
         </button>
-        {open === "select" && <div className="tb-pop" role="menu">{menuItems(SELECT_TOOLS)}</div>}
+        {open === "select" && <div className="tb-pop" role="menu">{menuItems(selectTools)}</div>}
       </div>
 
-      {MAIN.map((t) => t === "angle" ? (
+      {mainTools.map((t) => t === "angle" ? (
         <button key="angle" type="button" className={`tb-btn ${tool === "angle" ? "on" : ""}`} aria-pressed={tool === "angle"}
-          onClick={() => onChoose("angle")} title="Click the end of one line, the corner, then the end of the other line to read the angle (J)">
-          <Icon name="angle" size={15} /><span>Angle</span>
+          onClick={() => onChoose("angle")} title={overrides.angle?.hint || "Click the end of one line, the corner, then the end of the other line to read the angle (J)"}>
+          <Icon name="angle" size={15} /><span>{overrides.angle?.label || "Angle"}</span>
         </button>
       ) : (
         <button key={t.id} type="button" className={`tb-btn ${tool === t.id ? "on" : ""}`} aria-pressed={tool === t.id}
@@ -113,17 +121,19 @@ export default function ToolsBar({ tool, onChoose, locked, ortho, onOrtho, snapP
           onClick={() => toggle("annotate")} title="Notes, pen and highlighter on the plan">
           <Icon name="annotate" size={15} /><span>Annotate</span>
         </button>
-        {open === "annotate" && <div className="tb-pop" role="menu">{menuItems(ANNOTATE_TOOLS)}</div>}
+        {open === "annotate" && <div className="tb-pop" role="menu">{menuItems(annotateTools)}</div>}
       </div>
 
       <span className="tb-sep" aria-hidden="true" />
       <button type="button" className={`tb-ai ${tool === "fill" ? "on" : ""}`} aria-pressed={tool === "fill"} onClick={() => onChoose("fill")}
-        title="Click inside a closed room: its floor is filled and measured (F)">
+        title={trade === "roofing" ? "Click inside a closed roof boundary to fill and measure roof area (F)" : "Click inside a closed room: its floor is filled and measured (F)"}>
         <Icon name="fill" size={15} /><span>One-Click Area</span><Icon name="sparkle" size={13} className="tb-spark" />
       </button>
       <button type="button" className="tb-ai" disabled={autoCountDisabled} onClick={onAutoCount}
-        title={autoCountDisabled ? "Verify the scale first, then the wall tags can be found and counted" : "Find and count the printed wall tags of this plan again"}>
-        <Icon name="count" size={15} /><span>Auto Count</span><Icon name="sparkle" size={13} className="tb-spark" />
+        title={trade === "roofing"
+          ? "Detect roof planes, drains/scuppers, slopes, and assemblies with Jev"
+          : (autoCountDisabled ? "Verify the scale first, then the wall tags can be found and counted" : "Find and count the printed wall tags of this plan again")}>
+        <Icon name="count" size={15} /><span>{trade === "roofing" ? "Auto Detect" : "Auto Count"}</span><Icon name="sparkle" size={13} className="tb-spark" />
       </button>
 
       <span className="tb-gap" />

@@ -119,7 +119,7 @@ def assistant_start(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    get_project(db, project_id, user)
+    get_project(db, project_id, user, expected_trade="drywall")
     open_sheet = _open_sheet_id(db, project_id, sheet_id, user)
     try:
         with _context_session() as context:
@@ -135,7 +135,7 @@ def assistant_chat(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    get_project(db, project_id, user)
+    get_project(db, project_id, user, expected_trade="drywall")
     open_sheet = _open_sheet_id(db, project_id, body.sheet_id, user)
     db.commit()  # end the read transaction: the answer waits on the model, and an idle transaction is cut off
     with _chat_request(project_id, user, body) as (cached, save):

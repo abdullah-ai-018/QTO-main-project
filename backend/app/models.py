@@ -63,6 +63,7 @@ class Project(Base):
     address: Mapped[str] = mapped_column(String(300), default="")
     bid_due_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="draft")
+    trade: Mapped[str] = mapped_column(String(20), default="drywall", index=True)
     settings: Mapped[dict] = mapped_column(JSON, default=lambda: dict(DEFAULT_PROJECT_SETTINGS))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -376,3 +377,7 @@ class OpenQuestion(Base):
     resolved_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# Register Roofing operational tables on Base.metadata for create_all() and migrations.
+from app import roofing_models  # noqa: E402, F401

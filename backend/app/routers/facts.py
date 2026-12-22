@@ -34,13 +34,13 @@ class AnswerIn(BaseModel):
 @router.get("/projects/{project_id}/facts")
 def list_facts(project_id: str, subject_type: str | None = None, subject_key: str | None = None,
                db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    get_project(db, project_id, user)
+    get_project(db, project_id, user, expected_trade="drywall")
     return [_fact(f) for f in facts.facts_for(db, project_id, subject_type, subject_key)]
 
 
 @router.get("/projects/{project_id}/open-questions")
 def list_open_questions(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    project = get_project(db, project_id, user)
+    project = get_project(db, project_id, user, expected_trade="drywall")
     open_ones = questions.refresh(db, project)
     db.commit()
     return [_question(q) for q in open_ones]
@@ -50,7 +50,7 @@ def _own_question(db: Session, question_id: str, user: User) -> OpenQuestion:
     q = db.get(OpenQuestion, question_id)
     if q is None:
         raise HTTPException(404, "Question not found")
-    get_project(db, q.project_id, user)
+    get_project(db, q.project_id, user, expected_trade="drywall")
     if q.status != "open":
         raise HTTPException(409, "This question is already closed.")
     return q

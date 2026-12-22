@@ -51,7 +51,7 @@ def _catalog_ready(db: Session, sheet: Sheet, *, marked_is_enough: bool = False)
 @router.get("/projects/{project_id}/wall-workflow")
 def project_workflow(project_id: str, db: Session = Depends(get_db),
                      user: User = Depends(get_current_user)):
-    get_project(db, project_id, user)
+    get_project(db, project_id, user, expected_trade="drywall")
     _refresh_stalled(db, project_id)
     plans = db.query(PlanFile).filter(PlanFile.project_id == project_id, PlanFile.archived_at.is_(None)).order_by(PlanFile.created_at).all()
     return {"files": [workflow.file_state(db, plan) for plan in plans]}

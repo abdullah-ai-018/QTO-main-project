@@ -9,7 +9,8 @@ import {
   ASSISTANT_NAME, FALLBACK_START, MAX_QUESTION_LENGTH, askAssistant, clearConversation, describeFailure,
   fetchAssistantStart, historyFor, loadConversation, messageId, saveConversation,
 } from "@/lib/assistant";
-import type { AssistantCitation, AssistantMessage, AssistantStatus } from "@/lib/types";
+import { api } from "@/lib/api";
+import type { AssistantCitation, AssistantMessage, AssistantStatus, Project, Trade } from "@/lib/types";
 
 const LOGO_1X = "/assistant-logo-cl.png";
 const LOGO_2X = "/assistant-logo-cl.png";
@@ -144,7 +145,17 @@ export default function QtoAssistant({ embedded = false }: { embedded?: boolean 
   const router = useRouter();
 
   const [open, setOpen] = useState(false);
+  const [trade, setTrade] = useState<Trade | null>(null);
   const [shown, setShown] = useState(false); // The panel is built on the first open and then kept, so drafts and scroll survive.
+
+  useEffect(() => {
+    if (!projectId) { setTrade(null); return; }
+    let live = true;
+    api<Project>(`/projects/${projectId}`)
+      .then((p) => { if (live) setTrade(p.trade || "drywall"); })
+      .catch(() => { if (live) setTrade("drywall"); });
+    return () => { live = false; };
+  }, [projectId]);
   // Other parts of the page (the viewer's AI Assistant tab) open the panel with this event.
   useEffect(() => {
     const show = () => { setShown(true); setOpen(true); };
@@ -365,7 +376,7 @@ export default function QtoAssistant({ embedded = false }: { embedded?: boolean 
     toggle();
   };
 
-  if (!projectId) return null;
+  if (!projectId || trade === "roofing") return null;
   const nearLimit = draft.length >= MAX_QUESTION_LENGTH * 0.8;
 
   return (

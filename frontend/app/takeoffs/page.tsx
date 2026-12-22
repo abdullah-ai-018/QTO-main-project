@@ -57,7 +57,12 @@ export default function TakeoffsPage() {
                     const st = state(p);
                     return (
                       <tr key={p.id}>
-                        <td><Link href={`/projects/${p.id}`}>{p.name}</Link></td>
+                        <td>
+                          <Link href={`/projects/${p.id}`}>{p.name}</Link>
+                          <span className={`ph-trade ${p.trade === "roofing" ? "roofing" : ""}`}>
+                            {p.trade === "roofing" ? "Roofing" : "Drywall"}
+                          </span>
+                        </td>
                         <td className="num">{p.pdfs}</td><td className="num">{p.sheets}</td><td className="num">{p.floor_plans}</td>
                         <td className="num">{p.verified}</td><td className="num">{p.marks}</td><td className="num">{p.walls}</td>
                         <td className="num">{Math.round(p.length_ft).toLocaleString()}</td>

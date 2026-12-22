@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useRef, useState } from "react";
 import Icon from "@/components/layout/Icon";
-import type { Classification, SheetSummary } from "@/lib/types";
+import type { Classification, SheetSummary, Trade } from "@/lib/types";
 
 type Row = SheetSummary["rows"][number] & { sheet_id: string; plan: string; category: string; waste: number; total: number };
 type NumberKey = "item_count" | "wall_sqft" | "board_sqft" | "board_sheets" | "studs" | "track_lf" | "screws" | "tape_lf" | "mud_buckets";
@@ -13,7 +13,14 @@ const EXTRA: { key: NumberKey; label: string }[] = [
   { key: "board_sheets", label: "Sheets" }, { key: "studs", label: "Studs" }, { key: "track_lf", label: "Track ft" },
   { key: "screws", label: "Screws" }, { key: "tape_lf", label: "Tape ft" }, { key: "mud_buckets", label: "Mud buckets" },
 ];
+const ROOF_EXTRA: { key: NumberKey; label: string }[] = [
+  { key: "item_count", label: "Items" },
+  { key: "wall_sqft", label: "Surface sq ft" },
+  { key: "board_sqft", label: "Total w/ Waste" },
+  { key: "board_sheets", label: "Roofing Squares" },
+];
 const KINDS = [["linear", "Walls"], ["area", "Areas"], ["count", "Counts"], ["finish", "Finishes"], ["assembly", "Assemblies"]] as const;
+const ROOF_KINDS = [["linear", "Ridges & Flashing"], ["area", "Roof Areas"], ["count", "Penetrations"]] as const;
 type KindFilter = (typeof KINDS)[number][0] | "all";
 const CATEGORY = { linear: "Walls", area: "Areas", count: "Counts" } as const;
 const FINISH = /floor|ceiling|finish|paint|soffit|tile|carpet|gwb/i;
@@ -25,7 +32,8 @@ const SMALLEST = 150;
  * The quantity table under the plan, opened with the arrow at the very bottom: what was taken off, with the plan and
  * kind filters, grouping, a choice of columns, search, totals and the exports. Every number is read from the takeoff.
  */
-export default function QuantityDrawer({ floors, classes, currentId, hidden, onShow, open, onOpen, onOpenPlan, onExport }: {
+export default function QuantityDrawer({ trade = "drywall", floors, classes, currentId, hidden, onShow, open, onOpen, onOpenPlan, onExport }: {
+  trade?: Trade;
   floors: SheetSummary[] | null; classes: Classification[]; currentId: string; hidden: Set<string>; onShow: (ids: string[], show: boolean) => void;
   open: boolean; onOpen: (open: boolean) => void;
   onOpenPlan: (sheetId: string) => void; onExport: (kind: "xlsx" | "csv" | "pdf") => void;
@@ -85,9 +93,12 @@ export default function QuantityDrawer({ floors, classes, currentId, hidden, onS
   const full = open && !!height && root.current !== null && height >= tallest() - 4;
 
   const byId = new Map(classes.map((c) => [c.id, c]));
+  const categoryLabel = trade === "roofing"
+    ? { linear: "Ridge / Flashing", area: "Roof Area", count: "Penetration" } as const
+    : CATEGORY;
   const rows: Row[] = (floors || []).flatMap((f) => f.rows.map((r) => {
     const waste = byId.get(r.classification_id)?.waste_pct ?? 0;
-    return { ...r, sheet_id: f.sheet_id, plan: `${f.number} ${f.title || ""}`.trim(), category: CATEGORY[r.kind] || "", waste, total: r.quantity * (1 + waste / 100) };
+    return { ...r, sheet_id: f.sheet_id, plan: `${f.number} ${f.title || ""}`.trim(), category: categoryLabel[r.kind] || "", waste, total: r.quantity * (1 + waste / 100) };
   }));
   const kindOk = (r: Row) => kind === "all" || (kind === "finish" ? r.kind === "area" && FINISH.test(r.name) : kind === "assembly" ? r.kind === "linear" && !!byId.get(r.classification_id)?.build : r.kind === kind);
   const q = find.trim().toLowerCase();
@@ -95,7 +106,8 @@ export default function QuantityDrawer({ floors, classes, currentId, hidden, onS
     && r.plan.toLowerCase().includes(planFind.trim().toLowerCase())
     && `${r.tag} ${r.name}`.toLowerCase().includes(typeFind.trim().toLowerCase())
     && (!q || `${r.category} ${r.tag} ${r.name} ${r.plan} ${r.unit}`.toLowerCase().includes(q)));
-  const extra = EXTRA.filter((c) => shownExtra.has(c.key));
+  const extraPool = trade === "roofing" ? ROOF_EXTRA : EXTRA;
+  const extra = extraPool.filter((c) => (trade === "roofing" && c.key === "board_sheets") || shownExtra.has(c.key));
   const groups: { name: string; rows: Row[] }[] = [];
   for (const r of shown) {
     const name = group === "category" ? r.category : group === "plan" ? r.plan : group === "type" ? r.tag || r.name : "";
@@ -137,22 +149,22 @@ export default function QuantityDrawer({ floors, classes, currentId, hidden, onS
             <button type="button" className={everywhere ? "on" : ""} onClick={() => setEverywhere(true)}>All Plans</button>
             <button type="button" className={everywhere ? "" : "on"} onClick={() => setEverywhere(false)}>This Plan</button>
           </div>
-          <div className="qd-chips plain" role="group" aria-label="Kind">{KINDS.map(([id, label]) => chip(id, label))}</div>
+          <div className="qd-chips plain" role="group" aria-label="Kind">{(trade === "roofing" ? ROOF_KINDS : KINDS).map(([id, label]) => chip(id, label))}</div>
           <label className="qd-select">Group by:
             <select value={group} onChange={(e) => setGroup(e.target.value as typeof group)} aria-label="Group by">
               <option value="none">None</option>
               <option value="category">Category</option>
-              <option value="plan">Floor plan</option>
-              <option value="type">Wall type</option>
+              <option value="plan">{trade === "roofing" ? "Roof sheet" : "Floor plan"}</option>
+              <option value="type">{trade === "roofing" ? "Condition" : "Wall type"}</option>
             </select>
           </label>
           <div className="qd-menu-host">
             <button type="button" className="qd-tool" aria-expanded={menu === "columns"} onClick={() => flip("columns")}><Icon name="list" size={14} /> Columns</button>
             {menu === "columns" && (
               <div className="qd-pop" role="group" aria-label="Columns">
-                {EXTRA.map((c) => (
+                {extraPool.map((c) => (
                   <label key={c.key}>
-                    <input type="checkbox" checked={shownExtra.has(c.key)} onChange={() => setShownExtra((s2) => {
+                    <input type="checkbox" checked={extra.some((x) => x.key === c.key)} onChange={() => setShownExtra((s2) => {
                       const next = new Set(s2);
                       if (!next.delete(c.key)) next.add(c.key);
                       return next;
@@ -179,7 +191,7 @@ export default function QuantityDrawer({ floors, classes, currentId, hidden, onS
           <span className="spacer" />
           <button type="button" className="qd-tool" onClick={() => onExport("xlsx")}><Icon name="excel" size={14} /> Excel</button>
           <button type="button" className="qd-tool" onClick={() => onExport("csv")}><Icon name="list" size={14} /> CSV</button>
-          <button type="button" className="qd-tool" onClick={() => onExport("pdf")}><Icon name="pdf" size={14} /> PDF</button>
+            {trade !== "roofing" && <button type="button" className="qd-tool" onClick={() => onExport("pdf")}><Icon name="pdf" size={14} /> PDF</button>}
           <div className="qd-menu-host">
             <button type="button" className="qd-tool qd-gear" aria-expanded={menu === "settings"} onClick={() => flip("settings")} aria-label="Table settings" title="Table settings"><Icon name="gear" size={15} /></button>
             {menu === "settings" && (

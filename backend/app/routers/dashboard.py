@@ -8,8 +8,10 @@ from sqlalchemy.orm import Session
 
 from app.core.auth import get_current_user
 from app.core.db import get_db
+from app.core.deps import project_trade
 from app.models import (AiRun, Classification, PlanFile, Project, Sheet, TakeoffItem, User, WallInstance,
                         WallPage)
+from app.roofing_models import RoofDocument, RoofDocumentPage, RoofPageClassification
 
 router = APIRouter(tags=["dashboard"])
 
@@ -35,8 +37,9 @@ def dashboard(db: Session = Depends(get_db), user: User = Depends(get_current_us
     since = today - timedelta(days=DAYS - 1)
     activity = {since + timedelta(days=i): {"sheets": 0, "marks": 0, "walls": 0} for i in range(DAYS)}
     rows: dict[str, dict] = {
-        p.id: {"id": p.id, "name": p.name, "sheets": 0, "floor_plans": 0, "verified": 0, "marks": 0, "walls": 0,
-               "length_ft": 0.0, "pdfs": 0, "failed_pdfs": 0, "processing": 0, "analysis_failed": 0, "to_review": 0}
+        p.id: {"id": p.id, "name": p.name, "trade": project_trade(p), "sheets": 0, "floor_plans": 0, "verified": 0,
+               "marks": 0, "walls": 0, "length_ft": 0.0, "pdfs": 0, "failed_pdfs": 0, "processing": 0,
+               "analysis_failed": 0, "to_review": 0}
         for p in projects
     }
 
@@ -97,6 +100,25 @@ def dashboard(db: Session = Depends(get_db), user: User = Depends(get_current_us
                     .filter(ranked.c.rank == 1, ranked.c.status == "failed").group_by(ranked.c.project_id))
         for project_id, count in failures:
             rows[project_id]["analysis_failed"] = count
+
+        # Roofing documents & pages (counted separately from Drywall sheets/walls)
+        for project_id, status in (db.query(RoofDocument.project_id, RoofDocument.status)
+                                   .filter(RoofDocument.project_id.in_(ids), RoofDocument.archived_at.is_(None))):
+            row = rows[project_id]
+            row["pdfs"] += 1
+            row["failed_pdfs"] += status == "failed"
+            row["processing"] += status in ("uploaded", "rendering", "rendered", "processing")
+
+        roof_pages = (db.query(RoofDocumentPage.project_id, RoofDocumentPage.created_at,
+                               RoofPageClassification.review_status)
+                      .outerjoin(RoofPageClassification, RoofPageClassification.page_id == RoofDocumentPage.id)
+                      .filter(RoofDocumentPage.project_id.in_(ids), RoofDocumentPage.archived_at.is_(None)))
+        for project_id, created, review_status in roof_pages:
+            row = rows[project_id]
+            row["sheets"] += 1
+            if review_status in ("unverified", "needs_review"):
+                row["to_review"] += 1
+            count_day(created, "sheets")
 
     attention = []
     for p in projects:

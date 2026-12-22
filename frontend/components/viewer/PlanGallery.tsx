@@ -4,13 +4,14 @@ import { useEffect, useRef, useState } from "react";
 import Icon from "@/components/layout/Icon";
 import { API_URL } from "@/lib/api";
 import { usePopup } from "@/lib/popup";
-import type { Sheet } from "@/lib/types";
+import type { Sheet, Trade } from "@/lib/types";
 import { addTab } from "./SheetTabs";
 
 const words = (type: string | null) => (type ? type.replace(/_/g, " ") : "");
 
 /** All the plans of the project, taking the place of the tool dock: small pictures with their number, name and scale. */
-export default function PlanGallery({ sheets, currentId, projectId, onClose }: {
+export default function PlanGallery({ trade = "drywall", sheets, currentId, projectId, onClose }: {
+  trade?: Trade;
   sheets: Sheet[]; currentId: string; projectId: string; onClose: () => void;
 }) {
   const box = usePopup<HTMLDivElement>(onClose);
@@ -37,7 +38,7 @@ export default function PlanGallery({ sheets, currentId, projectId, onClose }: {
       </label>
       <div className="gallery-grid">
         {shown.map((s, i) => (
-          <Thumb key={s.id} sheet={s} order={i} on={s.id === currentId} href={`/projects/${projectId}/sheets/${s.id}`}
+          <Thumb key={s.id} trade={trade} sheet={s} order={i} on={s.id === currentId} href={`/projects/${projectId}/sheets/${s.id}`}
             onOpen={() => addTab(projectId, { sheetId: s.id, label: `${s.number} ${s.title || ""}`.trim() })} />
         ))}
         {shown.length === 0 && <p className="xs muted" style={{ gridColumn: "1 / -1", margin: 0 }}>{sheets.length ? "No plan matches." : "This project has no plans yet."}</p>}
@@ -46,7 +47,7 @@ export default function PlanGallery({ sheets, currentId, projectId, onClose }: {
   );
 }
 
-function Thumb({ sheet, order, on, href, onOpen }: { sheet: Sheet; order: number; on: boolean; href: string; onOpen: () => void }) {
+function Thumb({ trade = "drywall", sheet, order, on, href, onOpen }: { trade?: Trade; sheet: Sheet; order: number; on: boolean; href: string; onOpen: () => void }) {
   const ref = useRef<HTMLAnchorElement>(null);
   // Bring the plan on screen into view by scrolling the list only (scrollIntoView would move the whole viewer too).
   useEffect(() => {
@@ -56,7 +57,7 @@ function Thumb({ sheet, order, on, href, onOpen }: { sheet: Sheet; order: number
   return (
     <a ref={ref} href={href} onClick={onOpen} className={on ? "on" : ""} aria-current={on ? "page" : undefined}
       title={`${sheet.number} ${sheet.title}`} style={{ animationDelay: `${Math.min(order, 24) * 35}ms` }}>
-      <img src={`${API_URL}/sheets/${sheet.id}/thumbnail`} alt="" loading="lazy" decoding="async" />
+      <img src={`${API_URL}${trade === "roofing" ? `/roofing/pages/${sheet.id}/thumbnail` : `/sheets/${sheet.id}/thumbnail`}`} alt="" loading="lazy" decoding="async" />
       <span className="lbl">{sheet.number}</span>
       <span className="gl-title">{sheet.title}</span>
       <span className="gl-meta">{[words(sheet.sheet_type), sheet.scale_text].filter(Boolean).join(" · ")}</span>

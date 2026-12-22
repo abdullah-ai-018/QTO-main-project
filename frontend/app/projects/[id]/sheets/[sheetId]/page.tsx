@@ -31,12 +31,49 @@ import MaterialsPopup from "@/components/viewer/MaterialsPopup";
 import WallBuildPopup, { type BuildSave } from "@/components/viewer/WallBuildPopup";
 import { api, API_URL, useApiImage } from "@/lib/api";
 import { formatQty, parseFeet, polylineLength, SCALE_PRESETS } from "@/lib/geometry";
+import {
+  applyToolOverrides,
+  getTradeStudioConfig,
+  roofConditionToClassification,
+  roofDetailToOverlays,
+  roofItemToTakeoffItem,
+  roofPageToSheet,
+  roofSummaryToSheetSummaries,
+} from "@/lib/trades";
 import { keysBelongToPopup } from "@/lib/keyboard";
 import { usePopup } from "@/lib/popup";
-import type { Classification, Kind, Point, Sheet, SheetMarkup, TakeoffItem, WallBuildReply, WallPart, WallReviewAction, WallRunReply, SheetSummary, WallTakeoff, WallWorkflow, WorkflowWall } from "@/lib/types";
+import type {
+  Classification,
+  Kind,
+  Point,
+  Project,
+  RoofAiStatus,
+  RoofAssembly,
+  RoofCalculationResult,
+  RoofCondition,
+  RoofDocumentPage,
+  RoofLevel,
+  RoofMarkingInterpret,
+  RoofPageCategory,
+  RoofPageDetail,
+  RoofReviewIssue,
+  RoofSheetSummary,
+  RoofTakeoffItem,
+  Sheet,
+  SheetMarkup,
+  TakeoffItem,
+  Trade,
+  WallBuildReply,
+  WallPart,
+  WallReviewAction,
+  WallRunReply,
+  SheetSummary,
+  WallTakeoff,
+  WallWorkflow,
+  WorkflowWall,
+} from "@/lib/types";
 import "@/components/viewer/viewer-night.css";
 import "@/components/viewer/viewer-studio.css";
-import "@/components/viewer/qto-workbench.css";
 
 const Viewer = dynamic(() => import("@/components/viewer/Viewer"), {
   ssr: false,
@@ -70,10 +107,28 @@ const FLOOR_NAME = "Floor";
 
 export default function SheetViewerPage() {
   const { id: projectId, sheetId } = useParams<{ id: string; sheetId: string }>();
-  return <SheetWorkspace key={sheetId} projectId={projectId} sheetId={sheetId} />;
+  const [trade, setTrade] = useState<Trade | null>(null);
+  useEffect(() => {
+    let live = true;
+    api<Project>(`/projects/${projectId}`)
+      .then((p) => { if (live) setTrade(p.trade || "drywall"); })
+      .catch(() => { if (live) setTrade("drywall"); });
+    return () => { live = false; };
+  }, [projectId]);
+  if (!trade) return <div className="canvas-wrap"><PlanLoading /></div>;
+  return <SheetWorkspace key={`${projectId}:${sheetId}:${trade}`} projectId={projectId} sheetId={sheetId} trade={trade} />;
 }
 
-function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: string }) {
+function SheetWorkspace({ projectId, sheetId, trade }: { projectId: string; sheetId: string; trade: Trade }) {
+  const isRoofing = trade === "roofing";
+  const studioCfg = getTradeStudioConfig(trade);
+  const [roofDetail, setRoofDetail] = useState<RoofPageDetail | null>(null);
+  const [roofLevels, setRoofLevels] = useState<RoofLevel[]>([]);
+  const [roofAssemblies, setRoofAssemblies] = useState<RoofAssembly[]>([]);
+  const [roofCalcs, setRoofCalcs] = useState<RoofCalculationResult[]>([]);
+  const [roofIssues, setRoofIssues] = useState<RoofReviewIssue[]>([]);
+  const [roofAiStatus, setRoofAiStatus] = useState<RoofAiStatus | null>(null);
+  const [roofSuggestion, setRoofSuggestion] = useState<RoofMarkingInterpret | null>(null);
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [sheets, setSheets] = useState<Sheet[]>([]);
   const [classes, setClasses] = useState<Classification[]>([]);
@@ -158,8 +213,6 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const [floors, setFloors] = useState<SheetSummary[] | null>(null);
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [folders, setFolders] = useState<Record<string, boolean>>({});
-  const [leftTab, setLeftTab] = useState<"pages" | "layers" | "elements">("layers");
-  const [rightTab, setRightTab] = useState<"ai" | "properties" | "insights">("ai");
   const [elementSearch, setElementSearch] = useState("");
   const [listOpen, setListOpen] = useState(false);
   const viewKey = `cl-view:${projectId}`;
@@ -223,22 +276,101 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     bump();
   };
   const byOrder = (xs: TakeoffItem[]) => [...xs].sort((a, b) => a.created_at.localeCompare(b.created_at));
+  const itemApi = isRoofing ? "/roofing/items" : "/items";
+  const markupApi = isRoofing ? "/roofing/markups" : "/markups";
   const removeItems = async (ids: string[]) => {
-    await Promise.all(ids.map((id) => api(`/items/${id}`, { method: "DELETE" })));
+    await Promise.all(ids.map((id) => api(`${itemApi}/${id}`, { method: "DELETE" })));
     setItems((xs) => xs.filter((x) => !ids.includes(x.id)));
     setSelectedId((sel) => (sel && ids.includes(sel) ? null : sel));
   };
   const restoreItems = async (ids: string[]) => {
+    if (isRoofing) {
+      const back = await Promise.all(ids.map((id) => api<RoofTakeoffItem>(`/roofing/items/${id}/restore`, { method: "POST" }).then(roofItemToTakeoffItem)));
+      setItems((xs) => byOrder([...xs.filter((x) => !ids.includes(x.id)), ...back]));
+      return;
+    }
     const back = await Promise.all(ids.map((id) => api<TakeoffItem>(`/items/${id}/restore`, { method: "POST" })));
     setItems((xs) => byOrder([...xs.filter((x) => !ids.includes(x.id)), ...back]));
   };
-  const patchItem = async (id: string, body: Partial<Snapshot> & { quantity_verified?: boolean }) => {
+  const refreshRoofingIntelligence = useCallback(async () => {
+    if (!isRoofing) return;
+    try {
+      const [levels, assemblies, calcs, issues, aiStatus] = await Promise.all([
+        api<RoofLevel[]>(`/roofing/projects/${projectId}/levels`),
+        api<RoofAssembly[]>(`/roofing/projects/${projectId}/assemblies`),
+        api<RoofCalculationResult[]>(`/roofing/pages/${sheetId}/calculations`),
+        api<RoofReviewIssue[]>(`/roofing/projects/${projectId}/issues?page_id=${sheetId}`),
+        api<RoofAiStatus>(`/roofing/projects/${projectId}/ai-status`),
+      ]);
+      setRoofLevels(levels);
+      setRoofAssemblies(assemblies);
+      setRoofCalcs(calcs);
+      setRoofIssues(issues);
+      setRoofAiStatus(aiStatus);
+    } catch {
+      /* secondary roofing context panels fail soft without blocking canvas */
+    }
+  }, [isRoofing, projectId, sheetId]);
+
+  const interpretRoofMarking = useCallback(async (
+    itemId: string,
+    kind: Kind,
+    toolName: string,
+    points: Point[],
+    conditionId?: string,
+  ) => {
+    if (!isRoofing) return;
+    try {
+      const suggestion = await api<RoofMarkingInterpret>(`/roofing/pages/${sheetId}/interpret-marking`, {
+        method: "POST",
+        body: { kind, tool: toolName, points, item_id: itemId, condition_id: conditionId },
+      });
+      setRoofSuggestion(suggestion);
+      void refreshRoofingIntelligence();
+    } catch {
+      /* interpretation suggestion is advisory; never block drawing */
+    }
+  }, [isRoofing, refreshRoofingIntelligence, sheetId]);
+
+  const patchItem = async (
+    id: string,
+    body: Partial<Snapshot> & {
+      quantity_verified?: boolean;
+      pitch?: string;
+      level_id?: string | null;
+      assembly_id?: string | null;
+      scope?: "new" | "demo";
+      edge_role?: string | null;
+      parapet_height_ft?: number | null;
+    },
+  ) => {
+    if (isRoofing) {
+      const updated = await api<RoofTakeoffItem>(`/roofing/items/${id}`, {
+        method: "PATCH",
+        body: {
+          ...(body.points !== undefined ? { points: body.points } : {}),
+          ...(body.holes !== undefined ? { holes: body.holes } : {}),
+          ...(body.classification_id !== undefined ? { condition_id: body.classification_id } : {}),
+          ...(body.pitch !== undefined ? { pitch: body.pitch } : {}),
+          ...(body.level_id !== undefined ? { level_id: body.level_id } : {}),
+          ...(body.assembly_id !== undefined ? { assembly_id: body.assembly_id } : {}),
+          ...(body.scope !== undefined ? { scope: body.scope } : {}),
+          ...(body.edge_role !== undefined ? { edge_role: body.edge_role } : {}),
+          ...(body.parapet_height_ft !== undefined ? { parapet_height_ft: body.parapet_height_ft } : {}),
+        },
+      });
+      const adapted = roofItemToTakeoffItem(updated);
+      setItems((xs) => xs.map((x) => (x.id === id ? adapted : x)));
+      void refreshRoofingIntelligence();
+      return adapted;
+    }
     const it = await api<TakeoffItem>(`/items/${id}`, { method: "PATCH", body });
     setItems((xs) => xs.map((x) => (x.id === id ? it : x)));
     return it;
   };
   /** A wall may have been double traced since it was drawn or pasted (also by a teammate): its second face goes with it. */
   const withSecondFaces = async (ids: string[]) => {
+    if (isRoofing) return ids;
     const all = await api<TakeoffItem[]>(`/sheets/${sheetId}/items`);
     const faces = all.filter((x) => ids.includes(x.evidence?.twin_of || "") && !ids.includes(x.id));
     return [...ids, ...faces.map((x) => x.id)];
@@ -363,7 +495,9 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     const dx = at ? at[0] - source.points[0][0] : 30 * step;
     const dy = at ? at[1] - source.points[0][1] : 30 * step;
     try {
-      const copy = await api<TakeoffItem>(`/items/${source.id}/duplicate`, { method: "POST", body: { dx, dy } });
+      const copy = isRoofing
+        ? roofItemToTakeoffItem(await api<RoofTakeoffItem>(`${itemApi}/${source.id}/duplicate`, { method: "POST", body: { dx, dy } }))
+        : await api<TakeoffItem>(`/items/${source.id}/duplicate`, { method: "POST", body: { dx, dy } });
       setItems((xs) => [...xs, copy]);
       setSelectedId(copy.id);
       if (!sourceId) setPasteStep(step);
@@ -390,6 +524,21 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   async function createFloor(points: Point[]) {
     if (!sheet) return;
     try {
+      if (isRoofing) {
+        let cond = classes.find((c) => c.kind === "area");
+        if (!cond) {
+          cond = roofConditionToClassification(await api<RoofCondition>(`/roofing/projects/${projectId}/conditions`, {
+            body: { name: "Roof Area", kind: "area", color: "#38bdf8" },
+          }));
+          setClasses((cs) => [...cs, cond!]);
+        }
+        const made = roofItemToTakeoffItem(await api<RoofTakeoffItem>(`/roofing/pages/${sheet.id}/items`, { body: { condition_id: cond.id, points } }));
+        setItems((xs) => [...xs, made]);
+        recordCreate("fill area", [made]);
+        setTool("select");
+        setSelectedId(made.id);
+        return;
+      }
       let floor = classes.find((c) => c.kind === "area" && c.name === FLOOR_NAME);
       if (!floor) {
         floor = await api<Classification>(`/projects/${projectId}/classifications`, {
@@ -412,6 +561,23 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   async function createSegment(points: Point[]) {
     if (!sheet) return;
     try {
+      if (isRoofing) {
+        let cond = (active && active.kind === "linear" ? active : null)
+          || classes.find((c) => c.kind === "linear" && /parapet|eave|perimeter|rake|edge/i.test(c.name))
+          || classes.find((c) => c.kind === "linear");
+        if (!cond) {
+          cond = roofConditionToClassification(await api<RoofCondition>(`/roofing/projects/${projectId}/conditions`, {
+            body: { name: "Roof Edge / Perimeter", kind: "linear", color: SEGMENT_COLOR },
+          }));
+          setClasses((cs) => [...cs, cond!]);
+        }
+        const created = await api<RoofTakeoffItem>(`/roofing/pages/${sheet.id}/items`, { body: { condition_id: cond.id, points } });
+        const made = roofItemToTakeoffItem(created);
+        setItems((xs) => [...xs, made]);
+        recordCreate("perimeter", [made]);
+        void interpretRoofMarking(created.id, "linear", "segment", points, cond.id);
+        return;
+      }
       let line = classes.find((c) => c.kind === "linear" && c.name === SEGMENT_NAME);
       if (!line) {
         line = await api<Classification>(`/projects/${projectId}/classifications`, {
@@ -431,9 +597,13 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   /** New Section: a new area condition with its own name, ready for the Area tool. */
   async function createSection(name: string) {
     try {
-      const made = await api<Classification>(`/projects/${projectId}/classifications`, {
-        body: { name, kind: "area", color: "#8b5cf6", layers: 0, include_framing: false },
-      });
+      const made = isRoofing
+        ? roofConditionToClassification(await api<RoofCondition>(`/roofing/projects/${projectId}/conditions`, {
+            body: { name, kind: "area", color: "#8b5cf6" },
+          }))
+        : await api<Classification>(`/projects/${projectId}/classifications`, {
+            body: { name, kind: "area", color: "#8b5cf6", layers: 0, include_framing: false },
+          });
       setClasses((cs) => [...cs, made]);
       setActiveId(made.id);
       setTool("area");
@@ -447,17 +617,17 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   // ---------- markups: pen lines, highlights, notes and pictures (kept on the server, with Undo) ----------
   const byTime = (xs: SheetMarkup[]) => [...xs].sort((a, b) => a.created_at.localeCompare(b.created_at));
   async function removeMarkups(ids: string[]) {
-    await Promise.all(ids.map((id) => api(`/markups/${id}`, { method: "DELETE" })));
+    await Promise.all(ids.map((id) => api(`${markupApi}/${id}`, { method: "DELETE" })));
     setMarkups((xs) => xs.filter((x) => !ids.includes(x.id)));
     setSelectedMarkupId((sel) => (sel && ids.includes(sel) ? null : sel));
   }
   async function restoreMarkups(ids: string[]) {
-    const back = await Promise.all(ids.map((id) => api<SheetMarkup>(`/markups/${id}/restore`, { method: "POST" })));
+    const back = await Promise.all(ids.map((id) => api<SheetMarkup>(`${markupApi}/${id}/restore`, { method: "POST" })));
     setMarkups((xs) => byTime([...xs.filter((x) => !ids.includes(x.id)), ...back]));
   }
   async function addMarkup(body: { kind: MarkupKind | "image"; points: Point[]; text?: string; data?: string }) {
     try {
-      const made = await api<SheetMarkup>(`/sheets/${sheetId}/markups`, { body: { ...body, color: markColor } });
+      const made = await api<SheetMarkup>(isRoofing ? `/roofing/pages/${sheetId}/markups` : `/sheets/${sheetId}/markups`, { body: { ...body, color: markColor } });
       setMarkups((xs) => [...xs, made]);
       record({ label: "markup", undo: () => removeMarkups([made.id]), redo: () => restoreMarkups([made.id]) });
     } catch (e) {
@@ -547,30 +717,36 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const [cleanView, setCleanView] = useState(false);
   const [cleanBox, setCleanBox] = useState<[number, number, number, number] | null>(null);
   useEffect(() => {
-    if (!cleanView || !sheet || gated) { setCleanBox(null); return; }
+    if (isRoofing || !cleanView || !sheet || gated) { setCleanBox(null); return; }
     let live = true;
     api<{ box: [number, number, number, number] }>(`/sheets/${sheet.id}/clean-box`)
       .then((r) => { if (live) { setCleanBox(r.box); setFitSignal((n) => n + 1); } })
       .catch(() => { if (live) setCleanBox(null); });
     return () => { live = false; };
-  }, [cleanView, sheet?.id, gated]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isRoofing, cleanView, sheet?.id, gated]); // eslint-disable-line react-hooks/exhaustive-deps
   // Make the clean picture quietly a moment after the plan opens (kept on the server), so the button answers at once.
   useEffect(() => {
-    if (!sheet || gated) return;
+    if (isRoofing || !sheet || gated) return;
     const t = setTimeout(() => { api(`/sheets/${sheet.id}/clean-box`).catch(() => {}); }, 2500);
     return () => clearTimeout(t);
-  }, [sheet?.id, gated]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isRoofing, sheet?.id, gated]); // eslint-disable-line react-hooks/exhaustive-deps
   // A small popup with a turning circle shows from the click until the new picture is on screen.
   const [cleanBusy, setCleanBusy] = useState<string | null>(null);
-  const imageUrl = useApiImage(sheet && !gated ? `/sheets/${sheet.id}/image${cleanView ? "?clean=true&v=2" : ""}` : null, () => setImageFailed(true));
+  const imageUrl = useApiImage(
+    sheet && !gated
+      ? (isRoofing ? `/roofing/pages/${sheet.id}/image` : `/sheets/${sheet.id}/image${cleanView ? "?clean=true&v=2" : ""}`)
+      : null,
+    () => setImageFailed(true)
+  );
   const fetchWorkflow = useCallback(async () => {
+    if (isRoofing) return;
     setWorkflowLoadError("");
     try {
       setWorkflow(await api<WallWorkflow>(workflowPath));
     } catch (reason) {
       setWorkflowLoadError((reason as Error).message);
     }
-  }, [workflowPath]);
+  }, [isRoofing, workflowPath]);
 
   useEffect(() => { void fetchWorkflow(); }, [fetchWorkflow]);
 
@@ -636,10 +812,15 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     if (document.hidden || syncing.current || historyBusy.current || Date.now() - lastLocal.current < 5000) return;
     syncing.current = true;
     try {
-      const [fresh, cs] = await Promise.all([
-        api<TakeoffItem[]>(`/sheets/${sheetId}/items`),
-        api<Classification[]>(`/projects/${projectId}/classifications`),
-      ]);
+      const [fresh, cs] = isRoofing
+        ? await Promise.all([
+            api<RoofTakeoffItem[]>(`/roofing/pages/${sheetId}/items`).then((xs) => xs.map(roofItemToTakeoffItem)),
+            api<RoofCondition[]>(`/roofing/projects/${projectId}/conditions`).then((xs) => xs.map(roofConditionToClassification)),
+          ])
+        : await Promise.all([
+            api<TakeoffItem[]>(`/sheets/${sheetId}/items`),
+            api<Classification[]>(`/projects/${projectId}/classifications`),
+          ]);
       const key = JSON.stringify(fresh.map((x) => [x.id, x.points, x.classification_id, x.evidence]));
       if (key === itemsKey.current) return;
       const first = itemsKey.current === "";
@@ -673,6 +854,25 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
 
   useEffect(() => {
     let current = true;
+    if (isRoofing) {
+      Promise.all([
+        api<RoofPageDetail>(`/roofing/pages/${sheetId}`),
+        api<RoofDocumentPage[]>(`/roofing/projects/${projectId}/pages`),
+        api<RoofCondition[]>(`/roofing/projects/${projectId}/conditions`),
+        api<RoofTakeoffItem[]>(`/roofing/pages/${sheetId}/items`),
+      ])
+        .then(([detail, allPages, conds, rItems]) => {
+          if (!current) return;
+          setRoofDetail(detail);
+          setSheet(roofPageToSheet(detail.page));
+          setSheets(allPages.map(roofPageToSheet));
+          setClasses(conds.map(roofConditionToClassification));
+          setItems(rItems.map(roofItemToTakeoffItem));
+          void refreshRoofingIntelligence();
+        })
+        .catch((e) => { if (current) { setError(e.message); setSheetFailed(true); } });
+      return () => { current = false; };
+    }
     Promise.all([
       api<Sheet>(`/sheets/${sheetId}`),
       api<Sheet[]>(`/projects/${projectId}/sheets`),
@@ -691,14 +891,16 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       })
       .catch((e) => { if (current) { setError(e.message); setSheetFailed(true); } });
     return () => { current = false; };
-  }, [projectId, sheetId]);
+  }, [isRoofing, projectId, sheetId]);
 
   useEffect(() => setMarker(null), [selectedId]);
 
   // The markups of this plan.
   useEffect(() => {
-    api<SheetMarkup[]>(`/sheets/${sheetId}/markups`).then((xs) => setMarkups(xs)).catch(() => { /* shown empty; Undo still works */ });
-  }, [sheetId]);
+    api<SheetMarkup[]>(isRoofing ? `/roofing/pages/${sheetId}/markups` : `/sheets/${sheetId}/markups`)
+      .then((xs) => setMarkups(xs))
+      .catch(() => { /* shown empty; Undo still works */ });
+  }, [isRoofing, sheetId]);
 
   async function runWallAction(path: string, body?: { action: WallReviewAction; tag?: string }) {
     setBusy(true);
@@ -773,12 +975,13 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   }); // eslint-disable-line react-hooks/exhaustive-deps
 
   const fetchTakeoff = useCallback(async () => {
+    if (isRoofing) return;
     try {
       setTakeoff(await api<WallTakeoff>(`/sheets/${sheetId}/wall-takeoff`));
     } catch {
       /* the running totals are extra: the sheet still works without them */
     }
-  }, [sheetId]);
+  }, [isRoofing, sheetId]);
 
   // The totals follow every change: a wall traced, removed or undone, a new height, a new scale.
   useEffect(() => {
@@ -787,11 +990,16 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
 
   const fetchFloors = useCallback(async () => {
     try {
-      setFloors((await api<{ sheets: SheetSummary[] }>(`/projects/${projectId}/summary/by-sheet`)).sheets);
+      if (isRoofing) {
+        const list = await api<RoofSheetSummary[]>(`/roofing/projects/${projectId}/summary/by-sheet`);
+        setFloors(roofSummaryToSheetSummaries(list));
+      } else {
+        setFloors((await api<{ sheets: SheetSummary[] }>(`/projects/${projectId}/summary/by-sheet`)).sheets);
+      }
     } catch {
       setFloors((f) => f || []); // the tree still lists the plans
     }
-  }, [projectId]);
+  }, [isRoofing, projectId]);
   // After a change settles (an edit is on screen before the server has it).
   useEffect(() => {
     if (!loaded) return;
@@ -800,7 +1008,9 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   }, [loaded, fetchFloors, items, classes, sheet?.pixels_per_foot]);
 
   async function putColor(id: string, color: string) {
-    const made = await api<Classification>(`/classifications/${id}`, { method: "PATCH", body: { color } });
+    const made = isRoofing
+      ? roofConditionToClassification(await api<RoofCondition>(`/roofing/conditions/${id}`, { method: "PATCH", body: { color } }))
+      : await api<Classification>(`/classifications/${id}`, { method: "PATCH", body: { color } });
     setClasses((cs) => cs.map((c) => (c.id === id ? made : c)));
     void fetchTakeoff();
   }
@@ -964,6 +1174,28 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       return;
     }
     if (!sheet) return;
+    if (isRoofing) {
+      const kind = drawKind(tool);
+      const cond = (active && (!kind || active.kind === kind) ? active : null)
+        || classes.find((c) => !kind || c.kind === kind)
+        || classes[0];
+      if (!cond) {
+        setError("Create or select a Roofing condition first.");
+        return;
+      }
+      try {
+        const created = await api<RoofTakeoffItem>(`/roofing/pages/${sheet.id}/items`, {
+          body: { condition_id: cond.id, points },
+        });
+        const adapted = roofItemToTakeoffItem(created);
+        setItems((xs) => [...xs, adapted]);
+        recordCreate("draw", [adapted]);
+        void interpretRoofMarking(created.id, (kind || cond.kind) as Kind, tool, points, cond.id);
+      } catch (e) {
+        setError((e as Error).message);
+      }
+      return;
+    }
     if (tool === "linear") {
       // A traced wall is always a legend wall type: the estimator names it (and its colour) right after tracing.
       if (!sheet.scale_verified || !sheet.pixels_per_foot) {
@@ -994,18 +1226,31 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     setItems((xs) => xs.filter((x) => x.id !== id));
     setSelectedId(null);
     try {
-      await api(`/items/${id}`, { method: "DELETE" });
+      await api(`${itemApi}/${id}`, { method: "DELETE" });
       record({ label: "delete", undo: () => restoreItems([id]), redo: () => removeItems([id]) });
     } catch (e) {
       setError((e as Error).message);
-      setItems(await api<TakeoffItem[]>(`/sheets/${sheetId}/items`));
+      const list = isRoofing
+        ? (await api<RoofTakeoffItem[]>(`/roofing/pages/${sheetId}/items`)).map(roofItemToTakeoffItem)
+        : await api<TakeoffItem[]>(`/sheets/${sheetId}/items`);
+      setItems(list);
     }
   }
 
-  async function updateScale(values: Partial<Pick<Sheet, "pixels_per_foot" | "scale_text" | "scale_source">> = {}) {
+  async function updateScale(values: Partial<Pick<Sheet, "pixels_per_foot" | "scale_text" | "scale_source">> & { default_pitch?: string } = {}) {
     setBusy(true);
     setError("");
     try {
+      if (isRoofing) {
+        const updatedPage = await api<RoofDocumentPage>(`/roofing/pages/${sheetId}`, {
+          method: "PATCH",
+          body: { ...values, scale_verified: true },
+        });
+        setSheet(roofPageToSheet(updatedPage));
+        setItems((await api<RoofTakeoffItem[]>(`/roofing/pages/${sheetId}/items`)).map(roofItemToTakeoffItem));
+        setRoofDetail(await api<RoofPageDetail>(`/roofing/pages/${sheetId}`));
+        return true;
+      }
       const s = await api<Sheet>(`/sheets/${sheetId}`, {
         method: "PATCH",
         body: { ...values, scale_verified: true },
@@ -1017,6 +1262,21 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     } catch (reason) {
       setError((reason as Error).message);
       return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runRoofDetect() {
+    setBusy(true);
+    setError("");
+    try {
+      const det = await api<{ status: string; source: string; detections_count: number }>(`/roofing/pages/${sheetId}/detect`, { method: "POST" });
+      setRoofDetail(await api<RoofPageDetail>(`/roofing/pages/${sheetId}`));
+      await refreshRoofingIntelligence();
+      say(`Roofing detection (${det.source}): ${det.detections_count} entities found.`);
+    } catch (e) {
+      setError((e as Error).message);
     } finally {
       setBusy(false);
     }
@@ -1069,9 +1329,9 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const shownRow = showFor && selectedId === showFor && !showBuild
     ? takeoff?.rows.find((r) => r.runs.some((run) => run.id === showFor || run.twin_id === showFor)) : undefined;
   const shownRun = shownRow?.runs.find((run) => run.id === showFor || run.twin_id === showFor);
-  // Tag marks are shown once the scale is verified and the estimator has entered this floor's wall height.
-  const canShowWalls = !!(workflow?.scale_verified && workflow.red_ready);
+  const canShowWalls = isRoofing ? !!roofDetail : !!(workflow?.scale_verified && workflow.red_ready);
   const overlays = useMemo<WallOverlay[]>(() => {
+    if (isRoofing) return roofDetailToOverlays(roofDetail, showMarks);
     if (!workflow) return [];
     const colors = new Map(workflow.wall_types.map((type) => [type.tag, type.color]));
     return workflow.walls.map((wall) => ({
@@ -1086,12 +1346,12 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       flagged: needsWallReview(wall),
       removed: wall.review_status === "removed",
     }));
-  }, [workflow]);
+  }, [isRoofing, roofDetail, showMarks, workflow]);
 
   // Draw more of a wall type or area, from the tree or the assemblies list.
   const drawMore = (c: Classification) => {
     showTypes([c.id], true);
-    if (c.kind !== "linear") chooseClass(c);
+    if (isRoofing || c.kind !== "linear") chooseClass(c);
     else if (c.name === SEGMENT_NAME) chooseTool("segment");
     else { pickedTag.current = c.tag || null; chooseTool("linear"); }
   };
@@ -1150,9 +1410,9 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   const straightAction: RibbonAction = { id: "straight", label: "Straight", key: "O", icon: "ortho", on: ortho, run: () => setOrtho((v) => !v),
     hint: "Every new line is drawn straight (horizontal or vertical)" };
   const reportActions: RibbonAction[] = [
-    { id: "r-excel", label: "Takeoff Excel", icon: "excel", run: () => void download(`/projects/${projectId}/export.xlsx`, "takeoff.xlsx"), hint: "Download the takeoff as an Excel file" },
-    { id: "r-csv", label: "Takeoff CSV", icon: "list", run: () => void download(`/projects/${projectId}/export.csv`, "takeoff.csv"), hint: "One row per wall type, for estimating software" },
-    { id: "r-pdf", label: "Plans PDF", icon: "pdf", run: () => void download(`/projects/${projectId}/export.pdf`, "annotated-plans.pdf"), hint: "Download the plans with their marks as a PDF" },
+    { id: "r-excel", label: "Takeoff Excel", icon: "excel", run: () => void download(isRoofing ? `/roofing/projects/${projectId}/export.xlsx` : `/projects/${projectId}/export.xlsx`, isRoofing ? "roofing-takeoff.xlsx" : "takeoff.xlsx"), hint: "Download the takeoff as an Excel file" },
+    { id: "r-csv", label: "Takeoff CSV", icon: "list", run: () => void download(isRoofing ? `/roofing/projects/${projectId}/export.csv` : `/projects/${projectId}/export.csv`, isRoofing ? "roofing-takeoff.csv" : "takeoff.csv"), hint: "Download as CSV for estimating software" },
+    ...(!isRoofing ? [{ id: "r-pdf", label: "Plans PDF", icon: "pdf" as const, run: () => void download(`/projects/${projectId}/export.pdf`, "annotated-plans.pdf"), hint: "Download the plans with their marks as a PDF" }] : []),
     { id: "print", label: "Print", icon: "print", run: () => window.print(), hint: "Print this plan (your browser's print dialog)" },
     { id: "email", label: "Email job", icon: "mail", run: emailJob, hint: "Open an email with the counted quantities. Nothing is sent or attached." },
   ];
@@ -1185,8 +1445,8 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         { id: "gallery", label: "All plans", icon: "sheets", on: galleryOpen, run: () => setGalleryOpen(true), hint: "See all the plans of this project and open one" },
         { id: "close-plan", label: "Close plan", icon: "close", run: () => closeTab(sheetId), hint: "Close this plan's tab" },
         { id: "m-verify", label: "Verify scale", icon: "check", disabled: locked || !sheet?.pixels_per_foot, run: () => updateScale(), hint: "Confirm the scale for this floor" },
-        { id: "m-rescan", label: "Find wall tags again", icon: "search", disabled: locked || !sheet?.scale_verified,
-          run: () => void runWallAction(`${workflowPath}/rescan`), hint: "Search this plan for its printed wall tags again" },
+        { id: "m-rescan", label: isRoofing ? "Detect roofing elements (Jev)" : "Find wall tags again", icon: "search", disabled: isRoofing ? locked : (locked || !sheet?.scale_verified),
+          run: () => (isRoofing ? void runRoofDetect() : void runWallAction(`${workflowPath}/rescan`)), hint: isRoofing ? "Detect roof planes, drains, slopes, and assemblies with Jev" : "Search this plan for its printed wall tags again" },
         { id: "m-compare", label: "Compare revisions", icon: "sheets", run: () => router.push(`/projects/${projectId}/compare`), hint: "See what changed between two revisions of a plan" },
         { id: "overlay", label: "Overlay", icon: "layers", on: overlayId !== null, run: () => setOverlayOpen(true), hint: "Draw another plan under this one. Only shown here; nothing is changed." },
       ] },
@@ -1197,7 +1457,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         toolAction("v-zoom-tool", "Zoom tool", "Z", "zoom", "zoom", "Click to zoom in, Alt+click to zoom out"),
         toolAction("pan", "Hand", "H", "pan", "pan", "Drag to move around the sheet"),
         { id: "v-panel", label: "Takeoff panel", key: "P", icon: "panel", on: showSide, run: () => setShowSide((v) => !v), hint: "Show or hide the right panel" },
-        { id: "v-marks", label: "Wall marks", icon: "eye", on: showMarks, run: () => setShowMarks((v) => !v), hint: "Show or hide the wall marks" },
+        { id: "v-marks", label: isRoofing ? "Roof detections" : "Wall marks", icon: "eye", on: showMarks, run: () => setShowMarks((v) => !v), hint: isRoofing ? "Show or hide detected roofing overlays" : "Show or hide the wall marks" },
       ] },
       { name: "Markup", actions: [
         { id: "mark-color", label: `Colour: ${MARK_COLORS[markIdx].name}`, icon: "paint", run: () => setMarkIdx((i) => (i + 1) % MARK_COLORS.length), hint: "Markup colour: click to change it to the next colour" },
@@ -1207,25 +1467,25 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         { id: "image", label: "Image", icon: "picture", run: () => imageInput.current?.click(), hint: "Put a picture from this computer on the plan (up to 2 MB)" },
       ] },
     ] },
-    { name: "Assemblies", groups: [
+    { name: isRoofing ? "Roofing" : "Assemblies", groups: [
       { name: "Takeoff", actions: [
-        toolAction("linear", "Wall", "L", "wall", "linear", "Trace a wall corner to corner; double-click to finish. The wall type is asked for next."),
-        toolAction("rectangle", "Rectangle", "R", "rect", "rect", "Two opposite corners measure a rectangular area"),
-        toolAction("area", "Area", "A", "area", "area", "Click the corners of an area; double-click to close"),
-        toolAction("single-click", "Fill floor", "F", "fill", "fill", "Click inside a closed room to measure its floor"),
-        toolAction("count", "Count", "C", "count", "count", "Click each item to count it"),
-        { id: "rooms", label: "Find rooms", icon: "search", disabled: locked || finding, run: () => void findRooms(), hint: "Find the closed rooms of this plan and add them as floor areas" },
-        { id: "new-section", label: "New section", icon: "plus", run: () => setAsk({ kind: "section" }), hint: "Start a new area condition with its own name" },
+        toolAction("linear", isRoofing ? "Ridge / Valley" : "Wall", "L", "wall", "linear", isRoofing ? "Trace a ridge, hip, valley, or flashing line; double-click to finish." : "Trace a wall corner to corner; double-click to finish. The wall type is asked for next."),
+        toolAction("rectangle", isRoofing ? "Roof Plane" : "Rectangle", "R", "rect", "rect", isRoofing ? "Two opposite corners measure a rectangular roof area" : "Two opposite corners measure a rectangular area"),
+        toolAction("area", isRoofing ? "Roof Polygon" : "Area", "A", "area", "area", isRoofing ? "Click roof field corners; double-click to close and compute Squares" : "Click the corners of an area; double-click to close"),
+        toolAction("single-click", isRoofing ? "One-Click Roof" : "Fill floor", "F", "fill", "fill", isRoofing ? "Click inside a closed roof boundary to measure roof area" : "Click inside a closed room to measure its floor"),
+        toolAction("count", isRoofing ? "Penetration" : "Count", "C", "count", "count", isRoofing ? "Click each drain, skylight, or penetration to count it" : "Click each item to count it"),
+        ...(!isRoofing ? [{ id: "rooms", label: "Find rooms", icon: "search" as const, disabled: locked || finding, run: () => void findRooms(), hint: "Find the closed rooms of this plan and add them as floor areas" }] : []),
+        { id: "new-section", label: isRoofing ? "New roof condition" : "New section", icon: "plus", run: () => setAsk({ kind: "section" }), hint: isRoofing ? "Start a new roofing area condition" : "Start a new area condition with its own name" },
       ] },
-      { name: "Walls", actions: [
+      ...(!isRoofing ? [{ name: "Walls", actions: [
         doubleAction,
-        { id: "e-materials", label: "Materials", icon: "layers", disabled: !selectedWall,
+        { id: "e-materials", label: "Materials", icon: "layers" as const, disabled: !selectedWall,
           run: () => { if (selectedId) { setTool("select"); setShowFor(selectedId); setBuildFor(null); } }, hint: "Show what the selected wall is counted with" },
-        { id: "e-change", label: "Change materials", icon: "calc", disabled: !selectedWall,
+        { id: "e-change", label: "Change materials", icon: "calc" as const, disabled: !selectedWall,
           run: () => { if (selectedId) { setShowFor(null); setBuildFor(selectedId); } }, hint: "Change what goes on each side of the selected wall" },
-        { id: "e-height", label: "Split into heights", icon: "resize", disabled: !selectedWall,
+        { id: "e-height", label: "Split into heights", icon: "resize" as const, disabled: !selectedWall,
           run: () => { if (selectedId) { setTool("select"); setHeightsFor(selectedId); setShowFor(null); setBuildFor(null); } }, hint: "Give parts of the selected wall their own heights" },
-      ] },
+      ] }] : []),
       { name: "Edit", actions: [
         { id: "undo", label: "Undo", key: "Ctrl+Z", icon: "undo", disabled: !undoStack.current.length, run: () => step("undo"), hint: "Undo the last change" },
         { id: "redo", label: "Redo", key: "Ctrl+Shift+Z", icon: "redo", disabled: !redoStack.current.length, run: () => step("redo"), hint: "Redo the change you undid" },
@@ -1244,18 +1504,20 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       ] },
     ], extra: (
       <div className="mb-asm">
-        <span className="mb-name">Wall assemblies · {wallTypes.length}</span>
-        {wallTypes.length === 0 && <p>No wall types yet. They are read from the legend, or added when you trace a wall.</p>}
+        <span className="mb-name">{isRoofing ? "Roofing conditions" : "Wall assemblies"} · {wallTypes.length}</span>
+        {wallTypes.length === 0 && <p>{isRoofing ? "No linear roofing conditions yet." : "No wall types yet. They are read from the legend, or added when you trace a wall."}</p>}
         <ul>
           {wallTypes.map((c) => (
             <li key={c.id}>
-              <button type="button" onClick={() => drawMore(c)} title={`Trace a ${c.tag || c.name} wall`}>
-                <i style={{ background: c.color }} /><b>{c.tag || c.name}</b><span>{buildText(c)}</span>
+              <button type="button" onClick={() => drawMore(c)} title={`Trace ${c.tag || c.name}`}>
+                <i style={{ background: c.color }} /><b>{c.tag || c.name}</b><span>{isRoofing ? (c.notes || "Roofing linear condition") : buildText(c)}</span>
               </button>
             </li>
           ))}
         </ul>
-        <button type="button" className="mb-link" onClick={() => router.push(`/projects/${projectId}?tab=conditions`)}>Edit wall types and conditions</button>
+        <button type="button" className="mb-link" onClick={() => router.push(`/projects/${projectId}?tab=conditions`)}>
+          {isRoofing ? "Edit roofing conditions" : "Edit wall types and conditions"}
+        </button>
       </div>
     ) },
     { name: "Takeoff", current: true, hint: "You are on the takeoff (this plan)", run: () => undefined },
@@ -1272,10 +1534,10 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
     router.push(`/projects/${projectId}/sheets/${id}`);
   };
   const overlaySheet = sheets.find((s) => s.id === overlayId && s.id !== sheetId) || null;
-  const overlayUrl = useApiImage(overlaySheet ? `/sheets/${overlaySheet.id}/image` : null);
+  const overlayUrl = useApiImage(overlaySheet ? (isRoofing ? `/roofing/pages/${overlaySheet.id}/image` : `/sheets/${overlaySheet.id}/image`) : null);
 
   /** The floor-plan tree of the right panel. "floors": the plans with their traced walls, materials and floor total. "legend": the wall types still to trace. */
-  const renderTree = (part: "floors" | "legend") => sheet ? (
+  const renderTree = (part: "floors" | "legend") => sheet && !isRoofing ? (
     <SplitHeightsContext.Provider value={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildFor(null); setHeightsFor(id); }}>
       <TakeoffTree part={part} sheets={sheets} floors={floors} classes={classes} currentId={sheetId} takeoff={takeoff} items={items}
                   scaleVerified={sheet!.scale_verified && !!sheet!.pixels_per_foot} hidden={hidden} onShow={showTypes}
@@ -1310,7 +1572,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
           <span>{cleanBusy}</span>
         </div>
       )}
-      <ProcessingPopup projectId={projectId} modal onDone={setPlanReady}>
+      <ProcessingPopup projectId={projectId} trade={trade} modal onDone={setPlanReady}>
         <ViewerHeader projectId={projectId} tabs={menus} onSearch={findPlan} onHelp={() => setHelpOpen(true)} />
       </ProcessingPopup>
 
@@ -1327,12 +1589,13 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
         }}
         exports={reportActions.filter((a) => a.id.startsWith("r-"))} />
 
-      <ToolsBar tool={tool} onChoose={chooseTool} locked={locked}
+      <ToolsBar trade={trade} tool={tool} onChoose={chooseTool} locked={locked}
         ortho={ortho} onOrtho={() => setOrtho((v) => !v)}
         snapPoints={snapPoints} onSnapPoints={() => setSnapPoints((v) => !v)}
         grid={showGrid} onGrid={() => setShowGrid((v) => !v)}
         snapGrid={snapGrid} onSnapGrid={() => setSnapGrid((v) => !v)}
-        onAutoCount={() => void runWallAction(`${workflowPath}/rescan`)} autoCountDisabled={locked || !sheet?.scale_verified}
+        onAutoCount={() => (isRoofing ? void runRoofDetect() : void runWallAction(`${workflowPath}/rescan`))}
+        autoCountDisabled={isRoofing ? locked : (locked || !sheet?.scale_verified)}
         scaleText={sheet?.pixels_per_foot ? sheet.scale_text || "Custom" : "Not set"} presetValue={presetValue}
         onPreset={(label) => {
           const p = SCALE_PRESETS.find((x) => x.label === label);
@@ -1394,7 +1657,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             onPick={setOverlayId} onOpacity={setOverlayOpacity} onClose={() => setOverlayOpen(false)} />
         )}
         <div className="stage">
-        <LeftPanel open={leftOpen} onOpen={setLeftOpen} tab={leftTab} onTab={setLeftTab}
+        <LeftPanel trade={trade} open={leftOpen} onOpen={setLeftOpen} tab={leftTab} onTab={setLeftTab}
           sheets={sheets} currentId={sheetId} onOpenPlan={openPlan} classes={classes} items={items}
           hidden={hidden} onShow={showTypes} locks={locks}
           onLock={(id, lock) => setLocks((l) => { const n = new Set(l); if (lock) n.add(id); else n.delete(id); return n; })}
@@ -1402,7 +1665,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
           onSelectItem={(id) => { setTool("select"); setSelectedId(id); setSelectedMarkupId(null); setSelectedWallId(null); setRightTab("walls"); setShowSide(true); }}
           onHome={() => router.push("/home")} onGallery={() => setGalleryOpen(true)} seed={leftSeed} />
         {galleryOpen && (
-          <PlanGallery sheets={sheets} currentId={sheetId} projectId={projectId} onClose={() => setGalleryOpen(false)} />
+          <PlanGallery trade={trade} sheets={sheets} currentId={sheetId} projectId={projectId} onClose={() => setGalleryOpen(false)} />
         )}
         {sheet && planReady ? (
           <Viewer
@@ -1627,69 +1890,11 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
           </div>
         )}
 
-        <nav className="qto-app-rail" aria-label="Project navigation">
-          <button type="button" onClick={() => router.push(`/projects/${projectId}`)} title="Project overview" aria-label="Project overview"><Icon name="back" size={17} /></button>
-          <button type="button" className={leftTab === "pages" ? "on" : ""} onClick={() => setLeftTab("pages")} title="Pages" aria-label="Pages"><Icon name="sheets" size={17} /></button>
-          <button type="button" className={leftTab === "layers" ? "on" : ""} onClick={() => setLeftTab("layers")} title="Layers" aria-label="Layers"><Icon name="layers" size={17} /></button>
-          <button type="button" className={leftTab === "elements" ? "on" : ""} onClick={() => setLeftTab("elements")} title="Elements" aria-label="Elements"><Icon name="list" size={17} /></button>
-          <button type="button" onClick={() => setListOpen(true)} title="Quantity grid" aria-label="Quantity grid"><Icon name="calc" size={17} /></button>
-        </nav>
-
-        <aside className="workspace-left" aria-label="Plan pages and layers">
-          <div className="workspace-left-heading"><b>{leftTab === "pages" ? "Pages" : leftTab === "layers" ? "Layers" : "Elements"}</b>
-            <span>{leftTab === "pages" ? `${sheets.length} sheets` : leftTab === "layers" ? `${classes.length} types` : `${items.length} items`}</span>
-          </div>
-          <div className="workspace-panel-tabs" role="tablist" aria-label="Project browser">
-            {([ ["pages", "Pages"], ["layers", "Layers"], ["elements", "Elements"] ] as const).map(([id, label]) => (
-              <button type="button" role="tab" aria-selected={leftTab === id} className={leftTab === id ? "on" : ""} key={id} onClick={() => setLeftTab(id)}>{label}</button>
-            ))}
-          </div>
-          <div className="workspace-left-body">
-            {leftTab === "pages" && <div className="workspace-pages" role="list" aria-label="Plan pages">
-              {sheets.map((page, pageIndex) => {
-                const pageRows = floors?.find((floor) => floor.sheet_id === page.id)?.rows || [];
-                const count = pageRows.reduce((sum, row) => sum + row.item_count, 0);
-                return <button type="button" role="listitem" key={page.id} className={`workspace-page-row ${page.id === sheetId ? "on" : ""}`} onClick={() => openPlan(page.id)}>
-                  <span className="workspace-page-icon"><Icon name="page" size={16} /></span>
-                  <span className="workspace-page-copy"><b>{page.number || `Page ${pageIndex + 1}`}</b><small>{page.title || page.sheet_type || "Plan sheet"}</small></span>
-                  <em>{count}</em>
-                </button>;
-              })}
-              <button type="button" className="workspace-add-page" onClick={() => setGalleryOpen(true)}><Icon name="plus" size={14} /> Browse all pages</button>
-            </div>}
-            {leftTab === "layers" && <SplitHeightsContext.Provider value={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildFor(null); setBuildClosed(id); setHeightsFor(id); }}>
-            <TakeoffTree sheets={sheets} floors={floors} classes={classes} currentId={sheetId} takeoff={takeoff} items={items}
-              scaleVerified={sheet?.scale_verified && !!sheet.pixels_per_foot || false} hidden={hidden} onShow={showTypes}
-              onColor={(id, color) => void setTypeColor(id, color)} onDraw={drawMore} onTraceTag={traceTag}
-              onRescan={() => void runWallAction(`${workflowPath}/rescan`)} rescanning={busy || processing} onOpenPlan={openPlan}
-              open={folders} onToggle={(key, value) => setFolders((f) => ({ ...f, [key]: value }))}
-              selectedId={selectedId} onRemoveRun={(id) => void deleteItem(id)}
-              onSelectRun={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildClosed(null); setQuietId(null); }}
-              onShowMaterials={(id) => { setTool("select"); setSelectedId(id); setBuildFor(null); setBuildClosed(id); setShowFor(id); }} />
-            </SplitHeightsContext.Provider>}
-            {leftTab === "elements" && <div className="workspace-elements">
-              <label className="element-search"><Icon name="search" size={14} /><input value={elementSearch} onChange={(e) => setElementSearch(e.target.value)} placeholder="Filter takeoffs" aria-label="Filter takeoffs" /></label>
-              {items.filter((item) => {
-                const condition = classes.find((c) => c.id === item.classification_id);
-                return `${condition?.tag || ""} ${condition?.name || ""} ${item.kind}`.toLowerCase().includes(elementSearch.toLowerCase());
-              }).map((item, itemIndex) => {
-                const condition = classes.find((c) => c.id === item.classification_id);
-                return <button key={item.id} type="button" className={`workspace-element-row ${selectedId === item.id ? "on" : ""}`} onClick={() => { setSelectedId(item.id); setTool("select"); setRightTab("properties"); }}>
-                  <i style={{ background: condition?.color || "#64748b" }} />
-                  <span><b>{condition?.tag || condition?.name || `${item.kind} takeoff`}</b><small>{formatQty(item.kind, item.quantity)}</small></span>
-                  <em>{itemIndex + 1}</em>
-                </button>;
-              })}
-              {!items.length && <p className="workspace-empty">Draw an item on the sheet to see it here.</p>}
-            </div>}
-          </div>
-        </aside>
-
         <button type="button" className={`side-arrow ${showSide ? "open" : ""}`} onClick={() => setShowSide((v) => !v)} aria-expanded={showSide}
           title={showSide ? "Close the takeoff panel (P)" : "Open the takeoff panel (P)"} aria-label={showSide ? "Close the takeoff panel" : "Open the takeoff panel"}><i aria-hidden="true" /></button>
-        <RightPanel open={showSide} tab={rightTab} onTab={setRightTab} sheet={sheet} workflow={workflow} locked={locked}
+        <RightPanel trade={trade} open={showSide} tab={rightTab} onTab={setRightTab} sheet={sheet} workflow={workflow} locked={locked}
           items={items} classes={classes} hidden={hidden} onShow={showTypes} selectedId={selectedId}
-          onRescan={() => void runWallAction(`${workflowPath}/rescan`)} onFindRooms={() => void findRooms()}
+          onRescan={() => (isRoofing ? void runRoofDetect() : void runWallAction(`${workflowPath}/rescan`))} onFindRooms={() => void findRooms()}
           onVerifyScale={() => updateScale()}
           onPresetScale={(label) => {
             const p = SCALE_PRESETS.find((x) => x.label === label);
@@ -1699,7 +1904,87 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
           onMaterials={(id) => { setTool("select"); setSelectedId(id); setBuildFor(null); setShowFor(id); }}
           onHeights={(id) => { setTool("select"); setSelectedId(id); setShowFor(null); setBuildFor(null); setHeightsFor(id); }}
           onDouble={(id) => void doubleTrace(id)} onDelete={(id) => void deleteItem(id)}
-          legendTree={<>
+          roofDetail={roofDetail}
+          onUpdateRoofClass={isRoofing ? async (patch) => {
+            await api(`/roofing/pages/${sheetId}/classification`, { method: "PATCH", body: patch });
+            const nextDetail = await api<RoofPageDetail>(`/roofing/pages/${sheetId}`);
+            setRoofDetail(nextDetail);
+            setSheet(roofPageToSheet(nextDetail.page));
+          } : undefined}
+          onRetryRoofOcr={isRoofing ? async () => {
+            await api(`/roofing/pages/${sheetId}/ocr/retry`, { method: "POST" });
+            say("OCR retry queued for this Roofing sheet.");
+          } : undefined}
+          onUpdatePagePitch={isRoofing ? async (pitch) => {
+            await api(`/roofing/pages/${sheetId}`, { method: "PATCH", body: { default_pitch: pitch } });
+            const [nextDetail, rItems] = await Promise.all([
+              api<RoofPageDetail>(`/roofing/pages/${sheetId}`),
+              api<RoofTakeoffItem[]>(`/roofing/pages/${sheetId}/items`),
+            ]);
+            setRoofDetail(nextDetail);
+            setSheet(roofPageToSheet(nextDetail.page));
+            setItems(rItems.map(roofItemToTakeoffItem));
+          } : undefined}
+          onUpdateItemPitch={isRoofing ? async (itemId, pitch) => {
+            await patchItem(itemId, { pitch });
+          } : undefined}
+          onApproveRoofItem={isRoofing ? async (itemId) => {
+            try {
+              const saved = await api<RoofTakeoffItem>(`/roofing/items/${itemId}/approve`, { method: "POST" });
+              setItems((cur) => cur.map((x) => (x.id === itemId ? roofItemToTakeoffItem(saved) : x)));
+            } catch (e) {
+              setError(e instanceof Error ? e.message : "Could not approve item.");
+            }
+          } : undefined}
+          onUnlockRoofItem={isRoofing ? async (itemId) => {
+            try {
+              const saved = await api<RoofTakeoffItem>(`/roofing/items/${itemId}/unlock`, { method: "POST" });
+              setItems((cur) => cur.map((x) => (x.id === itemId ? roofItemToTakeoffItem(saved) : x)));
+            } catch (e) {
+              setError(e instanceof Error ? e.message : "Could not unlock item.");
+            }
+          } : undefined}
+          onOpenRoofPage={isRoofing ? openPlan : undefined}
+          activeClassId={activeId}
+          onSelectClass={(id) => { const c = classes.find((x) => x.id === id); if (c) chooseClass(c); }}
+          roofLevels={isRoofing ? roofLevels : undefined}
+          roofAssemblies={isRoofing ? roofAssemblies : undefined}
+          roofCalcs={isRoofing ? roofCalcs : undefined}
+          roofIssues={isRoofing ? roofIssues : undefined}
+          roofAiStatus={isRoofing ? roofAiStatus : undefined}
+          roofSuggestion={isRoofing ? roofSuggestion : undefined}
+          onApplyRoofSuggestion={isRoofing ? async (s) => {
+            if (!s.item_id) { setRoofSuggestion(null); return; }
+            await patchItem(s.item_id, {
+              ...(s.suggested_condition_id ? { classification_id: s.suggested_condition_id } : {}),
+              ...(s.suggested_assembly_id ? { assembly_id: s.suggested_assembly_id } : {}),
+              ...(s.edge_role ? { edge_role: s.edge_role } : {}),
+              ...(s.scope === "demo" || s.scope === "new" ? { scope: s.scope } : {}),
+              ...(s.suggested_pitch ? { pitch: s.suggested_pitch } : {}),
+              ...(s.suggested_parapet_height_ft != null ? { parapet_height_ft: s.suggested_parapet_height_ft } : {}),
+            });
+            setRoofSuggestion(null);
+            say(`Applied suggested classification: ${s.component}`);
+          } : undefined}
+          onDismissRoofSuggestion={isRoofing ? () => setRoofSuggestion(null) : undefined}
+          onPatchRoofItem={isRoofing ? async (itemId, patch) => {
+            await patchItem(itemId, patch);
+          } : undefined}
+          onRejectRoofItem={isRoofing ? async (itemId, reason) => {
+            const saved = await api<RoofTakeoffItem>(`/roofing/items/${itemId}/reject`, { method: "POST", body: { reason } });
+            setItems((cur) => cur.map((x) => (x.id === itemId ? roofItemToTakeoffItem(saved) : x)));
+            void refreshRoofingIntelligence();
+          } : undefined}
+          onRecalculateRoof={isRoofing ? async () => {
+            const res = await api<{ recalculated_items: number; open_issues_count: number }>(`/roofing/projects/${projectId}/recalculate`, { method: "POST" });
+            await refreshRoofingIntelligence();
+            say(`Recalculated ${res.recalculated_items} items · ${res.open_issues_count} open issues`);
+          } : undefined}
+          onResolveRoofIssue={isRoofing ? async (issueId, status) => {
+            await api(`/roofing/issues/${issueId}/resolve`, { method: "POST", body: { status, resolution_note: "Resolved in Takeoff Studio" } });
+            await refreshRoofingIntelligence();
+          } : undefined}
+          legendTree={!isRoofing ? <>
             {workflowLoadError && (
             <div className="wall-review-callout wall-review-error" role="alert">
               <span>{workflowLoadError}</span>
@@ -1707,12 +1992,12 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             </div>
           )}
             {renderTree("legend")}
-          </>}
+          </> : undefined}
           floorsTree={renderTree("floors")} />
       </div>
 
-      <QuantityDrawer floors={floors} classes={classes} currentId={sheetId} hidden={hidden} onShow={showTypes} open={listOpen} onOpen={setListOpen} onOpenPlan={openPlan}
-        onExport={(kind) => void download(`/projects/${projectId}/export.${kind}`, kind === "pdf" ? "annotated-plans.pdf" : `takeoff.${kind}`)} />
+      <QuantityDrawer trade={trade} floors={floors} classes={classes} currentId={sheetId} hidden={hidden} onShow={showTypes} open={listOpen} onOpen={setListOpen} onOpenPlan={openPlan}
+        onExport={(kind) => void download(isRoofing ? `/roofing/projects/${projectId}/export.${kind}` : `/projects/${projectId}/export.${kind}`, kind === "pdf" ? "annotated-plans.pdf" : (isRoofing ? `roofing-takeoff.${kind}` : `takeoff.${kind}`))} />
 
       <footer className="statusbar" aria-live="polite">
         {planReady === false && <span className="small muted">Scale and tag marking start when the processing is done.</span>}

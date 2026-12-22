@@ -1,7 +1,10 @@
+import type { Trade } from "@/lib/types";
+
 /** The shape of GET /dashboard (backend app/routers/dashboard.py). */
 export interface DashProject {
   id: string;
   name: string;
+  trade?: Trade;
   sheets: number;
   floor_plans: number;
   verified: number;

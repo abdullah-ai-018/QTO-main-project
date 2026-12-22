@@ -102,7 +102,7 @@ def _summary(plan: PlanFile, indexed: dict | None) -> DocumentSummary:
 
 @router.get("/projects/{project_id}/document-context", response_model=ProjectContext)
 def project_context(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    get_project(db, project_id, user)
+    get_project(db, project_id, user, expected_trade="drywall")
     plans = db.query(PlanFile).filter(PlanFile.project_id == project_id, PlanFile.archived_at.is_(None)).order_by(PlanFile.created_at, PlanFile.id).all()
     if not plans:
         return ProjectContext(documents=[])
@@ -122,7 +122,7 @@ def search_context(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    get_project(db, project_id, user)
+    get_project(db, project_id, user, expected_trade="drywall")
     query = q.strip()
     if not query:
         raise HTTPException(400, "Enter a term to search the saved context.")

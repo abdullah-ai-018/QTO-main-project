@@ -1,4 +1,4 @@
-import { redirect } from "next/navigation";
+"use client";
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -36,6 +36,7 @@ export default function ProjectsPage() {
   const [error, setError] = useState("");
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState("open");
+  const [tradeFilter, setTradeFilter] = useState<"all" | "drywall" | "roofing">("all");
 
   const load = useCallback(() => {
     api<Project[]>("/projects").then(setProjects).catch((e) => setError(e.message));
@@ -56,9 +57,10 @@ export default function ProjectsPage() {
     const needle = q.trim().toLowerCase();
     return all
       .filter((p) => (needle ? true : matches(p, filter))) // a search looks through every project
+      .filter((p) => tradeFilter === "all" || (p.trade === "roofing" ? "roofing" : "drywall") === tradeFilter)
       .filter((p) => !needle || `${p.name} ${p.client} ${p.address}`.toLowerCase().includes(needle))
       .sort((a, b) => (a.bid_due_date || "9999").localeCompare(b.bid_due_date || "9999"));
-  }, [projects, all, q, filter]);
+  }, [projects, all, q, filter, tradeFilter]);
 
   const counts: Record<string, number> = {
     all: all.length,
@@ -86,6 +88,12 @@ export default function ProjectsPage() {
                       onClick={() => { setFilter(id); setQ(""); }}>{label}<em>{counts[id] ?? 0}</em></button>
                   ))}
                 </div>
+                <div className="ph-trade-tabs" role="group" aria-label="Filter by trade">
+                  {([["all", "All Trades"], ["drywall", "Drywall"], ["roofing", "Roofing"]] as const).map(([id, label]) => (
+                    <button key={id} type="button" className={tradeFilter === id ? "on" : ""} aria-pressed={tradeFilter === id}
+                      onClick={() => setTradeFilter(id)}>{label}</button>
+                  ))}
+                </div>
               </div>
               {shown === null && <p className="ph-none">Loading projects…</p>}
               {shown && shown.length === 0 && (
@@ -96,14 +104,28 @@ export default function ProjectsPage() {
                 {shown?.map((p) => {
                   const due = dueText(p.bid_due_date);
                   const live = due && !["won", "lost", "submitted"].includes(p.status);
+                  const countText = `${p.sheet_count} ${p.trade === "roofing" ? (p.sheet_count === 1 ? "page" : "pages") : (p.sheet_count === 1 ? "sheet" : "sheets")}`;
                   return (
                     <Link key={p.id} href={`/projects/${p.id}`} className="ph-card" title={p.name}>
-                      <i><DashIcon name="projects" size={18} /></i>
-                      <span>
-                        <b>{p.name}</b>
-                        <small>{[p.client, p.address].filter(Boolean).join(" · ") || "No client yet"}</small>
-                        <small>{p.sheet_count} {p.sheet_count === 1 ? "sheet" : "sheets"} · {STATUS[p.status]?.label || p.status}{live && <span className="due"> · {due.text.toLowerCase()}</span>}</small>
-                      </span>
+                      <div className="ph-card-top">
+                        <i><DashIcon name="projects" size={18} /></i>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div className="ph-card-head">
+                            <b>{p.name}</b>
+                            <span className={`ph-trade ${p.trade === "roofing" ? "roofing" : ""}`}>
+                              {p.trade === "roofing" ? "Roofing" : "Drywall"}
+                            </span>
+                          </div>
+                          <div className="ph-card-client">{[p.client, p.address].filter(Boolean).join(" · ") || "No client yet"}</div>
+                        </div>
+                      </div>
+                      <div className="ph-card-foot">
+                        <span>
+                          {countText} · {STATUS[p.status]?.label || p.status}
+                          {live && <span className="due"> · {due.text.toLowerCase()}</span>}
+                        </span>
+                        <span className="ph-card-go" aria-hidden="true">Open →</span>
+                      </div>
                     </Link>
                   );
                 })}

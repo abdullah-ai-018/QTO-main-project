@@ -15,7 +15,7 @@ from app.core.migrate import migrate
 
 logging.basicConfig(level=logging.INFO)  # no-op when a server has already set up the root logger
 log = logging.getLogger(__name__)
-from app.routers import ai, assistant, auth, classifications, dashboard, document_context, facts, files, items, markups, ocr, projects, reports, rooms_doors, sheets, training, wall_takeoff, walls
+from app.routers import ai, assistant, auth, classifications, dashboard, document_context, facts, files, items, markups, ocr, projects, roofing, reports, rooms_doors, sheets, training, wall_takeoff, walls
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
@@ -54,7 +54,7 @@ app.add_middleware(
     expose_headers=["Content-Disposition"],
 )
 
-for r in (auth, projects, files, sheets, classifications, items, reports, ai, walls, rooms_doors, training, document_context, assistant, wall_takeoff, markups, ocr, dashboard, facts):
+for r in (auth, projects, files, sheets, classifications, items, reports, ai, walls, rooms_doors, training, document_context, assistant, wall_takeoff, markups, ocr, dashboard, facts, roofing):
     app.include_router(r.router)
 
 

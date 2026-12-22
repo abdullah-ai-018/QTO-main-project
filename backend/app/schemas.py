@@ -4,6 +4,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
 
 Kind = Literal["linear", "area", "count"]
+Trade = Literal["drywall", "roofing"]
 
 
 class ORM(BaseModel):
@@ -25,6 +26,7 @@ class ProjectIn(BaseModel):
     client: str = ""
     address: str = ""
     bid_due_date: date | None = None
+    trade: Trade = "drywall"
 
 
 class ProjectPatch(BaseModel):
@@ -33,6 +35,7 @@ class ProjectPatch(BaseModel):
     address: str | None = None
     bid_due_date: date | None = None
     status: Literal["draft", "in_progress", "submitted", "won", "lost"] | None = None
+    trade: Trade | None = None
     settings: dict[str, float] | None = None
 
 
@@ -43,6 +46,7 @@ class ProjectOut(ORM):
     address: str
     bid_due_date: date | None
     status: str
+    trade: str = "drywall"
     settings: dict
     created_at: datetime
     updated_at: datetime

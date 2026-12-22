@@ -162,8 +162,10 @@
 .dx-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
 .dx-fields label { display: grid; gap: 6px; font-size: 12px; font-weight: 700; color: var(--soft); }
 .dx-fields .wide { grid-column: 1 / -1; }
-.dx .dx-sheet input { width: 100%; min-width: 0; height: 40px; padding: 0 13px; border-radius: 12px; border: 1px solid var(--line); background: #fff; color: var(--ink); color-scheme: light; box-shadow: none; }
-.dx .dx-sheet input:focus { border-color: var(--ink); outline: none; box-shadow: 0 0 0 3px rgba(252, 224, 17, .2); }
+.dx .dx-sheet input,
+.dx .dx-sheet select { width: 100%; min-width: 0; height: 40px; padding: 0 13px; border-radius: 12px; border: 1px solid var(--line); background: #fff; color: var(--ink); color-scheme: light; box-shadow: none; font: inherit; }
+.dx .dx-sheet input:focus,
+.dx .dx-sheet select:focus { border-color: var(--ink); outline: none; box-shadow: 0 0 0 3px rgba(252, 224, 17, .2); }
 @keyframes dx-pop { from { opacity: 0; transform: translateY(26px) scale(.94); } }
 @keyframes dx-fadein { from { opacity: 0; } }
 @keyframes dx-rise { from { opacity: 0; transform: translateY(18px); } }

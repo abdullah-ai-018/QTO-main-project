@@ -27,7 +27,7 @@ IMAGE_HEADERS = {"Cache-Control": "private, max-age=86400"}
 
 @router.get("/projects/{project_id}/sheets", response_model=list[SheetOut])
 def list_sheets(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    get_project(db, project_id, user)
+    get_project(db, project_id, user, expected_trade="drywall")
     return db.query(Sheet).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None)).order_by(Sheet.sort_order).all()
 
 
@@ -35,7 +35,7 @@ def list_sheets(project_id: str, db: Session = Depends(get_db), user: User = Dep
 def search_text(project_id: str, q: str = Query(max_length=100), db: Session = Depends(get_db),
                 user: User = Depends(get_current_user)):
     """Text on the project's sheets matching q: [{sheet_id, number, title, text, box}], box in sheet pixels."""
-    get_project(db, project_id, user)
+    get_project(db, project_id, user, expected_trade="drywall")
     if len(q.strip()) < 2:
         raise HTTPException(400, "Type at least 2 characters")
     sheets = db.query(Sheet).filter(Sheet.project_id == project_id, Sheet.archived_at.is_(None)).order_by(Sheet.sort_order).all()

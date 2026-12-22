@@ -37,7 +37,7 @@ def _live_sheets(db: Session, project_id: str) -> list[Sheet]:
 
 @router.get("/projects/{project_id}/summary")
 def project_summary(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    p = get_project(db, project_id, user)
+    p = get_project(db, project_id, user, expected_trade="drywall")
     classes, items, ppf = _load(db, p.id)
     return summarize(classes, items, p.settings or {}, ppf, _heights(db, p.id))
 
@@ -45,14 +45,14 @@ def project_summary(project_id: str, db: Session = Depends(get_db), user: User =
 @router.get("/projects/{project_id}/summary/by-sheet")
 def summary_by_sheet(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """The same quantities split by floor plan, for the viewer's folder tree and its quantity list."""
-    p = get_project(db, project_id, user)
+    p = get_project(db, project_id, user, expected_trade="drywall")
     classes, items, _ = _load(db, p.id)
     return {"sheets": summarize_by_sheet(classes, items, p.settings or {}, _live_sheets(db, p.id), _heights(db, p.id))}
 
 
 @router.get("/projects/{project_id}/export.xlsx")
 def export_xlsx(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    p = get_project(db, project_id, user)
+    p = get_project(db, project_id, user, expected_trade="drywall")
     classes, items, ppf = _load(db, p.id)
     ordered = _live_sheets(db, p.id)
     report = takeoff_report(classes, items, p.settings or {}, ppf, _heights(db, p.id), ordered)
@@ -94,7 +94,7 @@ CSV_EXTRA = ["Tag", "Heights"]  # after the columns above, so an import that rea
 @router.get("/projects/{project_id}/export.csv")
 def export_csv(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """One row per condition with its quantity and materials, for estimating software."""
-    p = get_project(db, project_id, user)
+    p = get_project(db, project_id, user, expected_trade="drywall")
     classes, items, ppf = _load(db, p.id)
     summary = summarize(classes, items, p.settings or {}, ppf, _heights(db, p.id))
     buf = io.StringIO()
@@ -116,7 +116,7 @@ def export_markup_pdf(project_id: str, walls_only: bool = False, db: Session = D
     """The plan pages that have takeoff on them, with every item drawn in its condition's color and each wall numbered,
     followed by the wall schedule with floor and project totals.
     walls_only=true leaves ceilings and counts off, for a walls-only bid markup."""
-    p = get_project(db, project_id, user)
+    p = get_project(db, project_id, user, expected_trade="drywall")
     classes, items, ppf = _load(db, p.id)
     if walls_only:
         items = [i for i in items if i.kind == "linear"]
@@ -139,7 +139,7 @@ def export_markup_pdf(project_id: str, walls_only: bool = False, db: Session = D
 def ai_cost(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """What this project's AI runs cost, in USD, by task, by model and by UTC day. Runs that used tokens
     but whose model has no listed price are counted in unpriced_runs and left out of the sums."""
-    p = get_project(db, project_id, user)
+    p = get_project(db, project_id, user, expected_trade="drywall")
     runs = db.query(AiRun).filter(AiRun.project_id == p.id, AiRun.input_tokens + AiRun.output_tokens > 0).all()
     total, by_kind, by_model, by_day, unpriced = 0.0, {}, {}, {}, 0
     for r in runs:

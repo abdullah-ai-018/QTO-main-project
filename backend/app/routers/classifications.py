@@ -24,7 +24,7 @@ def _check_deduct(db: Session, project_id: str, deduct_from_id: str | None, own_
 @router.get("/projects/{project_id}/classifications", response_model=list[ClassificationOut])
 def list_classifications(project_id: str, db: Session = Depends(get_db),
                          user: User = Depends(get_current_user)):
-    get_project(db, project_id, user)
+    get_project(db, project_id, user, expected_trade="drywall")
     return (db.query(Classification).filter(Classification.project_id == project_id)
             .order_by(Classification.sort_order, Classification.created_at).all())
 
@@ -32,7 +32,7 @@ def list_classifications(project_id: str, db: Session = Depends(get_db),
 @router.post("/projects/{project_id}/classifications", response_model=ClassificationOut, status_code=201)
 def create_classification(project_id: str, body: ClassificationIn, db: Session = Depends(get_db),
                           user: User = Depends(require_editor)):
-    get_project(db, project_id, user)
+    get_project(db, project_id, user, expected_trade="drywall")
     _check_deduct(db, project_id, body.deduct_from_id)
     order = db.query(Classification).filter(Classification.project_id == project_id).count()
     c = Classification(project_id=project_id, sort_order=order, **body.model_dump())

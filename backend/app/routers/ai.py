@@ -47,7 +47,7 @@ def enqueue(db: Session, runs: list[AiRun], user: User) -> None:
         return
     project_ids = {run.project_id for run in runs}
     for project_id in project_ids:
-        get_project(db, project_id, user)
+        get_project(db, project_id, user, expected_trade="drywall")
 
     db.query(Project.id).filter(Project.id.in_(project_ids)).order_by(Project.id).with_for_update().all()
     for project_id in project_ids:
@@ -90,7 +90,7 @@ def enqueue(db: Session, runs: list[AiRun], user: User) -> None:
 @router.get("/projects/{project_id}/ai/runs", response_model=list[AiRunOut])
 def list_runs(project_id: str, kind: str | None = None, sheet_id: str | None = None,
               db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    get_project(db, project_id, user)
+    get_project(db, project_id, user, expected_trade="drywall")
     if clear_stuck(db, project_id):
         db.commit()
     query = db.query(AiRun).filter(AiRun.project_id == project_id)
@@ -106,7 +106,7 @@ def read_run(run_id: str, db: Session = Depends(get_db), user: User = Depends(ge
     run = db.get(AiRun, run_id)
     if not run:
         raise HTTPException(404, "AI run not found")
-    get_project(db, run.project_id, user)
+    get_project(db, run.project_id, user, expected_trade="drywall")
     if run.status in ACTIVE and clear_stuck(db, run.project_id):
         db.commit()
         db.refresh(run)

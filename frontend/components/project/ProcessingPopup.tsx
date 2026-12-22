@@ -5,7 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import Icon from "@/components/layout/Icon";
 import { api } from "@/lib/api";
 import { usePopup } from "@/lib/popup";
-import type { ProcessingGate, ProcessingStep, ProcessingStepState } from "@/lib/types";
+import type { ProcessingGate, ProcessingStep, ProcessingStepState, RoofProcessingGate, Trade } from "@/lib/types";
 
 /** The text the owner asked for when everything is finished. */
 const DONE_TEXT = "Done. You can open the floor plans now.";
@@ -105,8 +105,9 @@ function DialogCard({ label, live = false, onClose, children }: { label: string;
  * Only this popup's state changes on a poll.
  * `modal`: the person is waiting for it (they uploaded, or opened a plan); the progress covers the page.
  */
-export default function ProcessingPopup({ projectId, uploading = false, modal = false, onDone, children }: {
+export default function ProcessingPopup({ projectId, trade = "drywall", uploading = false, modal = false, onDone, children }: {
   projectId: string;
+  trade?: Trade;
   uploading?: boolean;
   modal?: boolean;
   onDone?: (done: boolean) => void;
@@ -138,15 +139,27 @@ export default function ProcessingPopup({ projectId, uploading = false, modal = 
     const interval = snap.done && !uploading ? WARNED_POLL_MS : POLL_MS;
     const tick = async () => {
       try {
-        const gate = await api<ProcessingGate>(`/projects/${projectId}/processing`, { signal: controller.signal });
-        if (controller.signal.aborted) return;
-        const files = gate.files ?? [];
-        const several = files.length > 1;
-        setSnap({
-          loaded: true,
-          done: gate.processing_done === true,
-          steps: files.flatMap((f) => fromBackend(f.steps ?? [], several ? f.filename : null)),
-        });
+        if (trade === "roofing") {
+          const gate = await api<RoofProcessingGate>(`/roofing/projects/${projectId}/processing`, { signal: controller.signal });
+          if (controller.signal.aborted) return;
+          const docs = gate.documents ?? [];
+          const several = docs.length > 1;
+          setSnap({
+            loaded: true,
+            done: gate.processing_done === true,
+            steps: docs.flatMap((d) => fromBackend(d.steps ?? [], several ? d.filename : null)),
+          });
+        } else {
+          const gate = await api<ProcessingGate>(`/projects/${projectId}/processing`, { signal: controller.signal });
+          if (controller.signal.aborted) return;
+          const files = gate.files ?? [];
+          const several = files.length > 1;
+          setSnap({
+            loaded: true,
+            done: gate.processing_done === true,
+            steps: files.flatMap((f) => fromBackend(f.steps ?? [], several ? f.filename : null)),
+          });
+        }
       } catch {
         /* keep the last status; the next tick tries again */
       } finally {
@@ -158,7 +171,7 @@ export default function ProcessingPopup({ projectId, uploading = false, modal = 
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [projectId, stop, snap.done, uploading]);
+  }, [projectId, trade, stop, snap.done, uploading]);
 
   const done = snap.done && !uploading;
   const steps = useMemo(() => withUpload(snap.steps, uploading), [snap.steps, uploading]);

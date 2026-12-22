@@ -36,7 +36,7 @@ def _log(it: TakeoffItem, user: User, action: str) -> None:
 def project_material_options(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """The boards, stud sizes and layer counts this project's wall-type catalog prints, then the standard boards.
     The material popup offers these first and labels anything else "other"."""
-    get_project(db, project_id, user)
+    get_project(db, project_id, user, expected_trade="drywall")
     rows = wall_workflow._sheet_rows(db, project_id=project_id).all()
     texts = [entry.get("description") for entry in wall_workflow._type_rows(rows) if not entry.get("requires_review")]
     return materials.material_options(texts)

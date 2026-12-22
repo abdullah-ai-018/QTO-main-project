@@ -156,7 +156,7 @@ def create_wall_run(sheet_id: str, body: WallRunIn, db: Session = Depends(get_db
 def set_tag_color(project_id: str, tag: str, body: TagColorIn, db: Session = Depends(get_db),
                   user: User = Depends(require_editor)):
     """Change the colour remembered for a wall type; every wall already traced as that type takes the new colour."""
-    get_project(db, project_id, user)
+    get_project(db, project_id, user, expected_trade="drywall")
     condition = wall_runs.find_condition(db, project_id, tag)
     if condition is None:
         raise HTTPException(404, "Trace a wall of this type first")

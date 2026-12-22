@@ -1,5 +1,6 @@
 export type Kind = "linear" | "area" | "count";
 export type Point = [number, number];
+export type Trade = "drywall" | "roofing";
 
 export interface User {
   id: string;
@@ -22,6 +23,7 @@ export interface Project {
   address: string;
   bid_due_date: string | null;
   status: string;
+  trade?: Trade;
   settings: ProjectSettings;
   created_at: string;
   updated_at: string;
@@ -572,3 +574,470 @@ export type OpenQuestion = {
   subject_type: string; subject_key: string; sheet_id: string | null; prompt: string;
   options: { label: string; value: Record<string, unknown> }[]; status: string;
 };
+
+// ---------------------------------------------------------------------------
+// Roofing Trade Document Intelligence Types (Phase 1)
+// ---------------------------------------------------------------------------
+
+export const ROOF_PAGE_CATEGORIES = [
+  "Roof Plan",
+  "Roof Framing Plan",
+  "Roof Demolition Plan",
+  "Roof Assembly Schedule",
+  "Roof Detail",
+  "Building Section",
+  "Building Elevation",
+  "Roof Drainage Plan",
+  "Roofing Specification",
+  "General Architectural Plan",
+  "Other / Unknown",
+] as const;
+
+export type RoofPageCategory = (typeof ROOF_PAGE_CATEGORIES)[number];
+export type RoofReviewStatus = "unverified" | "needs_review" | "verified" | "corrected";
+
+export interface RoofProcessingStep {
+  key: string;
+  label: string;
+  state: ProcessingStepState;
+  message: string;
+}
+
+export interface RoofDocument {
+  id: string;
+  project_id: string;
+  filename: string;
+  size_bytes: number;
+  sha256: string;
+  page_count: number;
+  pages_done: number;
+  status: string;
+  error?: string | null;
+  replaces_id?: string | null;
+  revision_label?: string | null;
+  is_duplicate?: boolean;
+  restored?: "restored" | "already_here" | null;
+  ocr_pending: number;
+  processing_done: boolean;
+  processing_steps: RoofProcessingStep[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RoofPageClassification {
+  id: string;
+  project_id: string;
+  document_id: string;
+  page_id: string;
+  page_number: number;
+  detected_page_type: RoofPageCategory | string;
+  extracted_title: string;
+  drawing_number: string;
+  revision_identifier: string;
+  classification_confidence: number;
+  detection_source: string;
+  review_status: RoofReviewStatus | string;
+  evidence?: Record<string, unknown> | null;
+  corrected_by?: string | null;
+  corrected_at?: string | null;
+  correction_history: {
+    at: string;
+    by: string;
+    from_page_type: string;
+    to_page_type: string;
+    from_drawing_number?: string;
+    to_drawing_number?: string;
+    from_title?: string;
+    to_title?: string;
+    review_status: string;
+    note?: string;
+  }[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RoofExtractedEntity {
+  id: string;
+  project_id: string;
+  document_id: string;
+  page_id: string;
+  page_number: number;
+  category: "geometry" | "terminology" | "assembly" | "specification" | string;
+  entity_type: string;
+  label: string;
+  normalized_value: string;
+  raw_text: string;
+  confidence: number;
+  source_type: string;
+  verified: boolean;
+  bbox?: number[] | null;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface RoofDocumentReference {
+  id: string;
+  project_id: string;
+  document_id: string;
+  source_page_id: string;
+  source_page_number: number;
+  reference_type: string;
+  reference_label: string;
+  target_drawing_number?: string | null;
+  target_sheet_key?: string | null;
+  target_identifier?: string | null;
+  target_page_id?: string | null;
+  status: "pending" | "resolved" | "ambiguous" | string;
+  evidence_text: string;
+  bbox?: number[] | null;
+  confidence: number;
+  created_at: string;
+}
+
+export interface RoofDocumentPage {
+  id: string;
+  project_id: string;
+  document_id: string;
+  page_number: number;
+  width: number;
+  height: number;
+  dpi: number;
+  drawing_number: string;
+  extracted_title: string;
+  revision_identifier: string;
+  scale_text?: string | null;
+  pixels_per_foot?: number | null;
+  scale_source?: string;
+  scale_verified?: boolean;
+  default_pitch?: string | null;
+  ocr_status: string;
+  ocr_engine?: string | null;
+  ocr_error?: string | null;
+  ocr_text_count: number;
+  text_source: string;
+  processing_status: string;
+  classification?: RoofPageClassification | null;
+  entity_counts: Record<string, number>;
+  reference_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RoofPageDetail {
+  page: RoofDocumentPage;
+  entities: RoofExtractedEntity[];
+  outbound_references: RoofDocumentReference[];
+  inbound_references: RoofDocumentReference[];
+  text_preview: string;
+}
+
+export interface RoofProcessingGate {
+  processing_done: boolean;
+  documents: {
+    document_id: string;
+    filename: string;
+    status: string;
+    page_count: number;
+    processing_done: boolean;
+    error?: string | null;
+    steps: RoofProcessingStep[];
+  }[];
+}
+
+export interface RoofContextSearchHit {
+  id: string;
+  document_id: string;
+  page_id: string;
+  page_number: number;
+  sheet_number?: string | null;
+  title?: string | null;
+  text: string;
+  source?: string | null;
+  confidence?: number | null;
+}
+
+export interface RoofCondition {
+  id: string;
+  project_id: string;
+  name: string;
+  kind: Kind;
+  roof_system?: string | null;
+  scope?: string;
+  edge_role?: string | null;
+  color: string;
+  tag?: string | null;
+  pitch?: string | null;
+  parapet_height_ft?: number | null;
+  waste_pct: number;
+  assembly_spec: string;
+  sort_order: number;
+  created_at: string;
+}
+
+export interface RoofLevel {
+  id: string;
+  project_id: string;
+  name: string;
+  code: string;
+  roof_system: string;
+  elevation_ft?: number | null;
+  parapet_height_ft?: number | null;
+  default_pitch?: string | null;
+  source_page_id?: string | null;
+  sort_order: number;
+  notes: string;
+}
+
+export interface RoofMaterialLayer {
+  id: string;
+  assembly_id: string;
+  product_id?: string | null;
+  layer_order: number;
+  role: string;
+  material_name: string;
+  thickness: string;
+  r_value?: number | null;
+  waste_pct_override?: number | null;
+  rule_key?: string | null;
+  notes: string;
+}
+
+export interface RoofAssembly {
+  id: string;
+  project_id: string;
+  code: string;
+  name: string;
+  roof_system: string;
+  scope: string;
+  attachment_method: string;
+  spec_section: string;
+  source_page_id?: string | null;
+  source_revision: string;
+  verified: boolean;
+  notes: string;
+  layers: RoofMaterialLayer[];
+}
+
+export interface RoofCalculationResult {
+  id: string;
+  project_id: string;
+  page_id: string;
+  takeoff_item_id: string;
+  level_id?: string | null;
+  assembly_id?: string | null;
+  product_id?: string | null;
+  rule_profile_id?: string | null;
+  rule_version: number;
+  material_name: string;
+  unit: string;
+  gross_quantity?: number | null;
+  deductions_quantity: number;
+  net_quantity?: number | null;
+  slope_factor: number;
+  surface_quantity?: number | null;
+  waste_pct: number;
+  waste_quantity?: number | null;
+  total_quantity?: number | null;
+  coverage_per_unit?: number | null;
+  packaging_unit: string;
+  order_quantity?: number | null;
+  formula: string;
+  source_refs: {
+    pending_reasons?: string[];
+    measurement_method?: string;
+    edge_role?: string;
+    pitch?: string;
+    [key: string]: unknown;
+  };
+  approval_status: string;
+  calculated_at: string;
+}
+
+export interface RoofReviewIssue {
+  id: string;
+  project_id: string;
+  document_id?: string | null;
+  page_id?: string | null;
+  takeoff_item_id?: string | null;
+  assembly_id?: string | null;
+  rule_profile_id?: string | null;
+  issue_type: string;
+  severity: "info" | "warning" | "blocking" | string;
+  status: "open" | "resolved" | "dismissed" | string;
+  title: string;
+  description: string;
+  required_action: string;
+  affected_items: string[];
+  source_evidence: Record<string, unknown>;
+  resolution_note: string;
+  created_at: string;
+}
+
+export interface RoofAiStatus {
+  project_id: string;
+  provider: {
+    configured?: boolean;
+    provider?: string;
+    model?: string;
+    status?: string;
+    error_code?: string | null;
+    error_message?: string | null;
+    [key: string]: unknown;
+  };
+  open_ai_issues: number;
+}
+
+export interface RoofMarkingInterpret {
+  page_id: string;
+  item_id?: string | null;
+  component: string;
+  edge_role?: string | null;
+  scope: "new" | "demo" | string;
+  roof_system?: string | null;
+  suggested_pitch?: string | null;
+  suggested_parapet_height_ft?: number | null;
+  suggested_condition_id?: string | null;
+  suggested_assembly_id?: string | null;
+  confidence: number;
+  requires_confirmation: boolean;
+  detection_source: string;
+  ai_status: string;
+  ai_error?: string | null;
+  ai_error_code?: string | null;
+  reason: string;
+  candidates: { component: string; confidence: number }[];
+  nearby_evidence: { text: string; box: number[]; distance_px: number }[];
+  cross_sheet_evidence: string;
+}
+
+export interface RoofBoqLine {
+  calc_id: string;
+  takeoff_item_id: string;
+  page_id: string;
+  sheet_number: string;
+  sheet_title: string;
+  category: string;
+  level_id?: string | null;
+  level_name: string;
+  roof_plane_label: string;
+  kind: Kind;
+  assembly_id?: string | null;
+  assembly_code: string;
+  assembly_name: string;
+  assembly_verified: boolean;
+  material_name: string;
+  scope: string;
+  edge_role?: string | null;
+  pitch: string;
+  gross_quantity?: number | null;
+  deduction_quantity: number;
+  net_quantity?: number | null;
+  slope_factor: number;
+  surface_quantity?: number | null;
+  waste_pct: number;
+  waste_quantity?: number | null;
+  total_quantity?: number | null;
+  order_quantity?: number | null;
+  unit: string;
+  product_id?: string | null;
+  product_name: string;
+  manufacturer: string;
+  coverage_per_unit?: number | null;
+  packaging_unit: string;
+  rule_version: number;
+  approval_status: string;
+  is_pending: boolean;
+  pending_reasons: string[];
+  is_layer_row: boolean;
+  include_in_material: boolean;
+  measurement_method: string;
+  formula: string;
+  calculated_at: string;
+}
+
+export interface RoofBoqOut {
+  project: Record<string, unknown>;
+  summary: {
+    total_items: number;
+    approved_items: number;
+    pending_items: number;
+    draft_items: number;
+    rejected_items: number;
+    total_boq_lines: number;
+    pending_boq_lines: number;
+    approved_boq_lines: number;
+    stale_historical_snapshots: number;
+    open_issues_count: number;
+    unconfirmed_rules_count: number;
+  };
+  groups: Record<string, { group: string; line_count: number; pending_count: number; approved_count: number; totals_by_unit: Record<string, number> }[]>;
+  lines: RoofBoqLine[];
+  material_breakdown: {
+    category: string;
+    scope: string;
+    material_name: string;
+    unit: string;
+    product_name: string;
+    manufacturer: string;
+    coverage_per_unit?: number | null;
+    packaging_unit: string;
+    line_count: number;
+    net_quantity?: number | null;
+    waste_quantity?: number | null;
+    total_quantity?: number | null;
+    order_quantity?: number | null;
+    is_pending: boolean;
+    pending_reasons: string[];
+  }[];
+  pending_items: RoofBoqLine[];
+  open_issues: { id: string; sheet_number: string; issue_type: string; severity: string; title: string; description: string; required_action: string }[];
+  rules: { key: string; label: string; category: string; status: string; value?: unknown; unit?: string | null }[];
+}
+
+export interface RoofTakeoffItem {
+  id: string;
+  project_id: string;
+  page_id: string;
+  condition_id: string;
+  level_id?: string | null;
+  assembly_id?: string | null;
+  kind: Kind;
+  scope?: string;
+  edge_role?: string | null;
+  points: Point[];
+  holes: Point[][];
+  quantity: number | null;
+  pitch?: string | null;
+  parapet_height_ft?: number | null;
+  slope_factor: number;
+  surface_quantity: number | null;
+  rule_version?: number | null;
+  approval_status?: string;
+  evidence?: Record<string, unknown> | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RoofSummaryRow {
+  condition_id: string;
+  name: string;
+  tag: string;
+  color: string;
+  kind: Kind;
+  unit: string;
+  item_count: number;
+  plan_quantity: number;
+  surface_quantity: number;
+  squares: number;
+  pitch?: string | null;
+  waste_pct: number;
+  total_with_waste: number;
+  missing_scale: boolean;
+}
+
+export interface RoofSheetSummary {
+  sheet_id: string;
+  number: string;
+  title: string;
+  rows: RoofSummaryRow[];
+}

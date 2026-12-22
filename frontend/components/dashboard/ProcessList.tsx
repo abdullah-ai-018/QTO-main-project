@@ -2,23 +2,21 @@
 
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import type { ProcessingGate } from "@/lib/types";
+import type { ProcessingGate, ProcessingStep, RoofProcessingGate, Trade } from "@/lib/types";
 
 const POLL_MS = 2000;
 
 interface Props {
   projectId: string;
+  trade?: Trade;
   /** True once nothing is left to wait for: finished, or stopped on a step that failed. */
   onSettled: (settled: boolean) => void;
 }
 
-/**
- * Everything the server does with the uploaded PDFs, as a checklist that ticks itself off. The steps, their states and
- * their messages come from the project's processing gate (the same one the project page's popup reads); the server runs
- * them on its own, so closing the card does not stop them.
- */
-export default function ProcessList({ projectId, onSettled }: Props) {
-  const [gate, setGate] = useState<ProcessingGate | null>(null);
+type NormalizedItem = { id: string; filename: string; steps: ProcessingStep[] };
+
+export default function ProcessList({ projectId, trade = "drywall", onSettled }: Props) {
+  const [items, setItems] = useState<NormalizedItem[] | null>(null);
   const settledRef = useRef(onSettled);
   settledRef.current = onSettled;
 
@@ -28,14 +26,35 @@ export default function ProcessList({ projectId, onSettled }: Props) {
     const tick = async () => {
       let again = true;
       try {
-        const next = await api<ProcessingGate>(`/projects/${projectId}/processing`);
-        if (!live) return;
-        setGate(next);
-        const steps = next.files.flatMap((f) => f.steps);
-        const running = steps.some((s) => s.state === "running");
-        const settled = next.processing_done || (!running && steps.some((s) => s.state === "failed"));
-        settledRef.current(settled);
-        again = !settled || running; // OCR of scanned pages goes on after the plans can be opened
+        if (trade === "roofing") {
+          const next = await api<RoofProcessingGate>(`/roofing/projects/${projectId}/processing`);
+          if (!live) return;
+          const mapped: NormalizedItem[] = next.documents.map((d) => ({
+            id: d.document_id,
+            filename: d.filename,
+            steps: d.steps,
+          }));
+          setItems(mapped);
+          const steps = mapped.flatMap((f) => f.steps);
+          const running = steps.some((s) => s.state === "running");
+          const settled = next.processing_done || (!running && steps.some((s) => s.state === "failed"));
+          settledRef.current(settled);
+          again = !settled || running;
+        } else {
+          const next = await api<ProcessingGate>(`/projects/${projectId}/processing`);
+          if (!live) return;
+          const mapped: NormalizedItem[] = next.files.map((f) => ({
+            id: f.file_id,
+            filename: f.filename,
+            steps: f.steps,
+          }));
+          setItems(mapped);
+          const steps = mapped.flatMap((f) => f.steps);
+          const running = steps.some((s) => s.state === "running");
+          const settled = next.processing_done || (!running && steps.some((s) => s.state === "failed"));
+          settledRef.current(settled);
+          again = !settled || running; // OCR of scanned pages goes on after the plans can be opened
+        }
       } catch {
         /* keep the last status; the next read tries again */
       }
@@ -47,9 +66,9 @@ export default function ProcessList({ projectId, onSettled }: Props) {
       live = false;
       window.clearTimeout(timer);
     };
-  }, [projectId]);
+  }, [projectId, trade]);
 
-  const files = gate?.files ?? [];
+  const files = items ?? [];
   let row = 0;
 
   return (
@@ -60,9 +79,9 @@ export default function ProcessList({ projectId, onSettled }: Props) {
           <span><b>Uploading</b></span>
         </li>
       </ul>
-      {!gate && <p className="dx-ready">Starting the processing…</p>}
+      {!items && <p className="dx-ready">Starting the processing…</p>}
       {files.map((file) => (
-        <div key={file.file_id}>
+        <div key={file.id}>
           {files.length > 1 && <h3>{file.filename}</h3>}
           <ul>
             {file.steps.map((s) => (

@@ -483,9 +483,11 @@ html:root[data-theme] .viewer-shell .lp-search input { flex: 1; min-width: 0; he
 :root[data-theme] .viewer-shell .rp-ghost:disabled, :root[data-theme] .viewer-shell .rp-primary:disabled { opacity: .45; cursor: not-allowed; }
 :root[data-theme] .viewer-shell .rp-wide { width: 100%; margin-bottom: 8px; }
 :root[data-theme] .viewer-shell .rp-danger { color: #fca5a5; }
-:root[data-theme] .viewer-shell .rp-two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-:root[data-theme] .viewer-shell .rp-select select, :root[data-theme] .viewer-shell .rp-preset select { width: 100%; height: 34px; padding: 0 8px; border: 1px solid rgba(255, 255, 255, .14); border-radius: 9px; background: rgba(255, 255, 255, .05); color: #f4f4f5; font-size: 12.5px; font-weight: 600; }
+:root[data-theme] .viewer-shell .rp-two { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; }
+:root[data-theme] .viewer-shell .rp-select { min-width: 0; }
+:root[data-theme] .viewer-shell .rp-select select, :root[data-theme] .viewer-shell .rp-preset select { width: 100%; height: 34px; padding: 0 8px; border: 1px solid rgba(255, 255, 255, .14); border-radius: 9px; background: rgba(255, 255, 255, .05); color: #f4f4f5; font-size: 12px; font-weight: 600; }
 :root[data-theme] .viewer-shell .rp-preset { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; color: #a1a1aa; font-size: 12.5px; }
+:root[data-theme] .viewer-shell .rp-preset span { white-space: nowrap; flex: none; }
 :root[data-theme] .viewer-shell .rp-qty { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 :root[data-theme] .viewer-shell .rp-qty li { display: flex; align-items: center; gap: 10px; min-height: 30px; font-size: 13px; }
 :root[data-theme] .viewer-shell .rp-qty li.off span, :root[data-theme] .viewer-shell .rp-qty li.off b { opacity: .45; }

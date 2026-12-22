@@ -15,11 +15,11 @@ celery_app.conf.worker_prefetch_multiplier = 1
 # worker (see docker-compose.yml), so it never holds a slot that page rendering or wall analysis is waiting for.
 INDEXING_QUEUE = "indexing"
 INDEXING_TASKS = ("index_document_context", "embed_document_context", "purge_document_context", "retry_page_ocr",
-                  "read_title_corner")
+                  "read_title_corner", "roofing.extract_roofing_context", "roofing.index_documents")
 # Reading an uploaded PDF (rendering its pages) has its own queue and worker (the renderer service). A busy wall analysis
 # for another project, which waits on model answers, never holds up a new upload.
 RENDER_QUEUE = "render"
-RENDER_TASKS = ("process_file",)
+RENDER_TASKS = ("process_file", "roofing.process_document")
 celery_app.conf.task_routes = {
     **{name: {"queue": INDEXING_QUEUE} for name in INDEXING_TASKS},
     **{name: {"queue": RENDER_QUEUE} for name in RENDER_TASKS},
@@ -208,3 +208,113 @@ def retry_page_ocr_task(sheet_id: str, time_limit_s: float | None = None) -> Non
             except SoftTimeLimitExceeded:  # hit outside the OCR step: the page is still saved as timed out
                 db.rollback()
                 save_timed_out(db, sheet_id)
+
+
+# ---------------------------------------------------------------------------
+# Roofing Document Intelligence Tasks (namespaced roofing.*, routed to shared queues)
+# ---------------------------------------------------------------------------
+
+def _safe_send(task_name: str, document_id: str, **kwargs) -> None:
+    try:
+        celery_app.send_task(task_name, args=[document_id], kwargs=kwargs)
+    except BrokerError as exc:
+        log.warning("Could not enqueue %s for roofing document %s (%s)", task_name, document_id, exc)
+
+
+@celery_app.task(
+    name="roofing.process_document",
+    bind=True,
+    autoretry_for=(SQLAlchemyError, OSError),
+    retry_backoff=10,
+    retry_backoff_max=120,
+    max_retries=3,
+    time_limit=settings.render_task_hard_limit_s,
+    soft_time_limit=settings.render_task_soft_limit_s,
+)
+def roofing_process_document_task(self, document_id: str) -> None:
+    """Render pages for a Roofing PDF on the render queue and trigger context extraction."""
+    from app.services.roofing.ingestion import process_roof_document
+
+    task_id = getattr(self.request, "id", None)
+    if process_roof_document(document_id, celery_task_id=task_id):
+        _safe_send("roofing.extract_roofing_context", document_id)
+
+
+@celery_app.task(
+    name="roofing.extract_roofing_context",
+    bind=True,
+    autoretry_for=(SQLAlchemyError,),
+    retry_backoff=15,
+    retry_backoff_max=180,
+    max_retries=3,
+    time_limit=max(settings.context_task_hard_limit_s, OCR_HARD_LIMIT_S),
+    soft_time_limit=max(settings.context_task_soft_limit_s, OCR_SOFT_LIMIT_S),
+    reject_on_worker_lost=True,
+)
+def roofing_extract_context_task(self, document_id: str, page_id: str | None = None, run_ocr: bool = True,
+                                 chain: bool = True) -> None:
+    """Extract Roofing OCR, geometry/terminology/assembly entities, and callouts on the indexing queue."""
+    from app.services.roofing.ingestion import extract_roof_document_context
+
+    task_id = getattr(self.request, "id", None)
+    ok = extract_roof_document_context(document_id, page_id=page_id, run_ocr=run_ocr, celery_task_id=task_id)
+    if ok and chain:
+        _safe_send("roofing.classify_pages", document_id)
+
+
+@celery_app.task(
+    name="roofing.classify_pages",
+    bind=True,
+    autoretry_for=(SQLAlchemyError,),
+    retry_backoff=10,
+    retry_backoff_max=120,
+    max_retries=3,
+    time_limit=settings.ai_job_task_hard_limit_s,
+    soft_time_limit=settings.ai_job_task_soft_limit_s,
+)
+def roofing_classify_pages_task(self, document_id: str, allow_ai: bool = True, chain: bool = True) -> None:
+    """Classify Roofing PDF pages into the 11 Roofing categories on the default celery queue."""
+    from app.services.roofing.ingestion import classify_roof_document_pages
+
+    task_id = getattr(self.request, "id", None)
+    ok = classify_roof_document_pages(document_id, allow_ai=allow_ai, celery_task_id=task_id)
+    if ok and chain:
+        _safe_send("roofing.extract_assembly_references", document_id)
+
+
+@celery_app.task(
+    name="roofing.extract_assembly_references",
+    bind=True,
+    autoretry_for=(SQLAlchemyError,),
+    retry_backoff=10,
+    retry_backoff_max=120,
+    max_retries=3,
+    time_limit=settings.context_task_hard_limit_s,
+    soft_time_limit=settings.context_task_soft_limit_s,
+)
+def roofing_extract_assembly_references_task(self, document_id: str, chain: bool = True) -> None:
+    """Resolve Roofing cross-sheet and assembly-schedule references, then index into Context DB."""
+    from app.services.roofing.ingestion import extract_roof_assembly_references
+
+    task_id = getattr(self.request, "id", None)
+    ok = extract_roof_assembly_references(document_id, celery_task_id=task_id)
+    if ok and chain:
+        _safe_send("roofing.index_documents", document_id)
+
+
+@celery_app.task(
+    name="roofing.index_documents",
+    bind=True,
+    autoretry_for=(SQLAlchemyError,),
+    retry_backoff=15,
+    retry_backoff_max=180,
+    max_retries=3,
+    time_limit=settings.context_task_hard_limit_s,
+    soft_time_limit=settings.context_task_soft_limit_s,
+)
+def roofing_index_documents_task(self, document_id: str) -> None:
+    """Persist Roofing document pages, entities, and cross-sheet references in Context DB."""
+    from app.services.roofing.ingestion import index_roof_document_context
+
+    task_id = getattr(self.request, "id", None)
+    index_roof_document_context(document_id, celery_task_id=task_id)

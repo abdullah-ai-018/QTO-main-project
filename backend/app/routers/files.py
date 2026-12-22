@@ -49,7 +49,7 @@ def upload_file(project_id: str, file: UploadFile, replaces: str | None = None, 
                 user: User = Depends(require_editor)):
     """Upload a PDF. With `replaces` (the id of a PDF of this project) it takes that PDF's place, but only once it has
     been read: until then the old PDF stays in use, and if the new one fails the old one is simply kept."""
-    get_project(db, project_id, user)
+    get_project(db, project_id, user, expected_trade="drywall")
     if replaces is not None:
         old = db.get(PlanFile, replaces)
         if old is None or old.project_id != project_id or old.archived_at is not None:
@@ -134,7 +134,7 @@ def _set_processing(db: Session, files: list[PlanFile]) -> None:
 
 @router.get("/projects/{project_id}/files", response_model=list[PlanFileOut])
 def list_files(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    get_project(db, project_id, user)
+    get_project(db, project_id, user, expected_trade="drywall")
     files = (db.query(PlanFile).filter(PlanFile.project_id == project_id, PlanFile.archived_at.is_(None))
              .order_by(PlanFile.created_at).all())
     waiting = ocr_fallback.waiting_counts(db, [f.id for f in files])
@@ -148,7 +148,7 @@ def list_files(project_id: str, db: Session = Depends(get_db), user: User = Depe
 def project_processing(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """The project's processing gate: processing_done is true only when every PDF of the project is done (no PDF means
     nothing to wait for). Each PDF has its steps (done, running or failed) and a message for the progress popup."""
-    get_project(db, project_id, user)
+    get_project(db, project_id, user, expected_trade="drywall")
     files = (db.query(PlanFile).filter(PlanFile.project_id == project_id, PlanFile.archived_at.is_(None))
              .order_by(PlanFile.created_at).all())
     states = [(f, processing_state(db, f)) for f in files]

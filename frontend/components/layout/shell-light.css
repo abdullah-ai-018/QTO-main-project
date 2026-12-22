@@ -33,8 +33,9 @@ body:has(.shell.cl-light) {
 }
 
 .shell.cl-light::before,
-.shell.cl-light::after {
-  display: none;
+.shell.cl-light::after,
+.shell.cl-light .pj-scene {
+  display: none !important;
 }
 
 .shell.cl-light .topbar {
@@ -68,7 +69,8 @@ body:has(.shell.cl-light) {
   border: 1px solid var(--rule);
 }
 
-.shell.cl-light .brand-name {
+.shell.cl-light .brand-name,
+.shell.cl-light .cl-brand-name {
   font-size: 13px;
   font-weight: 500;
   letter-spacing: 0.02em;
@@ -76,15 +78,40 @@ body:has(.shell.cl-light) {
   white-space: nowrap;
 }
 
-.shell.cl-light .brand-name b {
-  font-weight: 800;
+.shell.cl-light .cl-brand {
+  color: var(--ink);
 }
 
-.shell.cl-light .brand-name small {
+.shell.cl-light .brand-name b,
+.shell.cl-light .cl-brand-name b {
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.shell.cl-light .cl-brand-name em {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: #09090b;
+  color: #fce011;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  vertical-align: middle;
+}
+
+.shell.cl-light .brand-name small,
+.shell.cl-light .cl-brand-name small {
   display: block;
-  font-size: 9.5px;
+  font-size: 10px;
   color: var(--faint);
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
+}
+
+.shell.cl-light .cl-brand-mark {
+  background: #fce011;
+  border: 1px solid rgba(9, 9, 11, 0.08);
 }
 
 .shell.cl-light .topbar-nav {
@@ -175,11 +202,29 @@ body:has(.shell.cl-light) {
 
 .shell.cl-light .pj-title h1 {
   margin: 0;
-  font-size: 26px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 24px;
   font-weight: 800;
-  line-height: 1.15;
+  line-height: 1.2;
   letter-spacing: -0.02em;
   color: var(--ink);
+}
+
+.shell.cl-light .cl-trade-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: #09090b;
+  color: #fce011;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .shell.cl-light .pj-meta {
@@ -689,12 +734,172 @@ body:has(.shell.cl-light) {
   background: #ffffff;
   border: 1px solid var(--rule);
   border-radius: 14px;
+  color: var(--ink);
   box-shadow: none;
+}
+
+.shell.cl-light .panel-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--rule);
+  background: #ffffff;
+  border-radius: 14px 14px 0 0;
+  color: var(--ink);
+}
+
+.shell.cl-light .panel-head:only-child {
+  border-bottom: 0;
+  border-radius: 14px;
+}
+
+.shell.cl-light .panel-body {
+  padding: 14px 16px;
+}
+
+.shell.cl-light .toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.shell.cl-light .seg {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+}
+
+.shell.cl-light .seg button {
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 0;
+  background: transparent;
+  color: var(--graphite);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.shell.cl-light .seg button:hover {
+  background: #f4f4f5;
+  color: var(--ink);
 }
 
 .shell.cl-light .seg button.active {
   background: #09090b !important;
   color: #ffffff !important;
+}
+
+.shell.cl-light .search {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 12px;
+  min-width: 220px;
+}
+
+.shell.cl-light .search input {
+  border: 0 !important;
+  background: transparent !important;
+  color: var(--ink) !important;
+  height: 100%;
+  min-width: 0;
+  padding: 0;
+  box-shadow: none !important;
+}
+
+.shell.cl-light .table-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.shell.cl-light table.list {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.shell.cl-light table.list th {
+  text-align: left;
+  padding: 10px 14px;
+  font-size: 11.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--graphite);
+  background: #fafafa;
+  border-bottom: 1px solid var(--rule);
+}
+
+.shell.cl-light table.list td {
+  padding: 11px 14px;
+  border-bottom: 1px solid #f4f4f5;
+  color: var(--ink);
+  vertical-align: middle;
+}
+
+.shell.cl-light table.list tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.shell.cl-light table.list tbody tr:hover td {
+  background: #fafafa;
+}
+
+.shell.cl-light .badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: #f4f4f5;
+  border: 1px solid var(--rule);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.shell.cl-light .badge.ok {
+  background: var(--ok-wash);
+  border-color: #bbf7d0;
+  color: var(--ok);
+}
+
+.shell.cl-light .badge.warn {
+  background: var(--warn-wash);
+  border-color: #fde68a;
+  color: var(--warn);
+}
+
+.shell.cl-light button.ghost {
+  background: #ffffff;
+  border: 1px solid var(--rule);
+  color: var(--ink);
+  border-radius: 9px;
+  font-weight: 650;
+}
+
+.shell.cl-light button.ghost:hover:not(:disabled) {
+  background: #f4f4f5;
+}
+
+.shell.cl-light button.ghost.danger {
+  color: var(--danger);
+}
+
+.shell.cl-light button.ghost.danger:hover:not(:disabled) {
+  background: var(--danger-wash);
+  border-color: #fecaca;
 }
 
 .shell.cl-light .empty .primary {

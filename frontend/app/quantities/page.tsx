@@ -63,13 +63,17 @@ export default function QuantitiesPage() {
                       <td className="num">{p.walls}</td>
                       <td className="num">{Math.round(p.length_ft).toLocaleString()}</td>
                       <td>
-                        <div className="ph-acts">
-                          {(["xlsx", "csv", "pdf"] as const).map((k) => (
-                            <button key={k} type="button" className="ph-act" disabled={!p.walls || busy === `${p.id}-${k}`}
-                              title={p.walls ? `Download the ${k === "pdf" ? "marked-up plans PDF" : k === "xlsx" ? "Excel takeoff" : "CSV takeoff"}` : "Nothing is traced in this project yet"}
-                              onClick={() => void get(p.id, k)}>{busy === `${p.id}-${k}` ? "…" : k === "xlsx" ? "Excel" : k.toUpperCase()}</button>
-                          ))}
-                        </div>
+                        {p.trade === "roofing" ? (
+                          <span className="ph-pill">Roofing Doc Intake (Phase 1)</span>
+                        ) : (
+                          <div className="ph-acts">
+                            {(["xlsx", "csv", "pdf"] as const).map((k) => (
+                              <button key={k} type="button" className="ph-act" disabled={!p.walls || busy === `${p.id}-${k}`}
+                                title={p.walls ? `Download the ${k === "pdf" ? "marked-up plans PDF" : k === "xlsx" ? "Excel takeoff" : "CSV takeoff"}` : "Nothing is traced in this project yet"}
+                                onClick={() => void get(p.id, k)}>{busy === `${p.id}-${k}` ? "…" : k === "xlsx" ? "Excel" : k.toUpperCase()}</button>
+                            ))}
+                          </div>
+                        )}
                       </td>
                     </tr>
                   ))}
