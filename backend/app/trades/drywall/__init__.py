@@ -44,6 +44,16 @@ def _processing_steps(db, plan, shared):
     return steps(db, plan, shared)
 
 
+def _run_trade_pipeline(db, plan, project, created_by, runner):
+    from app.trades.drywall.processing import run_pipeline
+
+    return run_pipeline(db, plan, project, created_by, runner)
+
+
+from app.trades.drywall.processing import DRYWALL_PIPELINE_STAGES  # noqa: E402
+
+
 MODULE = TradeModule(key="drywall", label="Drywall", status=READY, export_slug="drywall_takeoff",
                      assistant_title="Drywall project assistant", routers=_routers, on_pdf_ready=_on_pdf_ready,
-                     summary_rows=_summary_rows, export=_export, processing_steps=_processing_steps)
+                     summary_rows=_summary_rows, export=_export, processing_steps=_processing_steps,
+                     trade_pipeline_stages=DRYWALL_PIPELINE_STAGES, run_trade_pipeline=_run_trade_pipeline)

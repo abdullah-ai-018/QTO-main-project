@@ -889,6 +889,12 @@ def refresh_page_after_corner(db, sheet: Sheet, words: list[dict] | None) -> Non
         read = PageRead.from_page(document[sheet.page_index])
         db.commit()
         _save_rendered_context(db, read, sheet, [])
+    try:
+        from app.services.documents.trade_processing import dispatch_trades_after_ocr
+
+        dispatch_trades_after_ocr(db, plan.id)
+    except Exception:  # noqa: BLE001
+        log.exception("Could not check post-OCR trade dispatch for PDF %s", plan.id)
 
 
 def refresh_page_after_ocr(db, sheet: Sheet, words: list[dict] | None) -> None:
@@ -910,6 +916,12 @@ def refresh_page_after_ocr(db, sheet: Sheet, words: list[dict] | None) -> None:
         read = PageRead.from_page(document[sheet.page_index])
         db.commit()
         _save_rendered_context(db, read, sheet, words or [])
+    try:
+        from app.services.documents.trade_processing import dispatch_trades_after_ocr
+
+        dispatch_trades_after_ocr(db, plan.id)
+    except Exception:  # noqa: BLE001
+        log.exception("Could not check post-OCR trade dispatch for PDF %s", plan.id)
 
 
 def archive_replaced(db: Session, new: PlanFile) -> int:
@@ -1255,8 +1267,20 @@ def processing_state(db: Session, plan: PlanFile) -> dict:
     # 4. ocr: no scanned page is still waiting for its OCR.
     ocr_step("ocr", waiting, "Reading scanned pages with OCR", "Scanned text was not read", "No scanned page is waiting for OCR")
 
-    # 5. Each trade this project is bid on adds its own steps (drywall classifies pages and finds wall tags; flooring
-    #    and roofing need nothing of their own yet). A trade the project did not choose is never waited for.
+    # 5. Each trade this project is bid on adds its own steps for backward-compatible gate assertions,
+    #    while trade_pipelines reports persisted, independent per-trade progress.
+    shared_steps = list(steps)
+    page_text_step = next((s for s in shared_steps if s["key"] == "page_text"), None)
+    shared_done = bool(
+        rendered and not refused and (page_text_step is None or page_text_step["state"] != RUNNING)
+    )
+    from app.services.documents.trade_processing import build_file_trade_pipelines
+
+    project = db.get(Project, plan.project_id)
+    trade_pipelines = build_file_trade_pipelines(
+        db, project, plan, shared_done=shared_done, render_failed=steps[0]["state"] == FAILED, overdue=overdue
+    )
+
     steps.extend(_trade_steps(db, plan, SharedProcessing(
         rendered=rendered, render_failed=steps[0]["state"] == FAILED, pages=pages, overdue=overdue)))
     # Classifying is shown before the OCR, the order estimators know.
@@ -1267,7 +1291,14 @@ def processing_state(db: Session, plan: PlanFile) -> dict:
     blocking = next((step["message"] for step in steps
                      if step["state"] == RUNNING and step["key"] not in BACKGROUND_STEPS
                      or refused and step["key"] == "render"), "")
-    return {"processing_done": not blocking, "steps": steps, "blocking": blocking}
+    return {
+        "processing_done": not blocking,
+        "shared_done": shared_done,
+        "shared_steps": shared_steps,
+        "trade_pipelines": trade_pipelines,
+        "steps": steps,
+        "blocking": blocking,
+    }
 
 
 def require_processed(db: Session, sheet: Sheet) -> None:

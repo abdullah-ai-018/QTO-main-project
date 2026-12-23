@@ -51,8 +51,8 @@ export interface PlanFile {
   created_at: string;
 }
 
-/** "waiting" is only used by the client's fallback (the backend sends done, running or failed). */
-export type ProcessingStepState = "done" | "running" | "failed" | "waiting";
+/** "waiting" is only used by the client's fallback (backend sends done/completed, running, queued, warning or failed). */
+export type ProcessingStepState = "done" | "completed" | "running" | "queued" | "warning" | "failed" | "waiting";
 
 /** One step of a PDF's processing: state and a message for the progress popup. */
 export interface ProcessingStep {
@@ -60,15 +60,44 @@ export interface ProcessingStep {
   label: string;
   state: ProcessingStepState;
   message: string | null;
+  error?: string | null;
 }
 
-/** GET /projects/{id}/processing: the project gate, and each PDF's own gate and steps. */
+export interface IdentifiedTradeSheet {
+  sheet_id: string;
+  sheet_number: string;
+  title: string;
+  page_number: number;
+  category: string;
+  confidence?: number;
+}
+
+export interface TradePipelineState {
+  trade: string;
+  label: string;
+  status: "queued" | "running" | "completed" | "warning" | "failed";
+  ready_to_open: boolean;
+  can_retry: boolean;
+  attempts?: number;
+  error: string | null;
+  warnings: string[];
+  identified_sheets: IdentifiedTradeSheet[];
+  stages: ProcessingStep[];
+}
+
+/** GET /projects/{id}/processing: the project gate, shared steps, and each selected trade's independent pipeline. */
 export interface ProcessingGate {
   processing_done: boolean;
+  shared_done?: boolean;
+  selected_trades?: string[];
+  trades?: TradePipelineState[];
   files: {
     file_id: string;
     filename: string;
     processing_done: boolean;
+    shared_done?: boolean;
+    shared_steps?: ProcessingStep[];
+    trade_pipelines?: TradePipelineState[];
     steps: ProcessingStep[];
     blocking?: unknown;
   }[];

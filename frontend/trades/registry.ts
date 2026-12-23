@@ -20,8 +20,9 @@ export const TRADES: Record<string, TradeConfig> = {
     Workspace: dynamic(() => import("./flooring/FlooringWorkspace"), { ssr: false }),
   },
   roofing: {
-    id: "roofing", label: "Roofing", status: "planned", accent: "#d97706", exportSlug: "roofing_takeoff",
-    assistantTitle: "Roofing project assistant", Workspace: PlannedTrade,
+    id: "roofing", label: "Roofing", status: "ready", accent: "#d97706", exportSlug: "roofing_takeoff",
+    assistantTitle: "Roofing project assistant",
+    Workspace: dynamic(() => import("./roofing/RoofingWorkspace"), { ssr: false }),
   },
 };
 

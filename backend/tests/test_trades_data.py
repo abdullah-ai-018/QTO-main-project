@@ -97,8 +97,8 @@ def test_downloads_per_trade_and_all_trades_together(world):
     http, _ = world
     alone = http.get("/projects/p/export.csv")
     assert alone.status_code == 200 and "drywall_takeoff" in alone.headers["content-disposition"]
-    assert http.get("/projects/p/export.csv?trade=roofing").status_code == 409  # not built yet: a clear message
-    assert "not built yet" in http.get("/projects/p/export.csv?trade=roofing").json()["detail"]
+    assert http.get("/projects/p/export.csv?trade=roofing").status_code == 409  # project p is not bid on roofing
+    assert "roofing" in http.get("/projects/p/export.csv?trade=roofing").json()["detail"].lower()
     assert http.get("/projects/p/export.csv?trade=plumbing").status_code == 404
 
     flooring = http.get("/projects/p/export.csv?trade=flooring")

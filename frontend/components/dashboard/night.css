@@ -36,22 +36,27 @@
 .dx .dx-add-plus { box-shadow: 0 14px 34px -8px rgba(252, 224, 17, .65), 0 0 0 5px rgba(255, 255, 255, .1); }
 
 /* the new project card and its upload */
-.dx .dx-modal { background: rgba(5, 5, 7, .6); }
-.dx .dx-sheet, .dx .dx-sheet.dx-glass { background: linear-gradient(160deg, rgba(40, 40, 46, .9), rgba(20, 20, 24, .86)); }
-.dx .dx-sheet input { background: rgba(255, 255, 255, .06); color-scheme: dark; }
-.dx .dx-sheet input:focus { border-color: var(--y); }
+.dx .dx-modal { background: rgba(5, 5, 7, .66); }
+.dx .dx-sheet, .dx .dx-sheet.dx-glass { background: linear-gradient(160deg, rgba(32, 32, 37, .95), rgba(16, 16, 20, .94)); }
+.dx .dx-sheet input { background: rgba(255, 255, 255, .05); border-color: rgba(255, 255, 255, .13); color-scheme: dark; }
+.dx .dx-sheet input:focus { border-color: var(--y); background: rgba(255, 255, 255, .075); box-shadow: 0 0 0 2px rgba(252, 224, 17, .16); }
 .dx .dx-sheet input::placeholder { color: #71717c; }
 .dx .dx-x { background: rgba(255, 255, 255, .09); }
 .dx .dx-btn.quiet { background: rgba(255, 255, 255, .07); border-color: var(--line); }
 .dx .dx-error { border-color: rgba(248, 113, 113, .4); background: rgba(127, 29, 29, .35); color: #fecaca; }
 /* the pill is white and yellow, so what is written on it stays dark */
-.dx .up { --ink: #101014; }
+.dx .up { --ink: #101014; padding-top: 10px; }
+.dx .up.done .up-goo { opacity: 0; }
+.dx .up.done .up-pill { background: var(--y); box-shadow: 0 0 0 4px rgba(252, 224, 17, .22), 0 12px 28px -8px rgba(252, 224, 17, .65); }
 .dx .up .up-pct { color: var(--y); }
 .dx .dx-proc { border-color: var(--line); background: rgba(255, 255, 255, .035); }
 .dx .dx-proc i { border-color: rgba(255, 255, 255, .18); background: transparent; }
 .dx .dx-proc li.running i { border-color: rgba(252, 224, 17, .22); border-top-color: var(--y); }
-.dx .dx-proc li.done i { border-color: var(--y); background: var(--y); }
-.dx .dx-proc li.done i::after { border-color: #09090b; }
+.dx .dx-proc li.done i, .dx .dx-proc li.completed i { border-color: var(--y); background: var(--y); }
+.dx .dx-proc li.done i::after, .dx .dx-proc li.completed i::after { border-color: #09090b; }
+.dx .dx-proc li.warning i { border-color: #f59e0b; background: rgba(245, 158, 11, .16); }
+.dx .dx-proc li.warning i::after { color: #fbbf24; }
+.dx .dx-proc li.warning small { color: #fcd34d; }
 .dx .dx-proc li.failed i { border-color: #dc2626; background: #dc2626; }
 .dx .dx-proc li.failed small { color: #fca5a5; }
 
@@ -68,4 +73,4 @@
    under the pointer as steps arrive, and "Open project" is on screen however short the window is. */
 .dx .dx-sheet { display: flex; flex-direction: column; }
 .dx .dx-sheet > * { flex: none; }
-.dx .dx-sheet > .dx-proc { flex: 0 1 340px; min-height: 100px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .16) transparent; }
+.dx .dx-sheet > .dx-proc { flex: 0 1 390px; min-height: 100px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, .16) transparent; }

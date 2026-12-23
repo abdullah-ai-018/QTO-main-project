@@ -150,17 +150,72 @@ def list_files(project_id: str, db: Session = Depends(get_db), user: User = Depe
 
 @router.get("/projects/{project_id}/processing")
 def project_processing(project_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """The project's processing gate: processing_done is true only when every PDF of the project is done (no PDF means
-    nothing to wait for). Each PDF has its steps (done, running or failed) and a message for the progress popup."""
-    get_project(db, project_id, user)
+    """The project's processing gate: shared PDF steps plus independent per-trade processing pipelines."""
+    from app.services.documents.trade_processing import aggregate_project_trades
+    from app.trades import registry
+
+    project = get_project(db, project_id, user)
     files = (db.query(PlanFile).filter(PlanFile.project_id == project_id, PlanFile.archived_at.is_(None))
              .order_by(PlanFile.created_at).all())
     states = [(f, processing_state(db, f)) for f in files]
+    file_entries = [
+        {
+            "file_id": f.id,
+            "filename": f.filename,
+            "processing_done": state["processing_done"],
+            "shared_done": state["shared_done"],
+            "shared_steps": state["shared_steps"],
+            "trade_pipelines": state["trade_pipelines"],
+            "steps": state["steps"],
+            "blocking": state["blocking"],
+        }
+        for f, state in states
+    ]
+    trades_summary = aggregate_project_trades(project, file_entries)
+    shared_done = all(entry["shared_done"] for entry in file_entries)
     return {
-        "processing_done": all(state["processing_done"] for _, state in states),
-        "files": [{"file_id": f.id, "filename": f.filename, "processing_done": state["processing_done"],
-                   "steps": state["steps"], "blocking": state["blocking"]} for f, state in states],
+        "processing_done": all(entry["processing_done"] for entry in file_entries),
+        "shared_done": shared_done,
+        "selected_trades": [m.key for m in registry.of_project(project)],
+        "trades": trades_summary,
+        "files": file_entries,
     }
+
+
+@router.post("/files/{file_id}/trades/{trade}/retry", status_code=202)
+def retry_trade_processing(file_id: str, trade: str, db: Session = Depends(get_db), user: User = Depends(require_editor)):
+    """Retry a failed or incomplete trade-specific processing pipeline without re-running shared PDF rendering or other trades."""
+    from app.services.documents.trade_processing import retry_trade_job
+
+    plan = get_file(db, file_id, user)
+    job = retry_trade_job(db, plan, trade, user.id)
+    return {"status": job.status, "trade": job.trade, "file_id": job.file_id, "attempts": job.attempts}
+
+
+@router.post("/projects/{project_id}/processing/retry", status_code=202)
+def retry_project_trade_processing(
+    project_id: str,
+    trade: str | None = None,
+    file_id: str | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_editor),
+):
+    """Retry failed/incomplete trade-specific jobs across a project (or specific trade/file)."""
+    from app.services.documents.trade_processing import retry_trade_job
+    from app.trades import registry
+
+    project = get_project(db, project_id, user)
+    q = db.query(PlanFile).filter(PlanFile.project_id == project_id, PlanFile.archived_at.is_(None), PlanFile.status == "ready")
+    if file_id:
+        q = q.filter(PlanFile.id == file_id)
+    files = q.order_by(PlanFile.created_at).all()
+    targets = [trade] if trade else [m.key for m in registry.of_project(project)]
+    queued: list[dict] = []
+    for f in files:
+        for t in targets:
+            job = retry_trade_job(db, f, t, user.id)
+            queued.append({"file_id": f.id, "trade": t, "status": job.status, "attempts": job.attempts})
+    return {"queued": queued}
 
 
 @router.post("/files/{file_id}/document-context/retry", status_code=202)

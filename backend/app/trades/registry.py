@@ -67,3 +67,25 @@ def run_pdf_ready_hooks(file_id: str, created_by: str, only: set[str] | None = N
                 module.on_pdf_ready(file_id, created_by)
             except Exception:  # noqa: BLE001 - the PDF stays usable; the trade reports its own problem
                 logging.getLogger(__name__).exception("Trade %s could not start after PDF %s was read", module.key, file_id)
+
+
+def run_scale_changed_hooks(db, sheet, old_ppf, user) -> None:
+    """Notify each trade bid on this sheet's project when the shared Sheet scale changes."""
+    from app.models import Project
+
+    project = db.get(Project, sheet.project_id)
+    modules = of_project(project) if project else enabled()
+    for module in modules:
+        if module.on_scale_changed:
+            module.on_scale_changed(db, sheet, old_ppf, user)
+
+
+def run_item_changed_hook(db, sheet, item, action: str, user) -> None:
+    """Notify the trade that owns `item`'s Classification whenever a shared TakeoffItem changes."""
+    from app.models import Classification
+
+    cls_row = db.get(Classification, item.classification_id)
+    trade = (cls_row.trade if cls_row else None) or "drywall"
+    module = get(trade)
+    if module and module.on_item_changed:
+        module.on_item_changed(db, sheet, item, action, user)

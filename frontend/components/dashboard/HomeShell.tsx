@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
-import type { User } from "@/lib/types";
+import type { PlanFile, Project, User } from "@/lib/types";
 import Brand from "@/components/layout/Brand";
 import TestSignOut from "@/components/layout/TestSignOut";
 import DashIcon from "./Icons";
@@ -59,15 +59,28 @@ export default function HomeShell({ active, title, processing = 0, query, onQuer
   const [user, setUser] = useState<User | null>(null);
   const [showForm, setShowForm] = useState(false);
   const [dropped, setDropped] = useState<File[]>([]);
+  const [resumeProject, setResumeProject] = useState<Project | null>(null);
+  const [resumeFilenames, setResumeFilenames] = useState<string[]>([]);
   const [over, setOver] = useState(false);
   useEffect(() => { api<User>("/auth/me").then(setUser).catch(() => undefined); }, []);
-  // The viewer's menu (New project) opens the projects screen with the form already open.
+  // The viewer's menu (New project) opens the projects screen with the form already open; `?processing=<id>` resumes Step 2 after refresh.
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("new") === "1") setShowForm(true);
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("new") === "1") setShowForm(true);
+    const procId = params.get("processing");
+    if (procId) {
+      Promise.all([api<Project>(`/projects/${procId}`), api<PlanFile[]>(`/projects/${procId}/files`)])
+        .then(([proj, files]) => {
+          setResumeProject(proj);
+          setResumeFilenames(files.map((f) => f.filename));
+          setShowForm(true);
+        })
+        .catch(() => undefined);
+    }
   }, []);
 
   const canCreate = !!user;
-  const openForm = (files: File[] = []) => { setDropped(files); setShowForm(true); };
+  const openForm = (files: File[] = []) => { setResumeProject(null); setResumeFilenames([]); setDropped(files); setShowForm(true); };
   const name = user?.name || user?.email?.split("@")[0] || "?";
   const status = processing ? `${processing} PDF${processing === 1 ? "" : "s"} processing` : "All PDFs processed";
 
@@ -94,7 +107,12 @@ export default function HomeShell({ active, title, processing = 0, query, onQuer
           {onQuery && (
             <label className="ph-search">
               <DashIcon name="search" size={15} />
-              <input value={query || ""} placeholder="Search" aria-label={`Search ${title}`} onChange={(e) => onQuery(e.target.value)} />
+              <input value={query || ""} placeholder={`Search ${title.toLowerCase()}…`} aria-label={`Search ${title}`} onChange={(e) => onQuery(e.target.value)} />
+              {query && (
+                <button type="button" className="ph-search-clear" aria-label={`Clear ${title} search`} onClick={() => onQuery("")}>
+                  ×
+                </button>
+              )}
             </label>
           )}
           <span className="ph-gap2" />
@@ -116,8 +134,11 @@ export default function HomeShell({ active, title, processing = 0, query, onQuer
       </div>
 
       {showForm && (
-        <NewProject initialFiles={dropped}
-          onClose={(created) => { setShowForm(false); setDropped([]); if (created) onCreated?.(); }}
+        <NewProject
+          initialFiles={dropped}
+          resumeProject={resumeProject}
+          resumeFilenames={resumeFilenames}
+          onClose={(created) => { setShowForm(false); setDropped([]); setResumeProject(null); setResumeFilenames([]); if (created) onCreated?.(); }}
           onOpen={(p, uploaded) => router.push(`/projects/${p.id}${uploaded ? "?uploaded=1" : ""}`)} />
       )}
     </div>

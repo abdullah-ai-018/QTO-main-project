@@ -12,6 +12,7 @@ from app.core import trade_scope
 from app.services.ai import wall_workflow
 from app.services.takeoff import materials
 from app.services.takeoff.geometry import compute_quantity, validate_holes, validate_points
+from app.trades import registry as trade_registry
 
 router = APIRouter(tags=["takeoff"])
 
@@ -66,6 +67,8 @@ def create_item(sheet_id: str, body: ItemIn, db: Session = Depends(get_db),
                      evidence={"source": "manual", "approved_by": user.email, "approved_at": now,
                                "history": [{"at": now, "by": user.email, "action": "drawn by hand"}]})
     db.add(it)
+    db.flush()
+    trade_registry.run_item_changed_hook(db, s, it, "created", user)
     db.commit()
     return it
 
@@ -104,6 +107,7 @@ def update_item(item_id: str, body: ItemPatch, db: Session = Depends(get_db),
         if it.quantity != old and it.kind != "count":
             changes.append(f"{old or 0:.1f} -> {it.quantity or 0:.1f}")
         _log(it, user, "; ".join(changes))
+    trade_registry.run_item_changed_hook(db, s, it, "updated", user)
     db.commit()
     return it
 
@@ -114,6 +118,9 @@ def delete_item(item_id: str, db: Session = Depends(get_db), user: User = Depend
     if not it.deleted_at:
         it.deleted_at = datetime.now(timezone.utc)
         _log(it, user, "deleted")
+        s = db.get(Sheet, it.sheet_id)
+        if s:
+            trade_registry.run_item_changed_hook(db, s, it, "deleted", user)
         db.commit()
     return Response(status_code=204)
 
@@ -127,6 +134,7 @@ def restore_item(item_id: str, db: Session = Depends(get_db), user: User = Depen
         s = db.get(Sheet, it.sheet_id)
         it.quantity = compute_quantity(it.kind, it.points, s.pixels_per_foot, it.holes)  # scale may have changed
         _log(it, user, "restored")
+        trade_registry.run_item_changed_hook(db, s, it, "restored", user)
         db.commit()
     return it
 
@@ -156,5 +164,7 @@ def duplicate_item(item_id: str, body: DuplicateIn, db: Session = Depends(get_db
                        holes=holes, quantity=compute_quantity(src.kind, points, sheet.pixels_per_foot, holes),
                        created_by=user.id, evidence=evidence)
     db.add(copy)
+    db.flush()
+    trade_registry.run_item_changed_hook(db, sheet, copy, "created", user)
     db.commit()
     return copy

@@ -22,6 +22,7 @@ from app.services.documents.pdf_processing import require_processed
 from app.services.documents.scale_verification import recalculate_quantities
 from app.services.documents.search import search_sheets
 from app.services.facts import store as facts
+from app.trades import registry as trade_registry
 
 router = APIRouter(tags=["sheets"])
 IMAGE_HEADERS = {"Cache-Control": "private, max-age=86400"}
@@ -57,6 +58,7 @@ def update_sheet(sheet_id: str, body: SheetPatch, db: Session = Depends(get_db),
                  user: User = Depends(require_editor)):
     get_sheet(db, sheet_id, user)
     s = db.query(Sheet).filter_by(id=sheet_id).populate_existing().with_for_update().one()
+    old_ppf = s.pixels_per_foot
     data = body.model_dump(exclude_unset=True)
     verified = data.pop("scale_verified", None)
     explicitly_unverified = verified is False
@@ -87,6 +89,7 @@ def update_sheet(sheet_id: str, body: SheetPatch, db: Session = Depends(get_db),
         s.scale_verification = None
     if scale_changed:
         recalculate_quantities(db, s)
+        trade_registry.run_scale_changed_hooks(db, s, old_ppf, user)
     _record_facts(db, s, data, verified, user)
     db.commit()
     return s

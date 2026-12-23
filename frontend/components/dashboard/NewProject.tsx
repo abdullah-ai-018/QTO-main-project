@@ -6,12 +6,15 @@ import { useTradeCatalogue } from "@/lib/trades";
 import { usePopup } from "@/lib/popup";
 import type { Project } from "@/lib/types";
 import DashIcon from "./Icons";
-import ProcessList from "./ProcessList";
+import ProcessList, { type GateSummary } from "./ProcessList";
 import UploadPill, { type UploadState } from "./UploadPill";
 
 interface Props {
   /** PDFs dropped on the dashboard before the form was opened: uploaded as soon as the project exists. */
   initialFiles?: File[];
+  /** Existing project & already-uploaded PDFs restored after refreshing the Processing screen. */
+  resumeProject?: Project | null;
+  resumeFilenames?: string[];
   /** Closed without opening the project; `created` says a project was made, so the list must be read again. */
   onClose: (created: boolean) => void;
   onOpen: (project: Project, uploaded: boolean) => void;
@@ -20,8 +23,8 @@ interface Props {
 const isPdf = (f: File) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf");
 
 /** Two steps in one glass card: the project's details, then its plan PDFs. */
-export default function NewProject({ initialFiles = [], onClose, onOpen }: Props) {
-  const [project, setProject] = useState<Project | null>(null);
+export default function NewProject({ initialFiles = [], resumeProject = null, resumeFilenames = [], onClose, onOpen }: Props) {
+  const [project, setProject] = useState<Project | null>(resumeProject);
   const [form, setForm] = useState({ name: "", client: "", address: "", bid_due_date: "" });
   // Which trades this job is bid on. Drywall is ticked to start with because most jobs are, and a job must have at
   // least one trade; the rest is the estimator's choice and can still be changed on the project page later.
@@ -34,16 +37,31 @@ export default function NewProject({ initialFiles = [], onClose, onOpen }: Props
 
   const [queue, setQueue] = useState<File[]>([]);
   const [index, setIndex] = useState(0);
-  const [state, setState] = useState<UploadState>("idle");
-  const [sent, setSent] = useState(0);
-  const [saved, setSaved] = useState(false);
-  const [uploaded, setUploaded] = useState<string[]>([]);
+  const [state, setState] = useState<UploadState>(resumeFilenames.length ? "done" : "idle");
+  const [sent, setSent] = useState(resumeFilenames.length ? 100 : 0);
+  const [saved, setSaved] = useState(resumeFilenames.length > 0);
+  const [uploaded, setUploaded] = useState<string[]>(resumeFilenames);
   const sending = useRef(false);
   const [settled, setSettled] = useState(false); // the processing has nothing left to wait for
+  const [gateSummary, setGateSummary] = useState<GateSummary | null>(null);
   const [opening, setOpening] = useState(false);
 
   const locked = busy || state === "uploading"; // closing mid-way would lose sight of what is being saved
-  const close = () => { if (!locked) onClose(!!project); };
+  const clearProcessingParam = useCallback(() => {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("processing")) {
+        url.searchParams.delete("processing");
+        window.history.replaceState(null, "", url.pathname + url.search);
+      }
+    } catch { /* ignore */ }
+  }, []);
+  const close = () => {
+    if (!locked) {
+      clearProcessingParam();
+      onClose(!!project);
+    }
+  };
   const box = usePopup<HTMLDivElement>(close);
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => setForm({ ...form, [k]: e.target.value });
 
@@ -89,7 +107,8 @@ export default function NewProject({ initialFiles = [], onClose, onOpen }: Props
 
   useEffect(() => { if (state === "done" && settled) box.current?.querySelector<HTMLButtonElement>("[data-open]")?.focus(); }, [state, settled, box]);
 
-  const ready = uploaded.length > 0 && state !== "uploading" && settled;
+  const ready = uploaded.length > 0 && state !== "uploading" && settled && !(gateSummary?.hasFailures);
+  const canOpenProject = uploaded.length > 0 && state !== "uploading" && Boolean(gateSummary?.sharedDone) && Boolean(gateSummary?.anyTradeReady || gateSummary?.allSettled);
   const heading = !project ? "New project" : ready ? "Your plan set is ready" : uploaded.length ? "Processing the plan set" : "Upload the plan set";
 
   async function create(e: React.FormEvent) {
@@ -99,6 +118,11 @@ export default function NewProject({ initialFiles = [], onClose, onOpen }: Props
     try {
       const made = await api<Project>("/projects", { body: { ...form, bid_due_date: form.bid_due_date || null, trades } });
       setProject(made);
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set("processing", made.id);
+        window.history.replaceState(null, "", url.pathname + url.search);
+      } catch { /* ignore */ }
       if (initialFiles.length) addFiles(initialFiles, made);
     } catch (err) {
       setError((err as Error).message);
@@ -122,9 +146,9 @@ export default function NewProject({ initialFiles = [], onClose, onOpen }: Props
           <form onSubmit={create}>
             <div className="dx-fields">
               <label className="wide">Project name<input required autoFocus value={form.name} onChange={set("name")} placeholder="e.g. 120 Main St, 3rd floor fit-out" /></label>
-              <label>Client / GC<input value={form.client} onChange={set("client")} /></label>
+              <label>Client / GC<input value={form.client} onChange={set("client")} placeholder="e.g. Turner Construction" /></label>
               <label>Bid due<input type="date" value={form.bid_due_date} onChange={set("bid_due_date")} /></label>
-              <label className="wide">Site address<input value={form.address} onChange={set("address")} /></label>
+              <label className="wide">Site address<input value={form.address} onChange={set("address")} placeholder="e.g. 616 Hartman Lane, Queens, NY" /></label>
             </div>
             {catalogue.length > 1 && (
               <fieldset className="dx-trades">
@@ -175,19 +199,19 @@ export default function NewProject({ initialFiles = [], onClose, onOpen }: Props
             )}
             {error && <div className="dx-error" role="alert">{error}</div>}
             {/* a new upload starts the checklist again */}
-            {uploaded.length > 0 && <ProcessList key={uploaded.length} projectId={project.id} onSettled={setSettled} />}
+            {uploaded.length > 0 && <ProcessList key={uploaded.length} projectId={project.id} onSettled={setSettled} onGateChange={setGateSummary} />}
             <footer>
               {state === "done" && (
                 <button type="button" className="dx-btn quiet" onClick={() => { setState("idle"); setQueue([]); }}>Upload another</button>
               )}
               {!uploaded.length ? (
-                <button type="button" className="dx-btn quiet" disabled={locked} onClick={() => { setOpening(true); onOpen(project, false); }}>
+                <button type="button" className="dx-btn quiet" disabled={locked} onClick={() => { clearProcessingParam(); setOpening(true); onOpen(project, false); }}>
                   Skip, upload later <DashIcon name="arrow" size={14} />
                 </button>
               ) : (
-                <button type="button" data-open className="dx-btn" disabled={opening}
-                  title={ready ? undefined : "The processing carries on while you are inside the project"}
-                  onClick={() => { setOpening(true); onOpen(project, true); }}>
+                <button type="button" data-open className="dx-btn" disabled={opening || !canOpenProject}
+                  title={canOpenProject ? undefined : "Waiting for shared document processing and selected trade preparation"}
+                  onClick={() => { clearProcessingParam(); setOpening(true); onOpen(project, true); }}>
                   {opening ? "Opening…" : "Open project"} <DashIcon name="arrow" size={14} />
                 </button>
               )}

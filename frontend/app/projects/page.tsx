@@ -29,6 +29,8 @@ function matches(p: Project, filter: string): boolean {
 }
 
 const FILTER_LABELS: [string, string][] = [["open", "Open"], ["all", "All"], ["closed", "Closed"], ["due", "Due soon"], ["won", "Won"], ["lost", "Lost"]];
+const TRADE_FILTERS: [string, string][] = [["all", "All trades"], ["drywall", "Drywall"], ["flooring", "Flooring"], ["roofing", "Roofing"]];
+const TRADE_NAMES: Record<string, string> = { drywall: "Drywall", flooring: "Flooring", roofing: "Roofing" };
 
 export default function ProjectsPage() {
   const [projects, setProjects] = useState<Project[] | null>(null);
@@ -36,12 +38,20 @@ export default function ProjectsPage() {
   const [error, setError] = useState("");
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState("open");
+  const [tradeFilter, setTradeFilter] = useState("all");
+  const [sortBy, setSortBy] = useState<"due" | "updated" | "name" | "sheets">("due");
 
   const load = useCallback(() => {
     api<Project[]>("/projects").then(setProjects).catch((e) => setError(e.message));
     api<DashboardData>("/dashboard").then(setStats).catch((e) => setError(e.message));
   }, []);
   useEffect(() => { load(); }, [load]);
+
+  const processingByProject = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const p of stats?.projects || []) map[p.id] = p.processing;
+    return map;
+  }, [stats]);
 
   const processing = stats ? stats.projects.reduce((n, p) => n + p.processing, 0) : 0;
   useEffect(() => {
@@ -56,9 +66,15 @@ export default function ProjectsPage() {
     const needle = q.trim().toLowerCase();
     return all
       .filter((p) => (needle ? true : matches(p, filter))) // a search looks through every project
+      .filter((p) => tradeFilter === "all" || (p.trades || ["drywall"]).includes(tradeFilter))
       .filter((p) => !needle || `${p.name} ${p.client} ${p.address}`.toLowerCase().includes(needle))
-      .sort((a, b) => (a.bid_due_date || "9999").localeCompare(b.bid_due_date || "9999"));
-  }, [projects, all, q, filter]);
+      .sort((a, b) => {
+        if (sortBy === "updated") return (b.updated_at || "").localeCompare(a.updated_at || "");
+        if (sortBy === "name") return a.name.localeCompare(b.name);
+        if (sortBy === "sheets") return b.sheet_count - a.sheet_count;
+        return (a.bid_due_date || "9999").localeCompare(b.bid_due_date || "9999");
+      });
+  }, [projects, all, q, filter, tradeFilter, sortBy]);
 
   const counts: Record<string, number> = {
     all: all.length,
@@ -82,9 +98,23 @@ export default function ProjectsPage() {
               <div className="ph-bar">
                 <div className="ph-chips" role="group" aria-label="Filter">
                   {FILTER_LABELS.map(([id, label]) => (
-                    <button key={id} type="button" className={filter === id ? "on" : ""} aria-pressed={filter === id}
+                    <button key={id} type="button" className={`ph-chip ${filter === id ? "on" : ""}`} aria-pressed={filter === id}
                       onClick={() => { setFilter(id); setQ(""); }}>{label}<em>{counts[id] ?? 0}</em></button>
                   ))}
+                </div>
+                <div className="ph-controls">
+                  <div className="ph-trade-seg" role="group" aria-label="Trade filter">
+                    {TRADE_FILTERS.map(([tid, tlabel]) => (
+                      <button key={tid} type="button" className={tradeFilter === tid ? "on" : ""} aria-pressed={tradeFilter === tid}
+                        onClick={() => setTradeFilter(tid)}>{tlabel}</button>
+                    ))}
+                  </div>
+                  <select className="ph-sort" aria-label="Sort projects" value={sortBy} onChange={(e) => setSortBy(e.target.value as typeof sortBy)}>
+                    <option value="due">Sort: Bid due</option>
+                    <option value="updated">Sort: Recent</option>
+                    <option value="sheets">Sort: Sheets</option>
+                    <option value="name">Sort: Name</option>
+                  </select>
                 </div>
               </div>
               {shown === null && <p className="ph-none">Loading projects…</p>}
@@ -96,14 +126,36 @@ export default function ProjectsPage() {
                 {shown?.map((p) => {
                   const due = dueText(p.bid_due_date);
                   const live = due && !["won", "lost", "submitted"].includes(p.status);
+                  const statusMeta = STATUS[p.status] || { label: p.status, cls: "" };
+                  const trades = p.trades?.length ? p.trades : ["drywall"];
+                  const sub = [p.client, p.address].filter(Boolean).join(" · ");
+                  const procCount = processingByProject[p.id] || 0;
                   return (
                     <Link key={p.id} href={`/projects/${p.id}`} className="ph-card" title={p.name}>
-                      <i><DashIcon name="projects" size={18} /></i>
-                      <span>
-                        <b>{p.name}</b>
-                        <small>{[p.client, p.address].filter(Boolean).join(" · ") || "No client yet"}</small>
-                        <small>{p.sheet_count} {p.sheet_count === 1 ? "sheet" : "sheets"} · {STATUS[p.status]?.label || p.status}{live && <span className="due"> · {due.text.toLowerCase()}</span>}</small>
-                      </span>
+                      <div className="ph-card-top">
+                        <span className="ph-card-ico"><DashIcon name="projects" size={17} /></span>
+                        <div className="ph-card-tags">
+                          {procCount > 0 && <span className="ph-card-proc">Processing</span>}
+                          {trades.map((tr) => (
+                            <span key={tr} className={`ph-trade-tag ${tr}`}>{TRADE_NAMES[tr] || tr}</span>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="ph-card-body">
+                        <div className="ph-card-title">{p.name}</div>
+                        <div className={`ph-card-sub ${sub ? "" : "is-empty"}`}>{sub || "No client assigned"}</div>
+                      </div>
+                      <div className="ph-card-foot">
+                        <div className="ph-card-meta">
+                          <span className={`ph-card-sheets ${p.sheet_count === 0 ? "zero" : ""}`}>
+                            {p.sheet_count} {p.sheet_count === 1 ? "sheet" : "sheets"}
+                          </span>
+                          <span className={`ph-card-status ${statusMeta.cls}`}>{statusMeta.label}</span>
+                        </div>
+                        {live && due && (
+                          <span className={`ph-card-due ${due.cls}`}>{due.text}</span>
+                        )}
+                      </div>
                     </Link>
                   );
                 })}

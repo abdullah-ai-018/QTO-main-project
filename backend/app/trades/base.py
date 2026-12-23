@@ -62,10 +62,25 @@ class TradeModule:
     # Runs after a PDF has been read (shared processing done): (file_id, created_by_user_id) -> None.
     on_pdf_ready: Callable[[str, str], None] | None = None
 
+    # Runs in the same DB transaction when a shared Sheet scale changes: (db, sheet, old_ppf, user) -> None.
+    on_scale_changed: Callable[[Session, object, object, object], None] | None = None
+
+    # Runs in the same DB transaction when a shared TakeoffItem belonging to this trade changes:
+    # (db, sheet, item, action, user) -> None.
+    on_item_changed: Callable[[Session, object, object, str, object], None] | None = None
+
     # The trade's own steps in a PDF's processing gate, after the shared ones (render, page text, title blocks, OCR):
     # (db, plan_file) -> [{"key", "label", "state", "message"}]. Only runs for projects that chose this trade.
     # None = the trade needs nothing of its own, so a PDF is ready for it as soon as the shared steps are done.
     processing_steps: Callable[[Session, object], list[dict]] | None = None
+
+    # Ordered trade-specific processing pipeline stages executed after shared PDF processing:
+    # tuple of (stage_key, stage_label).
+    trade_pipeline_stages: tuple[tuple[str, str], ...] = field(default_factory=tuple)
+
+    # Real backend trade pipeline executor:
+    # (db, plan_file, project, created_by, stage_runner) -> None.
+    run_trade_pipeline: Callable[..., None] | None = None
 
     # Extra database statements for this trade's own tables, applied by core/migrate.py. Idempotent SQL only.
     migrations: tuple[str, ...] = field(default_factory=tuple)

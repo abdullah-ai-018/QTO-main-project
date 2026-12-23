@@ -74,6 +74,7 @@ def _already_ready(file_id: str) -> bool:
 
 def _process_file(file_id: str, created_by: str | None) -> None:
     from app.services.documents.pdf_processing import process_file
+    from app.services.documents.trade_processing import dispatch_trade_processing
 
     try:
         process_file(file_id)
@@ -82,8 +83,7 @@ def _process_file(file_id: str, created_by: str | None) -> None:
         raise
     _queue_scanned_ocr(file_id)
     try:
-        if created_by is not None:
-            _start_uploaded_wall_catalog(file_id, created_by)
+        dispatch_trade_processing(file_id, created_by)
     finally:
         if settings.context_database_url:
             try:
@@ -125,6 +125,14 @@ def _start_uploaded_wall_catalog(file_id: str, created_by: str) -> None:
     from app.trades import registry
 
     registry.run_pdf_ready_hooks(file_id, created_by)
+
+
+@celery_app.task(name="trade.process_file", time_limit=settings.ai_job_task_hard_limit_s,
+                 soft_time_limit=settings.ai_job_task_soft_limit_s)
+def process_trade_file_task(file_id: str, trade: str, created_by: str | None = None, retry_failed_only: bool = False) -> dict:
+    from app.services.documents.trade_processing import execute_trade_job
+
+    return execute_trade_job(file_id, trade, created_by, retry_failed_only=retry_failed_only)
 
 
 @celery_app.task(name="run_ai_job", time_limit=settings.ai_job_task_hard_limit_s,

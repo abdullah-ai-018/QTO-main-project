@@ -85,16 +85,18 @@
 .dx-error { padding: 10px 14px; border-radius: 12px; border: 1px solid rgba(225, 29, 72, .4); background: rgba(255, 228, 233, .9); color: #9f1239; }
 
 /* ---------------------------------------------------------------- new project */
-.dx-modal { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 16px; background: rgba(15, 23, 42, .3); backdrop-filter: blur(8px); animation: dx-fadein .25s both; }
-.dx .dx-sheet { width: min(560px, 100%); max-height: calc(100vh - 32px); overflow: auto; padding: 20px 22px; border-radius: 24px; background: linear-gradient(160deg, rgba(255, 255, 255, .92), rgba(255, 255, 255, .78)); animation: dx-pop .45s cubic-bezier(.2, 1.15, .3, 1) both; }
+.dx-modal { position: fixed; inset: 0; z-index: 80; display: flex; align-items: flex-start; justify-content: center; overflow-y: auto; padding: 20px 16px; background: rgba(15, 23, 42, .3); backdrop-filter: blur(8px); animation: dx-fadein .25s both; }
+.dx .dx-sheet { width: min(560px, 100%); margin: auto; max-height: calc(100vh - 40px); overflow: auto; padding: 22px 24px; border-radius: 22px; background: linear-gradient(160deg, rgba(255, 255, 255, .92), rgba(255, 255, 255, .78)); animation: dx-pop .45s cubic-bezier(.2, 1.15, .3, 1) both; }
 .dx-sheet header, .dx-sheet footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.dx-sheet footer { justify-content: flex-end; margin-top: 18px; }
-.dx-x { width: 30px; height: 30px; flex: none; border: 0; border-radius: 50%; background: rgba(16, 16, 24, .08); font-size: 18px !important; line-height: 1; }
-.dx-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
+.dx-sheet header { padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.dx-sheet footer { justify-content: flex-end; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--line); }
+.dx-x { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border: 0; border-radius: 50%; background: rgba(16, 16, 24, .08); color: var(--soft); font-size: 18px !important; line-height: 1; transition: background .15s, color .15s; }
+.dx-x:hover:not(:disabled) { background: rgba(255, 255, 255, .16); color: var(--ink); }
+.dx-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; margin-top: 16px; }
 .dx-fields label { display: grid; gap: 6px; font-size: 12px; font-weight: 700; color: var(--soft); }
 .dx-fields .wide { grid-column: 1 / -1; }
-.dx .dx-sheet input { width: 100%; min-width: 0; height: 40px; padding: 0 13px; border-radius: 12px; border: 1px solid var(--line); background: #fff; color: var(--ink); color-scheme: light; box-shadow: none; }
-.dx .dx-sheet input:focus { border-color: var(--ink); outline: none; box-shadow: 0 0 0 3px rgba(252, 224, 17, .2); }
+.dx .dx-sheet input { width: 100%; min-width: 0; height: 42px; padding: 0 13px; border-radius: 12px; border: 1px solid var(--line); background: #fff; color: var(--ink); color-scheme: light; box-shadow: none; transition: border-color .15s, background .15s, box-shadow .15s; }
+.dx .dx-sheet input:focus { border-color: var(--ink); outline: none; box-shadow: 0 0 0 2px rgba(252, 224, 17, .18); }
 @keyframes dx-pop { from { opacity: 0; transform: translateY(26px) scale(.94); } }
 @keyframes dx-fadein { from { opacity: 0; } }
 @keyframes dx-rise { from { opacity: 0; transform: translateY(18px); } }
@@ -121,19 +123,21 @@
 }
 
 /* ---------------------------------------------------------------- which trades this job is bid on (new project) */
-.dx-trades { margin: 16px 0 0; padding: 0; border: 0; }
+.dx-trades { margin: 18px 0 0; padding: 0; border: 0; }
 .dx-trades legend { padding: 0; font-size: 12px; font-weight: 700; color: var(--soft); }
-.dx-trades-why { margin: 4px 0 9px; font-size: 11.5px; color: var(--faint); line-height: 1.5; }
-.dx-trade-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.dx-trades-why { margin: 4px 0 10px; font-size: 11.5px; color: var(--faint); line-height: 1.5; }
+.dx-trade-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .dx-trade {
-  display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
-  padding: 9px 13px; border: 1px solid var(--line); border-radius: 12px;
-  font-size: 13px; font-weight: 700; color: var(--ink); transition: border-color .18s, background .18s;
+  display: flex; align-items: center; gap: 9px; cursor: pointer;
+  padding: 10px 13px; border: 1px solid var(--line); border-radius: 12px;
+  background: rgba(255, 255, 255, .025); font-size: 13px; font-weight: 700; color: var(--ink);
+  transition: border-color .18s, background .18s, box-shadow .18s;
 }
-.dx-trade:hover { border-color: var(--ink); }
-.dx-trade.on { border-color: var(--y); background: rgba(252, 224, 17, .16); }
+.dx-trade:hover { border-color: rgba(255, 255, 255, .32); background: rgba(255, 255, 255, .05); }
+.dx-trade.on { border-color: var(--y); background: rgba(252, 224, 17, .13); box-shadow: inset 0 0 0 1px rgba(252, 224, 17, .2); }
 .dx-trade.planned { opacity: .72; }
 .dx-trade small { font-size: 10px; font-weight: 600; color: var(--faint); }
 /* the sheet's own input rule sizes text boxes; a tickbox has to win it back */
-.dx .dx-sheet .dx-trade input { width: 15px; height: 15px; min-width: 0; margin: 0; padding: 0; border-radius: 4px; accent-color: var(--y); box-shadow: none; }
+.dx .dx-sheet .dx-trade input { width: 16px; height: 16px; min-width: 0; flex: none; margin: 0; padding: 0; border-radius: 4px; accent-color: var(--y); box-shadow: none; }
+@media (max-width: 520px) { .dx-trade-row { grid-template-columns: 1fr; } }
 .dx-trades-warn { margin: 8px 0 0; font-size: 11.5px; color: var(--faint); }

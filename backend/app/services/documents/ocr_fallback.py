@@ -479,6 +479,14 @@ def fail_queued_page(db: Session, sheet_id: str, reason: str) -> None:
     if page is not None:
         page.ocr = failed_state(reason)
         db.commit()
+        sheet = db.get(Sheet, sheet_id)
+        if sheet is not None:
+            try:
+                from app.services.documents.trade_processing import dispatch_trades_after_ocr
+
+                dispatch_trades_after_ocr(db, sheet.file_id)
+            except Exception:  # noqa: BLE001
+                log.exception("Could not check post-OCR trade dispatch after failed OCR queue on %s", sheet_id)
 
 
 def waiting_counts(db: Session, file_ids: list[str]) -> dict[str, int]:

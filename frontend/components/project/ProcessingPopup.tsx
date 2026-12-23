@@ -60,7 +60,15 @@ export function useProcessing(): ProcessingView | null {
   return useContext(ProcessingContext);
 }
 
-const STEP_CLASS: Record<ProcessingStepState, string> = { running: "active", done: "done", failed: "", waiting: "waiting" };
+const STEP_CLASS: Record<ProcessingStepState, string> = {
+  running: "active",
+  done: "done",
+  completed: "done",
+  failed: "",
+  warning: "",
+  queued: "waiting",
+  waiting: "waiting",
+};
 
 function StepList({ steps }: { steps: ProcessingStep[] }) {
   return (
@@ -68,7 +76,7 @@ function StepList({ steps }: { steps: ProcessingStep[] }) {
       {steps.map((s) => (
         <li key={s.key} className={`po-step ${STEP_CLASS[s.state]}`}>
           <span className="po-dot" aria-hidden="true">
-            {s.state === "running" ? <span className="po-mini" /> : s.state === "done" ? "✓" : s.state === "failed" ? "!" : ""}
+            {s.state === "running" ? <span className="po-mini" /> : (s.state === "done" || s.state === "completed") ? "✓" : (s.state === "failed" || s.state === "warning") ? "!" : ""}
           </span>
           <span>
             {s.label}
@@ -145,7 +153,13 @@ export default function ProcessingPopup({ projectId, uploading = false, modal = 
         setSnap({
           loaded: true,
           done: gate.processing_done === true,
-          steps: files.flatMap((f) => fromBackend(f.steps ?? [], several ? f.filename : null)),
+          steps: files.flatMap((f) => {
+            const base = f.shared_steps ?? f.steps ?? [];
+            const tradeSteps = (f.trade_pipelines ?? []).flatMap((tp) =>
+              tp.stages.map((st) => ({ ...st, label: `${tp.label}: ${st.label}` }))
+            );
+            return fromBackend([...base, ...tradeSteps], several ? f.filename : null);
+          }),
         });
       } catch {
         /* keep the last status; the next tick tries again */

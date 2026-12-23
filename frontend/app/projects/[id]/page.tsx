@@ -18,10 +18,9 @@ import { useJobTrade } from "@/lib/trades";
 import TradeExport from "@/components/project/TradeExport";
 import ProjectTrades from "@/components/project/ProjectTrades";
 import { dueText, sheetTypeLabel, STATUS } from "@/lib/format";
-import type { PlanFile, Project, Sheet } from "@/lib/types";
+import type { IdentifiedTradeSheet, PlanFile, ProcessingGate, Project, Sheet } from "@/lib/types";
 
 type Tab = "sheets" | "conditions" | "summary";
-type SheetFilter = "all" | "plans" | "ceilings" | "other";
 
 /** A page's picture, fetched when it is about to be seen: a long set opens at once instead of loading every page first. */
 function Thumb({ sheet }: { sheet: Sheet }) {
@@ -29,15 +28,34 @@ function Thumb({ sheet }: { sheet: Sheet }) {
     alt={`${sheet.number} thumbnail`} />;
 }
 
-function scaleBadge(s: Sheet) {
+function verificationBadge(s: Sheet) {
   if (s.scale_verified && s.pixels_per_foot) {
-    return <span className="badge ok" title="Verified scale">{s.scale_text || "Verified scale"}</span>;
+    return (
+      <span className="badge ok" title={`Verified scale: ${s.scale_text || `${s.pixels_per_foot.toFixed(1)} px/ft`}`}>
+        ✓ Verified
+      </span>
+    );
   }
-  return <span className="badge warn" title={s.scale_text || "Set a scale before annotating"}>Verify scale</span>;
+  if (s.pixels_per_foot) {
+    return (
+      <span className="badge warn" title="Scale detected from drawing — verify before measuring">
+        Detected
+      </span>
+    );
+  }
+  return <span className="badge" title="No scale set — calibrate inside Takeoff Studio">No scale</span>;
 }
 
-const kindOf = (sheetType: string | null): SheetFilter =>
-  sheetType === "floor_plan" ? "plans" : sheetType === "reflected_ceiling_plan" ? "ceilings" : "other";
+type SheetFilter = "all" | "valid" | "verified" | "detected" | "no_scale" | "other";
+
+const VALID_TYPES_BY_TRADE: Record<string, Set<string>> = {
+  drywall: new Set(["floor_plan", "reflected_ceiling_plan", "wall_schedule"]),
+  flooring: new Set(["floor_plan", "finish_schedule"]),
+  roofing: new Set([
+    "Roof Plan", "Roof Framing Plan", "Roof Demolition Plan", "Roof Assembly Schedule",
+    "Roof Detail", "Building Section", "Building Elevation", "Roof Drainage Plan", "Roofing Specification",
+  ]),
+};
 
 export default function ProjectPage() {
   const { id } = useParams<{ id: string }>();
@@ -51,6 +69,7 @@ export default function ProjectPage() {
   const [project, setProject] = useState<Project | null>(null);
   const [files, setFiles] = useState<PlanFile[]>([]);
   const [sheets, setSheets] = useState<Sheet[]>([]);
+  const [processingGate, setProcessingGate] = useState<ProcessingGate | null>(null);
   const [workflows, setWorkflows] = useState<WallDocumentStatus[]>([]);
   const [workflowError, setWorkflowError] = useState("");
   const [tab, setTab] = useState<Tab>("sheets");
@@ -60,6 +79,8 @@ export default function ProjectPage() {
   const [over, setOver] = useState(false);
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<SheetFilter>("all");
+  const [verifyingId, setVerifyingId] = useState<string | null>(null);
+  const [retryingTrade, setRetryingTrade] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const replaceInput = useRef<HTMLInputElement>(null);
   const replacing = useRef<PlanFile | null>(null);
@@ -74,12 +95,14 @@ export default function ProjectPage() {
   }, []);
 
   const loadSheets = useCallback(async () => {
-    const [f, s] = await Promise.all([
+    const [f, s, pg] = await Promise.all([
       api<PlanFile[]>(`/projects/${id}/files`),
       api<Sheet[]>(`/projects/${id}/sheets`),
+      api<ProcessingGate>(`/projects/${id}/processing`).catch(() => null),
     ]);
     setFiles(f);
     setSheets(s);
+    if (pg) setProcessingGate(pg);
     return f;
   }, [id]);
 
@@ -104,9 +127,12 @@ export default function ProjectPage() {
 
   const fileStates = files.map((f) => `${f.id}:${f.status}`).join(",");
   useEffect(() => {
-    if (!fileStates) return;
+    if (!fileStates || !drywall) {
+      if (!drywall) setWorkflows([]);
+      return;
+    }
     loadWorkflow().catch((e: Error) => setWorkflowError(e.message));
-  }, [fileStates, loadWorkflow]);
+  }, [fileStates, drywall, loadWorkflow]);
 
   const analyzing = workflows.some((workflow) => workflow.status === "queued" || workflow.status === "running");
   useEffect(() => {
@@ -188,15 +214,74 @@ export default function ProjectPage() {
     setProject(await api<Project>(`/projects/${id}`, { method: "PATCH", body: { status } }));
   }
 
-  const pageKinds = useMemo(() => new Map(workflows.flatMap((workflow) => workflow.pages)
-    .filter((p) => p.kind).map((p) => [p.sheet_id, p.kind])), [workflows]);
+  async function verifySheetScale(s: Sheet) {
+    if (!s.pixels_per_foot) return;
+    setVerifyingId(s.id);
+    setError("");
+    try {
+      const updated = await api<Sheet>(`/sheets/${s.id}`, {
+        method: "PATCH",
+        body: { scale_verified: true, scale_text: s.scale_text || undefined },
+      });
+      setSheets((prev) => prev.map((row) => (row.id === updated.id ? { ...row, ...updated } : row)));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setVerifyingId(null);
+    }
+  }
+
+  async function retryTradeProcessing() {
+    setRetryingTrade(true);
+    setError("");
+    try {
+      await api(`/projects/${id}/processing/retry?trade=${encodeURIComponent(trade)}`, { method: "POST" });
+      await loadSheets();
+      setInfo(`${tradeInfo?.label || trade} analysis started. Updating sheet verification and classifications…`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setRetryingTrade(false);
+    }
+  }
+
+  const pageKinds = useMemo(
+    () => (drywall ? new Map(workflows.flatMap((workflow) => workflow.pages).filter((p) => p.kind).map((p) => [p.sheet_id, p.kind])) : new Map<string, string>()),
+    [drywall, workflows],
+  );
+  const tradeIdentified = useMemo(() => {
+    const active = (processingGate?.trades || []).find((t) => t.trade === trade);
+    const map = new Map<string, IdentifiedTradeSheet>();
+    for (const sh of active?.identified_sheets || []) map.set(sh.sheet_id, sh);
+    return map;
+  }, [processingGate, trade]);
+  const isSheetValid = useCallback((s: Sheet) => {
+    if (tradeIdentified.has(s.id)) return true;
+    const sheetType = (drywall ? pageKinds.get(s.id) : undefined) || s.sheet_type;
+    return Boolean(sheetType && VALID_TYPES_BY_TRADE[trade]?.has(sheetType));
+  }, [tradeIdentified, drywall, pageKinds, trade]);
   const counts = useMemo(() => {
-    const c = { all: sheets.length, plans: 0, ceilings: 0, other: 0 };
-    sheets.forEach((s) => { c[kindOf(pageKinds.get(s.id) || s.sheet_type)] += 1; });
+    const c = { all: sheets.length, valid: 0, verified: 0, detected: 0, no_scale: 0, other: 0 };
+    sheets.forEach((s) => {
+      const valid = isSheetValid(s);
+      if (valid) c.valid += 1;
+      else c.other += 1;
+      if (s.scale_verified && s.pixels_per_foot) c.verified += 1;
+      else if (s.pixels_per_foot) c.detected += 1;
+      else c.no_scale += 1;
+    });
     return c;
-  }, [sheets, pageKinds]);
-  const shown = sheets.filter((s) => (filter === "all" || kindOf(pageKinds.get(s.id) || s.sheet_type) === filter)
-    && (!q.trim() || `${s.number} ${s.title}`.toLowerCase().includes(q.trim().toLowerCase())));
+  }, [sheets, isSheetValid]);
+  const shown = sheets.filter((s) => {
+    if (q.trim() && !`${s.number} ${s.title}`.toLowerCase().includes(q.trim().toLowerCase())) return false;
+    if (filter === "valid") return isSheetValid(s);
+    if (filter === "other") return !isSheetValid(s);
+    if (filter === "verified") return Boolean(s.scale_verified && s.pixels_per_foot);
+    if (filter === "detected") return Boolean(!s.scale_verified && s.pixels_per_foot);
+    if (filter === "no_scale") return !s.pixels_per_foot;
+    return true;
+  });
+  const activeTradeSummary = (processingGate?.trades || []).find((t) => t.trade === trade);
   const view: Tab = !drywall && tab === "conditions" ? "sheets" : tab; // drywall's tab is gone for other trades
   const due = dueText(project?.bid_due_date || null);
 
@@ -287,7 +372,14 @@ export default function ProjectPage() {
               <>
                 <div className="toolbar-row">
                   <div className="seg" role="group" aria-label="Sheet type">
-                    {([["all", "All"], ["plans", "Floor plans"], ["ceilings", "Ceiling plans"], ["other", "Other"]] as [SheetFilter, string][]).map(([k, label]) => (
+                    {([
+                      ["all", "All"],
+                      ["valid", `Valid (${tradeInfo?.label || trade})`],
+                      ["verified", "Verified scale"],
+                      ["detected", "Scale detected"],
+                      ["no_scale", "No scale"],
+                      ["other", "Other / Ref"],
+                    ] as [SheetFilter, string][]).map(([k, label]) => (
                       <button key={k} className={filter === k ? "active" : ""} onClick={() => setFilter(k)}>
                         {label} <span className="xs" style={{ opacity: .7 }}>{counts[k]}</span>
                       </button>
@@ -298,31 +390,83 @@ export default function ProjectPage() {
                     <input placeholder="Sheet number or title" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search sheets" />
                   </div>
                 </div>
-                <ProcessingGateLine />
+                <div className="pj-scale-summary">
+                  <div className="pj-scale-stats">
+                    <span className="pj-stat-pill ok"><i />{counts.verified} Verified scale</span>
+                    <span className="pj-stat-pill warn"><i />{counts.detected} Scale detected (awaiting confirm)</span>
+                    <span className="pj-stat-pill none"><i />{counts.no_scale} No scale</span>
+                  </div>
+                  {counts.valid > 0 && (
+                    <span>{counts.valid} {tradeInfo?.label || trade} sheet{counts.valid === 1 ? "" : "s"} identified</span>
+                  )}
+                </div>
+                {activeTradeSummary && activeTradeSummary.status === "failed" && activeTradeSummary.can_retry ? (
+                  <div className="pj-retry-row" role="alert">
+                    <span>{activeTradeSummary.error || `${tradeInfo?.label || trade} processing did not complete.`}</span>
+                    <button type="button" className="pj-retry-btn" disabled={retryingTrade} onClick={retryTradeProcessing}>
+                      {retryingTrade ? "Starting…" : `Run ${tradeInfo?.label || trade} analysis`}
+                    </button>
+                  </div>
+                ) : (
+                  <ProcessingGateLine />
+                )}
                 <div className="grid pj-sheets">
                   {tradesReady && shown.map((s, index) => {
-                    const sheetType = pageKinds.get(s.id) || s.sheet_type;
+                    const identified = tradeIdentified.get(s.id);
+                    const sheetType = identified?.category || (drywall ? pageKinds.get(s.id) : undefined) || s.sheet_type;
+                    const validForTrade = isSheetValid(s);
+                    const hasVerifiedScale = Boolean(s.scale_verified && s.pixels_per_foot);
+                    const hasDetectedScale = Boolean(!s.scale_verified && s.pixels_per_foot);
+                    const scaleLabel = s.scale_text || (s.pixels_per_foot ? `${s.pixels_per_foot.toFixed(1)} px/ft` : "Not set");
                     return (
-                      <GatedLink key={s.id} href={sheetHref(id, s.id, trade)} className="sheet-card"
-                        delay={Math.min(index, 20) * 35}>
-                        <Thumb sheet={s} />
-                        <div className="meta">
-                          <div className="num-title">
-                            <strong>{s.number}</strong>
-                            <span className="spacer" />
-                            {sheetType === "floor_plan" && scaleBadge(s)}
-                          </div>
-                          <div className="small muted condensed" style={{ minHeight: 19, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {s.title || "Untitled"}
-                          </div>
-                          {(sheetType || (drywall && s.walls_complete)) && (
-                            <div className="row" style={{ gap: 4 }}>
-                              {sheetType && <span className="badge">{sheetTypeLabel(sheetType)}</span>}
+                      <div key={s.id} className="sheet-card">
+                        <GatedLink href={sheetHref(id, s.id, trade)} className="sheet-card-link" delay={Math.min(index, 20) * 35}>
+                          <Thumb sheet={s} />
+                          <div className="meta">
+                            <div className="num-title" style={{ gap: 6 }}>
+                              <strong>{s.number}</strong>
+                              <span className="spacer" />
+                              {verificationBadge(s)}
+                            </div>
+                            <div className="sheet-card-title" title={s.title || "Untitled"}>
+                              {s.title || "Untitled"}
+                            </div>
+                            <div className="row" style={{ gap: 4, flexWrap: "wrap", marginTop: 2 }}>
+                              {validForTrade ? (
+                                <span className={`badge ${hasVerifiedScale ? "ok" : "info"}`}>
+                                  Valid{sheetType ? ` · ${sheetTypeLabel(sheetType)}` : ""}
+                                </span>
+                              ) : (
+                                <span className="badge" title={`Not identified as a primary ${tradeInfo?.label || trade} plan`}>
+                                  {sheetType ? sheetTypeLabel(sheetType) : "Reference"} · Not {tradeInfo?.label || trade}
+                                </span>
+                              )}
                               {drywall && s.walls_complete && <span className="badge ok">Walls done</span>}
                             </div>
+                          </div>
+                        </GatedLink>
+                        <div className={`pj-scale-box ${hasVerifiedScale ? "ok" : hasDetectedScale ? "warn" : "none"}`}>
+                          <div className="pj-scale-readout" title={s.pixels_per_foot ? `${scaleLabel} (${s.pixels_per_foot.toFixed(2)} px/ft)` : "Scale not calibrated"}>
+                            <span className="pj-scale-dot" aria-hidden="true" />
+                            <span>Scale: {scaleLabel}</span>
+                          </div>
+                          {hasVerifiedScale && s.pixels_per_foot ? (
+                            <span className="pj-scale-sub">{s.pixels_per_foot.toFixed(1)} px/ft</span>
+                          ) : hasDetectedScale ? (
+                            <button
+                              type="button"
+                              className="pj-verify-btn"
+                              disabled={verifyingId === s.id}
+                              onClick={() => void verifySheetScale(s)}
+                              title={`Confirm printed scale ${scaleLabel}`}
+                            >
+                              {verifyingId === s.id ? "Saving…" : "Verify"}
+                            </button>
+                          ) : (
+                            <span className="pj-scale-sub">Set in Studio</span>
                           )}
                         </div>
-                      </GatedLink>
+                      </div>
                     );
                   })}
                 </div>

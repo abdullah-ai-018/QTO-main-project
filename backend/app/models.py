@@ -384,3 +384,28 @@ class OpenQuestion(Base):
     resolved_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class TradeProcessingJob(Base):
+    """Persisted per-file, per-trade processing pipeline execution, stages, identified sheets, and errors."""
+
+    __tablename__ = "trade_processing_jobs"
+    __table_args__ = (UniqueConstraint("file_id", "trade", name="uq_trade_processing_file_trade"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    file_id: Mapped[str] = mapped_column(ForeignKey("plan_files.id", ondelete="CASCADE"), index=True)
+    trade: Mapped[str] = mapped_column(String(24), index=True)
+    status: Mapped[str] = mapped_column(String(24), default="queued")  # queued | running | completed | warning | failed
+    current_stage: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    stages: Mapped[list] = mapped_column(JSON, default=list)
+    identified_sheets: Mapped[list] = mapped_column(JSON, default=list)
+    warnings: Mapped[list] = mapped_column(JSON, default=list)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
