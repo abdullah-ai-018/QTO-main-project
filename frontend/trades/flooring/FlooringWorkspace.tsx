@@ -38,9 +38,11 @@ import FlooringRightPanel, { type RightTab } from "./components/FlooringRightPan
 import FlooringTree from "./components/FlooringTree";
 import { type ConditionType, useFlooringSetup } from "./lib/conditionTypes";
 import { netOf, quantityText, unitOf } from "./lib/quantity";
-import FlooringReview, { isProposal, proposalItems, type Analysis } from "./components/FlooringReview";
+import FlooringReview, { finishPlanElsewhere, isProposal, proposalIndex, proposalItems, reshape, type Analysis } from "./components/FlooringReview";
 import "@/components/viewer/viewer-night.css";
 import "@/components/viewer/viewer-studio.css";
+import TakeoffProgress from "./components/TakeoffProgress";
+import { analyzeSheet, type JobProgress } from "./lib/analyzeJob";
 import "./flooring.css";
 
 const Viewer = dynamic(() => import("@/components/viewer/Viewer"), {
@@ -117,7 +119,16 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   // The plan opens only when the whole processing of its PDF is done; the popup reports it (null until the first status).
   const [planReady, setPlanReady] = useState<boolean | null>(null);
   const gated = planReady !== true;
-  const [finding, setFinding] = useState(false); // rooms are being looked for
+  // The running takeoff: what it is doing (for the popup), and the switch that stops waiting for it.
+  const [job, setJob] = useState<(JobProgress & { startedAt: number }) | null>(null);
+  const jobRef = useRef<AbortController | null>(null);
+  const finding = job !== null; // rooms are being looked for
+  const stopFinding = useCallback(() => {
+    jobRef.current?.abort();
+    jobRef.current = null;
+    setJob(null);
+  }, []);
+  useEffect(() => stopFinding, [projectId, sheetId, stopFinding]); // leaving the plan stops the polling
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [tileHeight, setTileHeight] = useState("");
@@ -610,6 +621,8 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   }, [projectId, sheetId]);
 
   useEffect(() => setMarker(null), [selectedId]);
+  useEffect(() => setAnalysis(null), [sheetId]); // proposed rooms belong to the plan they were read from
+  useEffect(() => { if (!analysis) setSelectedId((id) => (id && isProposal(id) ? null : id)); }, [analysis]);
 
   // The markups of this plan.
   useEffect(() => {
@@ -767,6 +780,11 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   }
 
   async function deleteItem(id: string) {
+    if (isProposal(id)) { // a proposed room is not saved yet: deleting it only unticks it
+      setPicked((was) => new Set([...was].filter((i) => i !== proposalIndex(id))));
+      setSelectedId(null);
+      return;
+    }
     setItems((xs) => xs.filter((x) => x.id !== id));
     setSelectedId(null);
     try {
@@ -779,6 +797,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
   }
 
   async function updateScale(values: Partial<Pick<Sheet, "pixels_per_foot" | "scale_text" | "scale_source">> = {}) {
+    stopFinding();
     setAnalysis(null); // rooms proposed at the old scale would carry wrong areas and door widths
     setBusy(true);
     setError("");
@@ -839,24 +858,30 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
 
   /** Read this plan's rooms and finishes. Nothing is added until the estimator accepts them. */
   async function findRooms() {
-    if (!sheet || finding) return;
+    if (!sheet || jobRef.current) return;
     if (!sheet.scale_verified || !sheet.pixels_per_foot) { setError("Verify this plan's scale first."); return; }
-    setFinding(true);
-    say("Reading the drawings. A large set can take a minute the first time.");
+    const controller = new AbortController(); // this run's own: once aborted, nothing of it reaches the screen
+    jobRef.current = controller;
+    const startedAt = Date.now();
+    setJob({ step: "", done: 0, total: 0, startedAt });
+    setError("");
+    setNotice("");
     try {
-      const found = await api<Analysis>(`/trades/${TRADE}/sheets/${sheet.id}/analyze`, { method: "POST", body: {} });
-      setNotice("");
+      const found = await analyzeSheet(TRADE, sheet.id, controller.signal, (p) => { if (!controller.signal.aborted) setJob({ ...p, startedAt }); });
+      if (controller.signal.aborted) return;
       if (!found.rooms.length) { setError(found.warnings[0] || "No closed rooms were found on this plan."); return; }
       setAnalysis(found);
+      chooseTool("select"); // so an outline can be clicked and adjusted straight away
       // Rooms the reading is unsure of start unticked: the estimator ticks them after looking.
-      setPicked(new Set(found.rooms.filter((r) => r.confidence >= 0.45 && (r.floor_key || r.base)).map((r) => r.index)));
+      // On a page that is not the finish plan nothing starts ticked, so one floor is not counted from two drawings.
+      const sure = finishPlanElsewhere(found, sheet.page_index).length ? [] : found.rooms.filter((r) => r.confidence >= 0.45 && (r.floor_key || r.base));
+      setPicked(new Set(sure.map((r) => r.index)));
       setRightTab("takeoff");
       setShowSide(true);
     } catch (e) {
-      setNotice("");
-      setError((e as Error).message);
+      if (!controller.signal.aborted) setError((e as Error).message);
     } finally {
-      setFinding(false);
+      if (jobRef.current === controller) { jobRef.current = null; setJob(null); }
     }
   }
   async function addRooms() {
@@ -1113,11 +1138,12 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             height={sheet.height}
             ppf={sheet.pixels_per_foot}
             items={[...proposals.items, ...items.filter((x) => !hidden.has(x.classification_id))]}
-            classifications={proposals.items.length ? [...classes, proposals.condition] : classes}
+            classifications={proposals.items.length ? [...classes, ...proposals.conditions] : classes}
+            cornerDots
             active={active}
             tool={tool}
             selectedId={selectedId}
-            onSelect={(id) => { if (id && isProposal(id)) return; if (id && locks.has(items.find((x) => x.id === id)?.classification_id || "")) return; setSelectedId(id); setSelectedMarkupId(null); }}
+            onSelect={(id) => { if (id && locks.has(items.find((x) => x.id === id)?.classification_id || "")) return; setSelectedId(id); setSelectedMarkupId(null); }}
             onCreate={createItem}
             onDelete={deleteItem}
             onCalibrate={calibrate}
@@ -1146,7 +1172,13 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
             showAnnotations={false}
             selectedWallId={null}
             marker={marker}
-            onUpdate={updateItem}
+            onUpdate={(id, patch) => {
+              if (!isProposal(id)) { void updateItem(id, patch); return; }
+              if (patch.points && sheet?.pixels_per_foot) {
+                const ppf = sheet.pixels_per_foot, points = patch.points;
+                setAnalysis((was) => was && reshape(was, proposalIndex(id), points, ppf));
+              }
+            }}
             onCutout={cutout}
             markups={markups}
             selectedMarkupId={selectedMarkupId}
@@ -1228,7 +1260,7 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
           items={items} classes={classes} types={types} hidden={hidden} onShow={showTypes} selectedId={selectedId}
           onFindRooms={() => void findRooms()}
           review={analysis ? (
-            <FlooringReview analysis={analysis} picked={picked} onPick={setPicked} tileHeight={tileHeight} onTileHeight={setTileHeight}
+            <FlooringReview analysis={analysis} elsewhere={sheet ? finishPlanElsewhere(analysis, sheet.page_index) : []} selected={selectedId && isProposal(selectedId) ? proposalIndex(selectedId) : null} picked={picked} onPick={setPicked} tileHeight={tileHeight} onTileHeight={setTileHeight}
               tileHeights={setup?.wall_tile_heights || []} busy={busy} onAdd={() => void addRooms()} onClose={() => setAnalysis(null)} />
           ) : null}
           onVerifyScale={() => updateScale()}
@@ -1252,6 +1284,8 @@ function SheetWorkspace({ projectId, sheetId }: { projectId: string; sheetId: st
       <QuantityDrawer floors={floors} classes={classes} currentId={sheetId} hidden={hidden} onShow={showTypes} open={listOpen} onOpen={setListOpen} onOpenPlan={openPlan}
         words={{ linear: "Lines", type: "Condition", empty: "Nothing is measured yet. Add a condition, draw it, and its quantities appear here." }}
         onExport={(kind) => void download(`/projects/${projectId}/export.${kind}${OF_TRADE}`, `flooring_takeoff.${kind}`)} />
+
+      {job && <TakeoffProgress progress={job} startedAt={job.startedAt} onClose={stopFinding} />}
 
       <footer className="statusbar" aria-live="polite">
         {planReady === false && <span className="small muted">Scale and takeoff start when the processing is done.</span>}

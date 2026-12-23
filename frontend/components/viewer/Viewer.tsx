@@ -100,6 +100,8 @@ interface Props {
   marker?: Point | null;
   /** Select tool: drag corners, drag a mid-point to add a corner, Alt+click a corner to remove it. */
   onUpdate?: (id: string, patch: { points?: Point[]; holes?: Point[][] }) => void;
+  /** Show a small dot on every corner of every line and area, not only the selected one. */
+  cornerDots?: boolean;
   /** Cutout tool: a polygon to cut out of the selected area. */
   onCutout?: (points: Point[]) => void;
   /** Markups on the plan, and the one selected (Select tool). */
@@ -709,6 +711,13 @@ export default function Viewer(props: Props) {
                 onContextMenu={itemMenu(it.id)} />
             );
           })}
+          {props.cornerDots && items.map((it) => (it.kind === "count" || it.id === selectedId ? null : (
+            <Group key={`c${it.id}`} listening={false}>
+              {it.points.map((p, i) => (
+                <Circle key={i} x={p[0]} y={p[1]} radius={sw(3.5)} fill="#fff" stroke="#111" strokeWidth={sw(1.5)} />
+              ))}
+            </Group>
+          )))}
           {items.filter((it) => props.doubleFlags?.has(it.id) && it.points.length > 1).map((it) => {
             const k = Math.floor((it.points.length - 1) / 2);
             const a = it.points[k], b = it.points[k + 1];

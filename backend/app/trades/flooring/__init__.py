@@ -33,9 +33,15 @@ def _on_pdf_ready(file_id: str, created_by: str) -> None:
     check_pages(file_id, created_by)
 
 
+def _run_job(run_id: str) -> None:
+    from app.trades.flooring.jobs import run_takeoff
+
+    run_takeoff(run_id)
+
+
 # READY: an estimator can accept proposed rooms or measure by hand, and download the result.
 MODULE = TradeModule(key="flooring", label="Flooring", status=READY, export_slug="flooring_takeoff",
                      assistant_title="Flooring project assistant",
                      on_pdf_ready=_on_pdf_ready,  # page kinds and verified scales, on jobs without drywall
-                     routers=_routers,
+                     routers=_routers, run_job=_run_job,  # Run Takeoff
                      summary_rows=_summary_rows, export=_export)

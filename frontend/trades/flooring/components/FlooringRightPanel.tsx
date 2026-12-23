@@ -42,7 +42,8 @@ export default function FlooringRightPanel({ open, tab, onTab, sheet, locked, fi
     if (!mine.length) return [];
     const measured = mine.filter((i) => i.quantity !== null);
     const total = measured.reduce((sum, i) => sum + billed(c, netOf(c, i)), 0);
-    return [{ c, total, unmeasured: mine.length - measured.length }];
+    const attic = (total * (types.find((t) => t.key === c.tag)?.attic_pct || 0)) / 100;
+    return [{ c, total, attic, unmeasured: mine.length - measured.length }];
   });
 
   const sel = items.find((i) => i.id === selectedId) || null;
@@ -113,11 +114,14 @@ export default function FlooringRightPanel({ open, tab, onTab, sheet, locked, fi
                 </ul>
               ) : <p className="rp-muted">Nothing is measured on this plan yet.</p>}
               {quantities.length > 0 && (
-                <dl className="rp-props">
-                  {quantities.map(({ c, total }) => (
-                    <WasteRow key={c.id} c={c} total={total} unit={unitOf(c, types)} onWaste={onWaste} />
-                  ))}
-                </dl>
+                <>
+                  <h3>Material to order</h3>
+                  <dl className="rp-props">
+                    {quantities.map(({ c, total, attic }) => (
+                      <WasteRow key={c.id} c={c} total={total} attic={attic} unit={unitOf(c, types)} onWaste={onWaste} />
+                    ))}
+                  </dl>
+                </>
               )}
             </section>
 
@@ -156,8 +160,8 @@ export default function FlooringRightPanel({ open, tab, onTab, sheet, locked, fi
 }
 
 /** A condition's waste, and the quantity to order with it added. */
-function WasteRow({ c, total, unit, onWaste }: {
-  c: Classification; total: number; unit: string; onWaste: (c: Classification, percent: number) => void;
+function WasteRow({ c, total, attic, unit, onWaste }: {
+  c: Classification; total: number; attic: number; unit: string; onWaste: (c: Classification, percent: number) => void;
 }) {
   const waste = c.waste_pct || 0;
   const order = unit === "EA" ? total : total * (1 + waste / 100);
@@ -169,6 +173,7 @@ function WasteRow({ c, total, unit, onWaste }: {
           onBlur={(e) => { const v = Number(e.target.value); if (v >= 0 && v <= 100 && v !== waste) onWaste(c, v); }}
           onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
         {" "}= {(Math.round(order * 10) / 10).toLocaleString()} {unit}
+        {attic > 0 && <small className="fl-attic">+ attic stock {(Math.round(attic * 10) / 10).toLocaleString()} {unit}</small>}
       </dd>
     </>
   );

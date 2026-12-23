@@ -3,14 +3,14 @@
 Flooring's conditions and items are the shared ones (`/projects/{id}/classifications?trade=flooring`,
 `/sheets/{id}/items?trade=flooring`); only what is flooring's own lives here."""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, FiniteFloat
 from sqlalchemy.orm import Session
 
 from app.core.auth import get_current_user, require_editor
 from app.core.db import get_db
 from app.core.deps import get_project, get_sheet
-from app.models import User
+from app.models import AiRun, User
 from app.schemas import ItemOut
 from app.trades.flooring import rules
 from app.trades.flooring.estimating import ATTIC_STOCK_PCT, WASTE_PCT
@@ -67,11 +67,23 @@ class ApplyIn(BaseModel):
     tile_height_ft: float | None = Field(default=None, gt=0, le=20)
 
 
-@router.post("/sheets/{sheet_id}/analyze")
+@router.post("/sheets/{sheet_id}/analyze", status_code=202)
 def analyze_sheet(sheet_id: str, body: AnalyzeIn, db: Session = Depends(get_db), user: User = Depends(require_editor)):
-    from app.trades.flooring.analyze import analyze
+    """Start the takeoff of this sheet. It changes nothing: the rooms come back for the estimator to check."""
+    from app.trades.flooring.jobs import start
 
-    return analyze(db, user.org_id, get_sheet(db, sheet_id, user), user.id, body.use_ai, body.refresh)
+    return {"job_id": start(db, get_sheet(db, sheet_id, user), user.id, body.use_ai, body.refresh)}
+
+
+@router.get("/jobs/{job_id}")
+def takeoff_job(job_id: str, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    from app.trades.flooring.jobs import KIND, view
+
+    run = db.get(AiRun, job_id)
+    if run is None or run.kind != KIND:
+        raise HTTPException(404, "Takeoff job not found.")
+    get_project(db, run.project_id, user)  # another company's job reads as not found
+    return view(run)
 
 
 @router.post("/sheets/{sheet_id}/apply", status_code=201)

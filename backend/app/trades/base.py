@@ -67,6 +67,9 @@ class TradeModule:
     # None = the trade needs nothing of its own, so a PDF is ready for it as soon as the shared steps are done.
     processing_steps: Callable[[Session, object], list[dict]] | None = None
 
+    # A long job of the trade's own, run by the worker (task "trade_job"): (run_id) -> None. None = the trade has none.
+    run_job: Callable[[str], None] | None = None
+
     # Extra database statements for this trade's own tables, applied by core/migrate.py. Idempotent SQL only.
     migrations: tuple[str, ...] = field(default_factory=tuple)
 

@@ -22,19 +22,25 @@ from collections import defaultdict
 
 import cv2
 import numpy as np
+from shapely.geometry import Polygon
 
 from app.services.detection.rooms import rectify
 from app.services.documents.search import page_lines
 from app.trades.flooring.contract import Room, RoomsResult
+from app.trades.flooring.estimating import DOOR_WIDTH_DEFAULT_FT
 
 # Lengths in feet.
 MIN_WALL, MAX_WALL = 2.5 / 12, 14 / 12     # distance between the two faces of a wall
+THICK_WALL = 18 / 12                         # ... and of a wall drawn with the cut pen on both faces
 MIN_FACE = 0.8                             # shortest line that can be a wall face
+SAME_WAY = 4                               # tenths of a degree: lines this close in direction run the same way
 MIN_OVERLAP = 0.8
 JOIN_GAP = 2 / 12                          # collinear pieces this close are one line
 MAX_WINDOW = 16.0                          # widest glazed break closed, when lines are drawn across it
 MAX_OPENING = 6.5                          # widest break closed between two pieces of wall
 DOOR_RADIUS = (1.8, 4.2)
+MAX_JOG = 2.0                              # longest line that closes a step in a wall
+MIN_DASHES, MAX_DASH_GAP = 5, 1.5           # a dashed line held as separate pieces
 MIN_ROOM_SF = 5.0                          # a labelled room (a 4' x 2' closet, less its wall lines, is under 8)
 MIN_BLANK_SF = 25.0                        # an outline with no label must be at least this
 PX_PER_FT, MASK_MAX = 24.0, 5000
@@ -52,13 +58,21 @@ MAX_POST = 0.75                            # widest frame post between two panel
 MIN_PANE = 2.0                             # shortest length of glass that closes anything
 MAX_LEAF = 4.5                             # widest door between the end of a glass panel and a wall it meets
 MULLION = 1.25                             # longest break closed between the end of a wall and the glass it runs to
+SYMBOL_FT = 0.7                             # a filled shape this small both ways is a symbol
+SILL_PEN, SILL_DEPTH, SILL_MIN_SIDE = 0.6, (1.2, 2.2), 8.0  # a sill: a heavy line this far inside a long side
+MIN_GLASS_SIDE = 3.0                       # shortest run of glass along a room's side that may hold its door
+CIRCULATION = {"LOBBY", "CORRIDOR", "CORR", "HALL", "HALLWAY", "VESTIBULE", "VEST", "FOYER", "RECEPTION", "WAITING"}
+NO_DOOR_ASSUMED = re.compile(r"\b(?:ELEV|ELEVATOR|STAIRS?|TERRACE|BALCONY|PATIO|ROOF|YARD|SHAFT)\b")
+DIMENSION_PT = 0.5                         # dimension lines are drawn with a pen no wider than this
+NO_OUTLINE = "printed room name(s) have no outline of their own."
+MAX_TICK, TICK_REACH, FIGURE_REACH, FIGURE_BREAK = 1.6, 0.2, 1.0, 2.0  # a dimension's end slash; how near its figure is written
 ARROW_SIDE = 1.0                           # longest side of a filled arrowhead
 POCHE = 0.55                               # fill darker than this is solid: a wall or column, black or mid grey poche
 LIGHT = 0.66                               # line colour lighter than this is background (hatch, existing, furniture)
 
 NAME_KEYS = re.compile(
     r"\b(?:ROOM|RM|REST\s?ROOM|TOILET|WC|BATH(?:ROOM)?|LAV(?:ATORY)?|SHOWER|LOCKERS?|BED\s?ROOM|LIVING|DINING|KITCHEN(?:ETTE)?|"
-    r"KIT'?TE(?:TTE)?|CLOSET|CL|PANTRY|PAN|FOYER|HALL(?:WAY)?|CORRIDOR|CORR|LOBBY|VESTIBULE|VEST|OFFICE|CONF(?:ERENCE)?|"
+    r"KIT'?(?:TE(?:TTE)?|ETTE)|CLOSET|CL|PANTRY|PAN|FOYER|HALL(?:WAY)?|CORRIDOR|CORR|LOBBY|VESTIBULE|VEST|OFFICE|CONF(?:ERENCE)?|"
     r"STORAGE|STOR|STORE|RETAIL|ELEC(?:TRICAL)?|MECH(?:ANICAL)?|TELE(?:COM)?|IT|IDF|MDF|JANITOR'?S?|J\.?C\.?|UTILITY|LAUNDRY|"
     r"STAIRS?|ELEV(?:ATOR)?|MAIL|TRASH|REFUSE|COMPACTOR|BOILER|METER|PUMP|OFFICES|WORKSHOP|BREAK|PANTRY|RECEPTION|"
     r"WAITING|LOUNGE|GYM|FITNESS|CLASSROOM|LIBRARY|PRINT|COPY|FILE|FOCUS|PHONE|HUDDLE|MEETING|FACILITY|SUITE|COMMUNITY|"
@@ -70,13 +84,14 @@ NOT_A_NAME = re.compile(
     r"RATED|HOUR|CEILING|THE|TO|COMPLY|BUILDING|STREET|AVENUE|NAME|NUMBER|NOT|ROOM\s+AREA|LIGHT|VENT|REQ\.?|SECURITY|INFORMATION|SUITE|THRESHOLD)\b")
 # A room number: digits, or three or more digits with a letter. "D-10" and "6A" are door and partition tags.
 NUMBER = re.compile(r"^(?:\d{1,4}|\d{3,4}[A-Z]|[A-Z]\d{3})$")
+FIGURE = re.compile(r"""^\(?\s*\d+\s*(?:'|FT\b)(?:\s*-?\s*\d+(?:\s+\d+/\d+)?\s*"?)?|^\d+(?:\s+\d+/\d+)?\s*"\s*$""")  # 10'-3", 8'
 TAG = re.compile(r"(?<![A-Z])[A-Z]{1,2}-\d{1,3}[A-Z]?\b")
 AREA_TEXT = re.compile(r"^(?:AREA\s*[:=]\s*)?\(?\s*([\d,]+(?:\.\d+)?)\s*(?:SF|S\.F\.?|SQ\.?\s*FT\.?)\s*\)?$")
 STALL_DOOR_FT, SMALL_ROOM_SF, MANY_DOORS = 2.2, 25, 5
 SHORT_NAMES = {"L", "B", "K", "LR", "BR", "DR", "DA", "KIT", "BA"}  # names only when an area is printed under them
 RESTROOM = re.compile(r"\b(?:REST\s?ROOMS?|TOILETS?|WC|BATH(?:ROOM)?|LAV(?:ATORY)?|SHOWER|LOCKERS?|MEN'?S|WOMEN'?S)\b")
 # Rooms that are usually one floor area with no wall between them.
-OPEN_PLAN = re.compile(r"^(?:L|K|LR|DR|DA|KIT|LIVING|DINING|KITCHEN(?:ETTE)?|FOYER|HALL(?:WAY)?|ENTRY)"
+OPEN_PLAN = re.compile(r"^(?:L|K|LR|DR|DA|KIT|KIT'ETTE|LIVING|DINING|KITCHEN(?:ETTE)?|FOYER|HALL(?:WAY)?|ENTRY)"
                        r"(?:\s*[/&+]\s*(?:LIVING|DINING|KITCHEN(?:ETTE)?))*$")
 # A bedroom or a bathroom is never open to the room next to it: a wall is there even when the line work hides it.
 PRIVATE = re.compile(r"^(?:B|BR|BA|(?:MASTER\s+)?BED\s?ROOM.*|BATH(?:ROOM)?.*)$")
@@ -96,16 +111,17 @@ def _doubts(name: str, area: float, perimeter: float, doors: list[float], gaps: 
         return 0.4, "A narrow stall door sits on this outline, so toilet compartments are probably left out."
     if not closet and area < SMALL_ROOM_SF:
         return 0.4, "Very small for this kind of room: the outline is probably only part of it."
-    if not closet and sum(doors) + sum(gaps) > 0.3 * perimeter:
+    circulation = bool(words & CIRCULATION)  # doors and wide openings are what a lobby or a corridor is made of
+    if not closet and not circulation and sum(doors) + sum(gaps) > 0.3 * perimeter:
         return 0.4, "Openings take up much of this outline: check it is one room and not part of a corridor."
-    if len(doors) + len(gaps) > MANY_DOORS and not words & {"CORRIDOR", "CORR", "HALL", "HALLWAY", "LOBBY"}:
+    if len(doors) + len(gaps) > MANY_DOORS and not circulation:
         return 0.4, "Many doors open off this outline: it is probably a corridor with another room's name."
     return 1.0, ""
 
 
 # ---------------------------------------------------------------- reading the drawing
 
-def _segments(page, scale: float):
+def _segments(page, scale: float, light: float = LIGHT):
     """(segments[n,4] in feet, filled shapes, curve pieces) of the drawing, as displayed."""
     m = page.rotation_matrix
     a, b, c, d, e, f = (v * scale for v in (m.a, m.b, m.c, m.d, m.e, m.f))
@@ -118,7 +134,7 @@ def _segments(page, scale: float):
     for path in drawings[:MAX_PATHS]:
         stroke, fill = path.get("color"), path.get("fill")
         solid_fill = fill is not None and sum(fill) / len(fill) < POCHE
-        visible = stroke is not None and sum(stroke) / len(stroke) < LIGHT and path.get("dashes", "[] 0").startswith("[]")
+        visible = stroke is not None and sum(stroke) / len(stroke) < light and path.get("dashes", "[] 0").startswith("[]")
         if not (visible or solid_fill):
             continue
         outline = []
@@ -149,7 +165,8 @@ def _segments(page, scale: float):
         widths += [path.get("width") or 0.0] * (len(lines) - start)
         if solid_fill and len(outline) >= 3:
             fills.append(outline)
-    return (np.array(lines, np.float64).reshape(-1, 4), np.array(widths), fills, curves, len(drawings) > MAX_PATHS)
+    # To a ten-thousandth of a foot: without this, rounding noise from the sheet's dpi could flip a close call.
+    return (np.round(np.array(lines, np.float64).reshape(-1, 4), 4), np.array(widths), fills, curves, len(drawings) > MAX_PATHS)
 
 
 def _leaders(segs: np.ndarray, widths: np.ndarray, fills: list) -> np.ndarray:
@@ -206,6 +223,70 @@ def _leaders(segs: np.ndarray, widths: np.ndarray, fills: list) -> np.ndarray:
     return keep
 
 
+def _square_up(segs: np.ndarray) -> np.ndarray:
+    """The segments with lines that run almost the same way turned to exactly the same way, each about its middle.
+
+    Lines are compared in half-degree steps. On a plan drawn at an angle to the sheet, the two faces of a wall can fall
+    either side of a step (24.2 and 24.3 degrees), and then they are never paired."""
+    if not len(segs):
+        return segs
+    d = segs[:, 2:] - segs[:, :2]
+    length = np.hypot(d[:, 0], d[:, 1])
+    angle = np.degrees(np.arctan2(d[:, 1], d[:, 0])) % 180
+    tenth = np.round(angle * 10).astype(int) % 1800
+    weight = np.bincount(tenth, weights=np.where(length >= MIN_FACE, length, 0), minlength=1800)
+    target = np.full(1800, -1.0)
+    for t in np.argsort(-weight, kind="stable"):  # the direction most of the drawing runs in takes its neighbours first
+        if not weight[t]:
+            break
+        if target[t] >= 0:
+            continue
+        near = np.arange(t - SAME_WAY, t + SAME_WAY + 1)
+        free = near[target[near % 1800] < 0]
+        mean = (free * weight[free % 1800]).sum() / weight[free % 1800].sum()
+        target[free % 1800] = round(mean / 5) % 360 / 2
+    to = target[tenth]
+    to = np.radians(np.where(to < 0, angle, to))
+    mid = (segs[:, :2] + segs[:, 2:]) / 2
+    half = np.stack([np.cos(to), np.sin(to)], axis=1) * (np.sign(np.cos(to - np.radians(angle))) * length / 2)[:, None]
+    return np.hstack([mid - half, mid + half])
+
+
+def _dashed(segs: np.ndarray) -> np.ndarray:
+    """Mask of the pieces of a dashed or dash-dot line that the PDF holds as many separate short lines: five or more in
+    one straight line with the same small break between them. A centre line or an outline of what is overhead, drawn
+    like that, is not a wall."""
+    out = np.zeros(len(segs), bool)
+    if not len(segs):
+        return out
+    d = segs[:, 2:] - segs[:, :2]
+    key = np.round(np.degrees(np.arctan2(d[:, 1], d[:, 0])) * 2).astype(int) % 360
+    theta = np.radians(key / 2)
+    ux, uy = np.cos(theta), np.sin(theta)
+    t1, t2 = segs[:, 0] * ux + segs[:, 1] * uy, segs[:, 2] * ux + segs[:, 3] * uy
+    off = ((segs[:, 0] + segs[:, 2]) * -uy + (segs[:, 1] + segs[:, 3]) * ux) / 2
+    lines = defaultdict(list)
+    for i, (k, o) in enumerate(zip(key.tolist(), np.round(off * 30).astype(int).tolist())):
+        lines[(k, o)].append(i)
+    low, high = np.minimum(t1, t2), np.maximum(t1, t2)
+    for items in lines.values():
+        if len(items) < MIN_DASHES:
+            continue
+        items.sort(key=lambda i: low[i])
+        run, gap = [items[0]], None
+        for i in items[1:] + [None]:
+            step = None if i is None else low[i] - high[run[-1]]
+            if step is not None and 0.02 <= step <= MAX_DASH_GAP and (gap is None or abs(step - gap) <= 0.2 * gap):
+                run.append(i)
+                gap = step if gap is None else gap
+                continue
+            if len(run) >= MIN_DASHES:
+                out[run] = True
+            if i is not None:
+                run, gap = [i], None
+    return out
+
+
 def _merge(segs: np.ndarray, same: float = 0.04) -> list[tuple]:
     """Join collinear pieces. Returns [(angle_key, offset, t0, t1)], with `angle_key` in half degrees."""
     if not len(segs):
@@ -244,6 +325,42 @@ def _merge(segs: np.ndarray, same: float = 0.04) -> list[tuple]:
             out.append((k, o, a, b))
             row = [item]
     return out
+
+
+def _without_dimensions(segs: np.ndarray, figures: list[tuple[float, float]]) -> np.ndarray:
+    """Mask of the segments that are not dimension lines. One drawn a few inches inside a wall passes for the wall's
+    other face and shrinks the room. A dimension line carries a tick (a short slash crossing it) at both ends, or at one
+    end with its figure written alongside; hatching stops at a wall face, so it is never centred on the face's end."""
+    keep = np.ones(len(segs), bool)
+    if not len(segs):
+        return keep
+    d = segs[:, 2:] - segs[:, :2]
+    length = np.hypot(d[:, 0], d[:, 1])
+    angle = np.degrees(np.arctan2(d[:, 1], d[:, 0])) % 180
+    ticks = defaultdict(list)  # quarter-foot cell -> (middle, angle) of the short strokes there
+    for i in np.flatnonzero((length > 0.1) & (length <= MAX_TICK)):
+        mid = (segs[i, :2] + segs[i, 2:]) / 2
+        ticks[(int(mid[0] * 4), int(mid[1] * 4))].append((mid, angle[i]))
+    if not ticks:
+        return keep
+    for i in np.flatnonzero(length > MIN_FACE):
+        u = d[i] / length[i]
+        ends = (segs[i, :2], segs[i, 2:])
+        ticked = []
+        for end in ends:
+            x, y = int(end[0] * 4), int(end[1] * 4)
+            ticked.append(any(
+                30 <= abs((a - angle[i] + 90) % 180 - 90) <= 60 and abs(u[0] * (m - end)[1] - u[1] * (m - end)[0]) <= 0.04
+                and abs(u @ (m - end)) <= TICK_REACH
+                for dx in (-1, 0, 1) for dy in (-1, 0, 1) for m, a in ticks.get((x + dx, y + dy), ())))
+        if all(ticked):
+            keep[i] = False
+        elif any(ticked):  # one piece of a line its figure breaks in two: the figure is just past the other end
+            end, away = (ends[1], u) if ticked[0] else (ends[0], -u)
+            if any(0 <= away @ (np.array(at) - end) <= FIGURE_BREAK
+                   and abs(away[0] * (at[1] - end[1]) - away[1] * (at[0] - end[0])) <= FIGURE_REACH for at in figures):
+                keep[i] = False
+    return keep
 
 
 def _without_boxes(segs: np.ndarray, texts: list[tuple[float, float]]) -> np.ndarray:
@@ -310,7 +427,7 @@ def _repeated(offsets: list[float], own: float) -> bool:
     return False
 
 
-def _walls(lines: list[tuple]):
+def _walls(lines: list[tuple], thickest: float = MAX_WALL):
     """(wall faces, solid strips between paired faces) from the merged lines."""
     groups = defaultdict(list)
     for k, o, a, b in lines:
@@ -333,7 +450,7 @@ def _walls(lines: list[tuple]):
             if grid[n]:
                 continue
             j = n + 1
-            while j < len(items) and items[j][0] - o <= MAX_WALL:
+            while j < len(items) and items[j][0] - o <= thickest:
                 p, c, d = items[j]
                 lo, hi = max(a, c), min(b, d)
                 if p - o >= MIN_WALL and hi - lo >= max(MIN_OVERLAP, p - o) and not grid[j]:
@@ -348,6 +465,17 @@ def _point(k: int, offset: float, t: float) -> tuple[float, float]:
     theta = math.radians(k / 2)
     ux, uy = math.cos(theta), math.sin(theta)
     return (ux * t - uy * offset, uy * t + ux * offset)
+
+
+def _typical(values: list[tuple[float, float]]) -> float:
+    """The middle value of (value, weight) pairs."""
+    values = sorted(values)
+    half = sum(w for _, w in values) / 2
+    for value, weight in values:
+        half -= weight
+        if half <= 0:
+            return value
+    return values[-1][0]
 
 
 def _panes(drawn, strips, solid) -> list[tuple]:
@@ -382,7 +510,11 @@ def _panes(drawn, strips, solid) -> list[tuple]:
             else:
                 panels.append([o1, o2, a, b, {o1, o2}])
         for o1, o2, a, b, offsets in panels:
-            if o2 - o1 > MAX_FRAME:  # many close lines side by side are hatching, not glass
+            deep = o2 - o1
+            inside = [v for v in pairs if v[0] >= o1 and v[1] <= o2 and v[2] >= a and v[3] <= b]
+            # Where most of the panel's length is: a piece further along must not widen the whole of it.
+            o1, o2 = (_typical([(v[side], v[3] - v[2]) for v in inside]) for side in (0, 1))
+            if deep > MAX_FRAME:  # many close lines side by side are hatching, not glass
                 continue
             mid = (o1 + o2) / 2
             in_line = any(abs(mid - o) <= 0.35 and max(c - b, a - d) <= MAX_OPENING for o, c, d in walls[k])
@@ -487,6 +619,18 @@ def _draw_walls(shape, faces, strips, fills, px, s: float) -> np.ndarray:
     return mask
 
 
+def _jogs(segs: np.ndarray, walls: np.ndarray, px) -> list[tuple]:
+    """Short lines with both ends on a wall. A step in a wall is too short for its two faces to run beside each other,
+    so neither is read as a face, and floor leaks through the corner."""
+    def on(p):
+        x, y = px(p)
+        return 0 <= y < walls.shape[0] and 0 <= x < walls.shape[1] and walls[max(0, y - 2):y + 3, max(0, x - 2):x + 3].any()
+
+    length = np.hypot(segs[:, 2] - segs[:, 0], segs[:, 3] - segs[:, 1])
+    return [((v[0], v[1]), (v[2], v[3])) for v in segs[(length > 0.2) & (length <= MAX_JOG)].tolist()
+            if on((v[0], v[1])) and on((v[2], v[3]))]
+
+
 def _regions(mask: np.ndarray, s: float):
     """(count, label image, stats) of the blank regions, after sealing hairline gaps at corners and jambs."""
     k = max(3, int(0.25 * s) | 1)
@@ -572,6 +716,50 @@ def _crossed(ring: np.ndarray, diagonals: np.ndarray) -> bool:
             if math.dist(((u[0] + u[2]) / 2, (u[1] + u[3]) / 2), ((v[0] + v[2]) / 2, (v[1] + v[3]) / 2)) <= 0.6:
                 return True
     return False
+
+
+def _glazed(ring: np.ndarray, panes: list[tuple]) -> bool:
+    """Whether a glass partition or storefront runs along a side of this outline (feet)."""
+    for a, b in zip(ring, np.roll(ring, -1, axis=0)):
+        length = math.dist(a, b)
+        if length < MIN_GLASS_SIDE:
+            continue
+        u = (b - a) / length
+        for k, o1, o2, start, end in panes:
+            p, q = (np.array(_point(k, (o1 + o2) / 2, t)) - a for t in (start, end))
+            across = max(abs(u[0] * v[1] - u[1] * v[0]) for v in (p, q))
+            low, high = sorted((u @ p, u @ q))
+            if across <= MAX_WALL and min(high, length) - max(low, 0) >= MIN_GLASS_SIDE:
+                return True
+    return False
+
+
+def _to_sill(pts: list, lines: list[tuple]) -> tuple[list, float]:
+    """The outline cut back to a window sill, and the depth taken off in feet (0 when there is none).
+
+    Where a room meets a deep window wall the floor stops at the sill: one heavy line right across the room, a foot or
+    two inside the outline, with no second face that would make it a wall. `lines` are the heavy lines of the sheet."""
+    ring = np.array(pts, float)
+    for i in range(len(ring)):
+        a, b = ring[i - 1], ring[i]
+        length = math.dist(a, b)
+        if length < SILL_MIN_SIDE:
+            continue
+        u = (b - a) / length
+        inward = np.array((-u[1], u[0]))
+        if cv2.pointPolygonTest(ring.astype(np.float32), tuple(map(float, (a + b) / 2 + 0.3 * inward)), False) < 0:
+            inward = -inward
+        for k, o, start, end in lines:
+            p, q = (np.array(_point(k, o, t)) - a for t in (start, end))
+            low, high = sorted((u @ p, u @ q))
+            depth = (inward @ p + inward @ q) / 2
+            if (SILL_DEPTH[0] <= depth <= SILL_DEPTH[1] and abs(inward @ (p - q)) <= 0.1
+                    and low <= 0.5 and high >= length - 0.5):  # right across; a sill may run on past a partition
+                cut = np.array([a - u, b + u, b + u + depth * inward, a - u + depth * inward], np.float32) - inward * 0.05
+                left = Polygon(ring).difference(Polygon(cut))
+                if left.geom_type == "Polygon" and not left.interiors and left.area > 0.7 * Polygon(ring).area:
+                    return [list(map(float, c)) for c in left.exterior.coords[:-1]], float(depth)
+    return pts, 0.0
 
 
 def _on_outline(ring: np.ndarray, p, q) -> bool:
@@ -717,15 +905,63 @@ def _labels(page, dpi: float, ppf: float) -> list[dict]:
 # ---------------------------------------------------------------- rooms
 
 def find_rooms(page, dpi: float, ppf: float) -> RoomsResult:
-    """Rooms of one plan page. `ppf` is sheet image pixels per foot; points come back in sheet image pixels."""
+    """Rooms of one plan page. `ppf` is sheet image pixels per foot; points come back in sheet image pixels.
+
+    Measured first without the dimension lines. Where that leaves a printed name with no room (a window or a wall that
+    only a dimension line happened to close), the outline with every line kept is offered instead, marked to check."""
+    found = _find(page, dpi, ppf, dimensions=False)
+    if not found.unplaced_labels:
+        return found
+    other = _find(page, dpi, ppf, dimensions=True)
+    missing = list(found.unplaced_labels)
+    for room in other.rooms:
+        label = " ".join(filter(None, (room.number, room.name)))
+        if label not in missing or _covered(room, found.rooms, ppf):
+            continue
+        room.confidence = min(room.confidence, 0.4)
+        room.flags.append("Part of this room's boundary was not read, so a dimension or other thin line may close it. "
+                          "Check the outline.")
+        found.rooms.append(room)
+        missing.remove(label)
+    if len(missing) < len(found.unplaced_labels):
+        found.unplaced_labels = missing
+        found.warnings = [w for w in found.warnings if not w.endswith(NO_OUTLINE) and not w.startswith("No closed rooms")]
+        if missing:
+            found.warnings.append(f"{len(missing)} {NO_OUTLINE}")
+        found.rooms.sort(key=lambda r: (min(p[1] for p in r.points) // (10 * ppf), min(p[0] for p in r.points)))
+    return found
+
+
+def _covered(room: Room, others: list[Room], ppf: float) -> bool:
+    """Whether most of this outline is already inside the rooms found, so adding it would count a floor twice."""
+    ring = np.array(room.points)
+    origin = ring.min(axis=0)
+    size = ((ring.max(axis=0) - origin) / ppf * 6).astype(int) + 2  # six cells a foot is plenty for a share of area
+    own, taken = np.zeros(size[::-1], np.uint8), np.zeros(size[::-1], np.uint8)
+    cv2.fillPoly(own, [((ring - origin) / ppf * 6).astype(np.int32)], 1)
+    for other in others:
+        cv2.fillPoly(taken, [((np.array(other.points) - origin) / ppf * 6).astype(np.int32)], 1)
+    return int((own & taken).sum()) > 0.25 * int(own.sum())
+
+
+def _find(page, dpi: float, ppf: float, dimensions: bool) -> RoomsResult:
+    """One measurement of the page; `dimensions` keeps the dimension lines in the drawing."""
     if not ppf or ppf <= 0:
         return RoomsResult(rooms=[], warnings=["The sheet has no scale, so no rooms were measured. Set the scale first."])
     segs, widths, fills, curves, cut = _segments(page, dpi / 72 / ppf)
     labels = _labels(page, dpi, ppf)
-    texts = [((l["box"][0] + l["box"][2]) / 2 / ppf, (l["box"][1] + l["box"][3]) / 2 / ppf) for l in page_lines(page, dpi)]
+    lines = page_lines(page, dpi)
+    texts = [((l["box"][0] + l["box"][2]) / 2 / ppf, (l["box"][1] + l["box"][3]) / 2 / ppf) for l in lines]
+    if not dimensions:  # thin pens only: a wall face with a tag stroke at its end is drawn heavier
+        keep = _without_dimensions(segs, [at for at, l in zip(texts, lines) if FIGURE.match(l["text"].strip())])
+        keep |= widths > DIMENSION_PT
+        segs, widths = segs[keep], widths[keep]
     keep = _without_boxes(segs, texts)
     segs, widths = segs[keep], widths[keep]
     keep = _leaders(segs, widths, fills)
+    segs, widths = segs[keep], widths[keep]
+    segs = _square_up(segs)
+    keep = ~_dashed(segs)
     segs, widths = segs[keep], widths[keep]
     # Where the sheet uses heavier pens for a good part of its line work, hairlines (hatch, fixtures) are not walls.
     long_enough = np.hypot(segs[:, 2] - segs[:, 0], segs[:, 3] - segs[:, 1])
@@ -736,6 +972,12 @@ def find_rooms(page, dpi: float, ppf: float) -> RoomsResult:
     warnings = ["The page has more line work than can be read; part of it was skipped."] if cut else []
 
     faces, strips = _walls(_merge(wall_segs))
+    # A foundation or other very thick wall: both its faces are drawn with the pen of walls cut through.
+    thick_faces, thick = _walls(_merge(segs[widths >= CUT_PT]), THICK_WALL)
+    thick = [v for v in thick if v[2] - v[1] > MAX_WALL]
+    strips += thick
+    faces = sorted(set(faces) | {(k, o, a, b) for k, o, a, b in thick_faces
+                                 if any(t[0] == k and o in (t[1], t[2]) for t in thick)})
     if not strips:
         warnings.append("No walls could be read from the PDF's line work (a scanned or image-only plan). "
                         "Rooms have to be traced by hand.")
@@ -751,7 +993,21 @@ def find_rooms(page, dpi: float, ppf: float) -> RoomsResult:
     def px(p):
         return (int(round((p[0] - ox) * s)), int(round((p[1] - oy) * s)))
 
+    # A tiny solid shape standing clear of every wall is an arrowhead or the dart of a section marker, not a column.
+    # One that touches a wall is a piece of its poche and stays.
+    bare = _draw_walls(shape, faces, strips, [], px, s)
+    reach = cv2.dilate(bare, np.ones((int(0.3 * s) | 1,) * 2, np.uint8))
+
+    def clear_symbol(f):
+        if max(np.ptp(np.array(f), axis=0)) > SYMBOL_FT:
+            return False
+        points = [px(q) for q in f]
+        return not any(0 <= y < reach.shape[0] and 0 <= x < reach.shape[1] and reach[y, x] for x, y in points)
+
+    fills = [f for f in fills if not clear_symbol(f)]
     mask = _draw_walls(shape, faces, strips, fills, px, s)
+    for p, q in _jogs(wall_segs, mask, px):
+        cv2.line(mask, px(p), px(q), 255, 1)
     walls_only = mask.copy()
 
     def solid(p):
@@ -990,17 +1246,23 @@ def find_rooms(page, dpi: float, ppf: float) -> RoomsResult:
     direction = np.degrees(np.arctan2(segs[:, 3] - segs[:, 1], segs[:, 2] - segs[:, 0])) % 90
     diagonals = segs[(direction > 8) & (direction < 82) & (length > 1.5)]
     rooms, voids = [], 0
+    sill_lines = _merge(segs[widths >= SILL_PEN])
     for i in list(held) + blanks:
         pts = outline(i)
         if len(pts) < 3:
             continue
+        inside = held.get(i, [])
+        sill = 0.0
+        if inside and not any(RESTROOM.search(v[0]["name"]) for v in inside):
+            pts, sill = _to_sill(pts, sill_lines)
         ring = np.array(pts, np.float32)
         area = abs(cv2.contourArea(ring))
         perimeter = sum(math.dist(pts[j - 1], pts[j]) for j in range(len(pts)))
-        inside = held.get(i, [])
         if not inside and area / max(perimeter, 1) < 1.0:
             continue  # a sliver: a wall cavity or a chase, not a room
         flags = []
+        if sill:
+            flags.append(f"Cut back {sill:.1f} ft to a sill line along one side. Check that the floor stops there.")
         number = name = ""
         crossed = _crossed(ring, diagonals)
         if crossed and not inside:
@@ -1021,7 +1283,7 @@ def find_rooms(page, dpi: float, ppf: float) -> RoomsResult:
                 name, number = " + ".join(dict.fromkeys(x["name"] for x in open_here)), open_here[0]["number"]
                 total = sum(x["sf"] for x in open_here) if all(x["sf"] for x in open_here) else 0
                 agrees = total and abs(area - total) <= 0.12 * total
-                confidence = (0.65 if agrees else 0.4) - (0.1 if nooks else 0)
+                confidence = (0.8 if agrees else 0.4) - (0.1 if nooks else 0)
                 flags.append(f"Open plan: {', '.join(v[1] for v in inside[:6])} share one floor area"
                              + (f" ({area:.0f} SF measured, {total:.0f} SF printed)." if total else ".")
                              + ("" if agrees else " Check it, or split it if the finishes differ."))
@@ -1054,9 +1316,16 @@ def find_rooms(page, dpi: float, ppf: float) -> RoomsResult:
             flags.append(f"{len(gaps_here)} opening(s) with no door swing ({sum(gaps_here):.1f} LF) were closed to make "
                          "this outline and are counted as openings. Check them.")
             confidence -= 0.1
-        if len(pts) > 24:
+        # A lobby or corridor turns many corners as it is; a room with that many has usually been cut into.
+        if len(pts) > (48 if set(re.findall(r"[A-Z]+", name.upper())) & CIRCULATION else 24):
             flags.append("The outline is very irregular. Check that fixtures or furniture did not cut into it.")
             confidence -= 0.15
+        if not doors_here and not gaps_here and inside and area >= SMALL_ROOM_SF and not NO_DOOR_ASSUMED.search(name) \
+                and _glazed(ring, panes):
+            # A room has a way in. A sliding or framed glass door is drawn like the glass beside it and is not read.
+            doors_here = [DOOR_WIDTH_DEFAULT_FT]
+            flags.append(f"No door could be read in this glass-fronted room: one {DOOR_WIDTH_DEFAULT_FT:.0f}'-0\" door "
+                         "is assumed and taken off the wall base. Confirm it.")
         cap, why = _doubts(name, area, perimeter, doors_here, gaps_here)
         if why:
             confidence = min(confidence, cap)
@@ -1076,5 +1345,5 @@ def find_rooms(page, dpi: float, ppf: float) -> RoomsResult:
     if not rooms:
         warnings.append("No closed rooms were found. Trace them by hand.")
     if unplaced:
-        warnings.append(f"{len(unplaced)} printed room name(s) have no outline of their own.")
+        warnings.append(f"{len(unplaced)} {NO_OUTLINE}")
     return RoomsResult(rooms=rooms, unplaced_labels=[shown for _, shown in unplaced], warnings=warnings)

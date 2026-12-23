@@ -25,13 +25,13 @@ def model_name() -> str:
     return settings.gemini_page_model or settings.assistant_gemini_model or settings.gemini_model
 
 
-def ask_ai(system: str, prompt: str, schema: dict, images: list[bytes]) -> tuple[dict, dict]:
+def ask_ai(system: str, prompt: str, schema: dict, images: list[bytes], need: str | None = "rows") -> tuple[dict, dict]:
     """One Gemini call. Returns (answer, usage); usage has provider, model, calls, input_tokens, output_tokens.
     An AIError raised after the call was made carries the same usage in `.usage`."""
     if not settings.gemini_api_key:
         raise AIError("Set GEMINI_API_KEY to read a scanned finish schedule.")
     try:
-        data, usage = ask_gemini(system, prompt, schema, images, need="rows",
+        data, usage = ask_gemini(system, prompt, schema, images, need=need,
                                  max_output_tokens=MAX_OUTPUT_TOKENS, model=model_name())
     except AIError as exc:
         if getattr(exc, "usage", None):

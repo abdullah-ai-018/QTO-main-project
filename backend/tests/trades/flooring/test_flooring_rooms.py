@@ -299,3 +299,109 @@ def test_a_grey_poche_wall_closes_a_room():
     _text(doc[0], *_at(5, 4), "BREAKROOM")
     [room] = _rooms(doc)
     assert room.name == "BREAKROOM" and room.area_sf == pytest.approx(80, rel=0.03)
+
+
+def test_dimension_lines_are_not_wall_faces():
+    """A dimension line a few inches inside a wall must go; a wall face with hatching ending against it must stay."""
+    import numpy as np
+
+    from app.trades.flooring.rooms import _without_dimensions
+
+    tick = lambda x, y: (x - 0.2, y + 0.2, x + 0.2, y - 0.2)
+    segs = np.array([
+        (0, 1, 10, 1), tick(0, 1), tick(10, 1),        # a whole dimension line, ticked at both ends
+        (0, 3, 4, 3), tick(0, 3),                      # one broken by its figure, which sits past the open end
+        (0, 6, 10, 6), (0, 6, 0.3, 6.3), (10, 6, 10.3, 6.3),  # a wall face; hatching only starts at its ends
+    ], float)
+    keep = _without_dimensions(segs, [(5.0, 3.0)])
+    assert not keep[0] and not keep[3]
+    assert keep[5] and keep[6] and keep[7]
+
+
+def test_a_lobby_with_many_openings_is_not_doubted():
+    from app.trades.flooring.rooms import _doubts
+
+    assert _doubts("LOBBY", 700, 180, [3.0] * 7, [10.0] * 6)[0] == 1.0
+    assert _doubts("OFFICE", 200, 60, [3.0] * 7, [])[0] < 0.45
+
+
+def test_a_room_stops_at_the_window_sill():
+    """One heavy line across a room, a foot or two inside its outline, is the sill: the floor stops there."""
+    from app.trades.flooring.rooms import _to_sill
+
+    room = [[0, 0], [10, 0], [10, 13.5], [0, 13.5]]
+    sill = [(0, 11.9, -5.0, 25.0)]   # a horizontal line at y = 11.9 running on under the partitions
+    cut, depth = _to_sill(room, sill)
+    assert abs(depth - 1.6) < 0.01 and abs(max(p[1] for p in cut) - 11.9) < 0.1
+    assert _to_sill(room, [(0, 11.9, 3.0, 7.0)]) == (room, 0.0)   # a counter part way across is not a sill
+    assert _to_sill(room, [(0, 6.0, -5.0, 25.0)]) == (room, 0.0)  # nor is a line through the middle
+
+
+def test_walls_of_a_plan_drawn_at_an_angle_are_paired():
+    """Faces at 24.2 and 24.3 degrees are one wall, though they fall either side of a half-degree step."""
+    doc = fitz.open()
+    page = doc.new_page(width=800, height=600)
+
+    def turned(x, y, degrees):
+        a = math.radians(degrees)
+        return 250 + FT * (x * math.cos(a) - y * math.sin(a)), 100 + FT * (x * math.sin(a) + y * math.cos(a))
+
+    w, h, t = 12, 10, 0.5
+    for x0, y0, x1, y1 in ((0, 0, w, 0), (w, 0, w, h), (w, h, 0, h), (0, h, 0, 0)):  # the room's own faces
+        _line(page, turned(x0, y0, 24.2), turned(x1, y1, 24.2))
+    for x0, y0, x1, y1 in ((-t, -t, w + t, -t), (w + t, -t, w + t, h + t), (w + t, h + t, -t, h + t), (-t, h + t, -t, -t)):
+        _line(page, turned(x0, y0, 24.3), turned(x1, y1, 24.3))
+    _text(page, *turned(6, 5, 24.25), "OFFICE")
+    [office] = find_rooms(page, 72, FT).rooms
+    assert office.area_sf == pytest.approx(120, rel=0.04)
+
+
+def test_a_thick_wall_drawn_with_the_cut_pen_is_a_wall():
+    """A 16 inch foundation wall is wider than a partition can be, but both its faces carry the cut pen."""
+    doc = _sheet((-0.5, -0.5, 10.5, 0), (-0.5, 8, 10.5, 8.5), (10, -0.5, 10.5, 8.5))
+    for x in (0, -16 / 12):
+        _line(doc[0], _at(x, -0.5), _at(x, 8.5), width=1.0)
+    _text(doc[0], *_at(5, 4), "STORAGE")
+    [room] = _rooms(doc)
+    assert room.area_sf == pytest.approx(80, rel=0.03)
+
+
+def test_a_short_step_in_a_wall_lets_no_floor_through():
+    """A step too short for its two faces to run beside each other is still closed."""
+    from app.trades.flooring.rooms import _jogs
+
+    import numpy as np
+
+    walls = np.zeros((100, 100), np.uint8)
+    walls[20, 10:31] = walls[30, 40:61] = 255
+    step = np.array([(30, 20, 40, 30), (50, 30, 50, 45), (10, 20, 60, 30)], float)  # a step, a stub, a long line
+    assert _jogs(step / 10, walls, lambda p: (int(p[0] * 10), int(p[1] * 10))) == [((3.0, 2.0), (4.0, 3.0))]
+
+
+def test_a_kitchenette_written_kit_ette_shares_the_living_rooms_floor():
+    doc = _sheet(*_box(24, 12))
+    for x, name, area in ((6, "LIVING / DINING", "230 SF"), (18, "KIT'ETTE", "58 SF")):
+        _text(doc[0], *_at(x, 6), name)
+        _text(doc[0], *_at(x, 6), area, below=11)
+    [room] = _rooms(doc)
+    assert room.name == "LIVING / DINING + KIT'ETTE" and room.confidence >= 0.75
+    assert room.area_sf == pytest.approx(288, rel=0.02)
+
+
+def test_a_glass_line_is_not_widened_by_a_deeper_piece_further_along():
+    """A long panel is as wide as it is along most of its length, or it would take floor off the rooms beside it."""
+    from app.trades.flooring.rooms import _panes
+
+    drawn = [(0, 0.0, 0.0, 10.0), (0, 0.1, 0.0, 10.0), (0, 0.1, 10.0, 13.0), (0, 0.35, 10.0, 13.0)]
+    [(_, low, high, start, end)] = _panes(drawn, [], lambda p: True)
+    assert (low, high, start, end) == (0.0, 0.1, 0.0, 13.0)
+
+
+def test_a_dashed_line_held_as_separate_pieces_is_not_a_wall():
+    import numpy as np
+
+    from app.trades.flooring.rooms import _dashed
+
+    dashes = [(x, 0.0, x + 1.0 if i % 2 == 0 else x + 0.2, 0.0) for i, x in enumerate((0, 1.3, 1.8, 3.1, 3.6, 4.9))]
+    broken_wall = [(0, 5, 4, 5), (7, 5, 9, 5), (12, 5, 20, 5), (23, 5, 24, 5), (27, 5, 30, 5)]  # doorways, not dashes
+    assert _dashed(np.array(dashes + broken_wall, float)).tolist() == [True] * 6 + [False] * 5

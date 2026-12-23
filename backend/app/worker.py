@@ -141,6 +141,17 @@ def run_ai_job_task(run_id: str) -> None:
         raise
 
 
+# A trade's own long job (flooring's Run Takeoff). The trade does the work; this only hands it its run.
+@celery_app.task(name="trade_job", time_limit=settings.ai_job_task_hard_limit_s,
+                 soft_time_limit=settings.ai_job_task_soft_limit_s)
+def trade_job_task(trade: str, run_id: str) -> None:
+    from app.trades import registry
+
+    module = registry.get(trade)
+    if module and module.run_job:
+        module.run_job(run_id)
+
+
 # The document context tasks: a soft limit (the task saves what it finished and returns, so the queue moves on) and a hard
 # limit (the worker kills it; nothing runs after that, so the gate reports the step as failed). Both come from settings.
 @celery_app.task(name="index_document_context", autoretry_for=(SQLAlchemyError,), retry_backoff=10,
